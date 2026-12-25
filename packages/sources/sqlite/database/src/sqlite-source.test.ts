@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import {
   chmod,
   copyFile,
   open as openFile,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -24,7 +26,7 @@ import {
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { quoteIdentifier as quoted } from '@zukhruf/sql/sqlite';
-import { MissingError, RollbackJournal, open } from '@zukhruf/sqlite-open';
+import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 import * as fc from 'fast-check';
 
@@ -2003,7 +2005,7 @@ test('a side field whose last cell is gone drops its column on the next sync, wh
   );
 });
 
-test('a watch of the file is one change signal over every selected stream, checked each second, whose gauge opens the file at its first check, so a file missing then fails that check alone', async (t) => {
+test('a watch of the file is one change signal over every selected stream, checked each second, whose gauge opens the file at its first check, so a file missing then is a change, and its return is another', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
@@ -2027,11 +2029,7 @@ test('a watch of the file is one change signal over every selected stream, check
       const { value } = await checks.next();
       assert.ok(value, 'the watch ended');
       return [...value.values()].map((outcome) =>
-        outcome.state === 'failed'
-          ? outcome.error instanceof MissingError
-            ? 'missing'
-            : String(outcome.error)
-          : outcome.state,
+        outcome.state === 'failed' ? String(outcome.error) : outcome.state,
       );
     };
     const missing = await check();
@@ -2052,7 +2050,7 @@ test('a watch of the file is one change signal over every selected stream, check
       },
       {
         signals: [{ streams: ['a', 'b'], interval: 1000, timeout: 1000 }],
-        checks: [['missing'], ['changed']],
+        checks: [['changed'], ['changed']],
       },
     );
   } finally {
@@ -2064,6 +2062,151 @@ test('a watch of the file is one change signal over every selected stream, check
       if (isDisposable(gauge)) gauge[Symbol.dispose]();
   }
 });
+
+test('a watch whose file is gone by its first check runs a pass, which records a config failure that names the path', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(`CREATE TABLE "t" ("n")`);
+  }
+  // The watch discovers the file before it asks for its signals, and a gauge
+  // that has the file open still reads it once it is removed: only a file
+  // removed between the two is missing at the first check.
+  class RemovedAfterDiscovery extends SQLiteSource {
+    override changeSignals(
+      ...given: Parameters<SQLiteSource['changeSignals']>
+    ) {
+      rmSync(path);
+      return super.changeSignals(...given);
+    }
+  }
+  const watching = await pipeline(
+    new RemovedAfterDiscovery({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  const controller = new AbortController();
+  const passes = watching.watch({
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  const pass = passes.next();
+  try {
+    // The history, not the pass: a check that fails records an attempt too,
+    // and gives no pass.
+    const recorded = await waitFor(
+      () => {
+        const failed = attempts(scratch.path).filter(
+          ({ status }) => status === 'failed',
+        );
+        assert.ok(failed.length > 0, 'no failure is recorded');
+        return failed;
+      },
+      { signal: t.signal, interval: 10 },
+    );
+
+    assert.deepEqual(recorded, [
+      {
+        status: 'failed',
+        failure_type: 'config',
+        error: `The SQLite database at ${JSON.stringify(path)} is not there. Check the path the source reads.`,
+      },
+    ]);
+  } finally {
+    controller.abort();
+    await pass;
+    await passes.return(undefined);
+  }
+});
+
+test(
+  'a watch whose file is replaced by one this process may not read runs a pass, which records a config failure, and a readable file in its place is loaded',
+  {
+    skip:
+      (process.platform === 'win32' && 'Windows has no file modes') ||
+      (process.getuid?.() === 0 && 'the system refuses root no file'),
+  },
+  async (t) => {
+    await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+    const path = join(scratch.path, 'upstream.db');
+    const denied = join(scratch.path, 'denied.db');
+    const readable = join(scratch.path, 'readable.db');
+    for (const [file, n] of [
+      [path, 1],
+      [denied, 2],
+      [readable, 3],
+    ] as const) {
+      using upstream = open(file, { journal: new RollbackJournal() });
+      upstream.exec(
+        `CREATE TABLE "t" ("n" INTEGER); INSERT INTO "t" VALUES (${n})`,
+      );
+    }
+    await chmod(denied, 0o000);
+    const clock = createClock();
+    const watching = await pipeline(
+      new SQLiteSource({ path, name: 'shop' }),
+      scratch.path,
+      t.signal,
+      fullRefresh,
+      clock,
+    );
+    const controller = new AbortController();
+    const passes = watching.watch({
+      signal: AbortSignal.any([controller.signal, t.signal]),
+    });
+    // Asked for together, so the watch goes on after each pass.
+    const asked = [passes.next(), passes.next(), passes.next()];
+    // The history, not the passes: a check that fails records an attempt too,
+    // and gives no pass.
+    const recorded = (count: number) =>
+      waitFor(
+        async () => {
+          await clock.tickAsync(1000);
+          const ended = attempts(scratch.path).filter(
+            ({ status }) => status === 'succeeded' || status === 'failed',
+          );
+          assert.ok(ended.length >= count, `${ended.length} attempts ended`);
+          return ended;
+        },
+        { signal: t.signal, interval: 10 },
+      );
+    try {
+      await recorded(1);
+      await rename(denied, path);
+      await recorded(2);
+      await rename(readable, path);
+      const ended = await recorded(3);
+
+      using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+      assert.deepEqual(
+        {
+          ended,
+          loaded: out
+            .prepare('SELECT "n" FROM "t"')
+            .all()
+            .map(({ n }) => n),
+        },
+        {
+          ended: [
+            { status: 'succeeded', failure_type: null, error: null },
+            {
+              status: 'failed',
+              failure_type: 'config',
+              error: `The SQLite database at ${JSON.stringify(path)} cannot be read: the system denies this process access to it, or to a folder on its path. Give the process read access.`,
+            },
+            { status: 'succeeded', failure_type: null, error: null },
+          ],
+          loaded: [3],
+        },
+      );
+    } finally {
+      controller.abort();
+      await Promise.all(asked);
+      await passes.return(undefined);
+    }
+  },
+);
 
 const isDisposable = (value: object): value is Disposable =>
   Symbol.dispose in value;
