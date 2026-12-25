@@ -41,9 +41,9 @@
     "hyparquet-compressors": "^1.1.5"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.777",
-    "@zukhruf/parameterized-test": "^0.8.777",
-    "@zukhruf/testing": "^0.8.777",
+    "@zukhruf/fs": "^0.8.782",
+    "@zukhruf/parameterized-test": "^0.8.782",
+    "@zukhruf/testing": "^0.8.782",
     "fast-check": "^5.0.1",
     "hyparquet-writer": "^0.18.12"
   }
