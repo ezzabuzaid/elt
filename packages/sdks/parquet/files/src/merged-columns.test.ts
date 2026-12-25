@@ -461,8 +461,6 @@ void test.each<Conflict>(
         ]);
         for (const part of [
           `"${columnPath.join('.')}"`,
-          `kind: '${one.kind}'`,
-          `kind: '${other.kind}'`,
           '"0.parquet"',
           '"1.parquet"',
         ])
@@ -470,6 +468,65 @@ void test.each<Conflict>(
             error.message.includes(part),
             `${part} in ${error.message}`,
           );
+      });
+    }),
+);
+
+// Breaks when the error spells a type as the objects of the codec do, or leaves
+// out the part by which two types differ.
+void test.each<[string, Write]>(
+  [
+    ['BOOLEAN', value('true')],
+    ['INT8', value('1::TINYINT')],
+    ['UINT64', value('1::UBIGINT')],
+    [
+      'FLOAT16',
+      element({
+        type: 'FIXED_LEN_BYTE_ARRAY',
+        type_length: 2,
+        logical_type: { type: 'FLOAT16' },
+      }),
+    ],
+    ['FLOAT', value('1::FLOAT')],
+    ['DOUBLE', value('1::DOUBLE')],
+    ['DECIMAL(9, 4)', value('1::DECIMAL(9,4)')],
+    ['DATE', value("'2024-01-01'::DATE")],
+    ['TIME(millis, UTC)', utcTime('MILLIS')],
+    ['TIMESTAMP(micros, no zone)', value("'2024-01-01'::TIMESTAMP")],
+    ['TIMESTAMP(micros, UTC)', value("'2024-01-01'::TIMESTAMPTZ")],
+    ['INT96', element({ type: 'INT96' })],
+    ['UUID', value('uuid()')],
+    ['BYTE_ARRAY', value("'a'::BLOB")],
+    ['FIXED_LEN_BYTE_ARRAY(4)', fixedBytes(4)],
+    [
+      'GEOMETRY(OGC:CRS84)',
+      element({ type: 'BYTE_ARRAY', logical_type: { type: 'GEOMETRY' } }),
+    ],
+    [
+      'VARIANT<"metadata": BYTE_ARRAY, "value": optional BYTE_ARRAY, "typed_value": optional INT32>',
+      value('1::VARIANT'),
+    ],
+    ['LIST<optional LIST<optional INT64>>', value('[[1::BIGINT]]')],
+    [
+      'MAP<DATE, optional DOUBLE>',
+      value("MAP {'2024-01-01'::DATE: 1::DOUBLE}"),
+    ],
+    [
+      'GROUP<"id": optional INT32, "unit price": optional DECIMAL(9, 2)>',
+      value(`{'id': 1, 'unit price': 1::DECIMAL(9,2)}`),
+    ],
+    [
+      'INT64 annotated as DATE',
+      element({ type: 'INT64', logical_type: { type: 'DATE' } }),
+    ],
+  ],
+  ([spelled, write]) =>
+    test(`the error spells a type as ${spelled}`, async () => {
+      await assertConflict([write, value("'x'")], ({ message }) => {
+        assert.equal(
+          message,
+          `No type holds every value of the column "v": it is ${spelled} in "0.parquet" and STRING in "1.parquet"`,
+        );
       });
     }),
 );

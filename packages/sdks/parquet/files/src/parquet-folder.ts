@@ -13,17 +13,20 @@ export interface ParquetFolderOptions {
   // Relative to the root, as path.posix.matchesGlob of Node reads them, with no
   // empty, `.` or `..` part, also in an alternative of a brace or of a group. A
   // `\` escapes nothing and is refused: `[*]` is a `*` in a name. So is a `{` that
-  // gives no alternatives: `?` finds one in a name. Each has at most 1,000
-  // characters, and its braces stand for at most 1,000 globs.
+  // gives no alternatives: `?` finds one in a name. So is a `!` at the start: a
+  // glob only includes. Each has at most 1,000 characters, and its braces stand
+  // for at most 1,000 globs.
   readonly globs: readonly [string, ...string[]];
 }
 
 // A folder on the local disk that holds Parquet files another program wrote.
 export class ParquetFolder {
   readonly root: string;
-  // With no braces: for a part with one, the glob of @zukhruf/fs goes into every
-  // folder, also where the pattern matches nothing.
-  readonly #globs: ReadonlySet<string>;
+  // As the caller wrote them.
+  readonly globs: ParquetFolderOptions['globs'];
+  // The globs with no braces: for a part with one, the glob of @zukhruf/fs goes
+  // into every folder, also where the pattern matches nothing.
+  readonly #expanded: ReadonlySet<string>;
 
   constructor({ root, globs }: ParquetFolderOptions) {
     if (!isAbsolute(root))
@@ -37,7 +40,8 @@ export class ParquetFolder {
         `The folder ${JSON.stringify(root)} has a ".." part: write the path of the folder itself`,
       );
     this.root = resolve(root);
-    this.#globs = new Set(globs.flatMap(expandedGlobs));
+    this.globs = globs;
+    this.#expanded = new Set(globs.flatMap(expandedGlobs));
   }
 
   // Every file that a glob matches, once, also through symbolic links. Throws a
@@ -67,7 +71,7 @@ export class ParquetFolder {
   async #matchedFiles(fileSystem: LinkedFileSystem): Promise<string[]> {
     const matched = new Set<string>();
     // One after the other: each finds the folders that the last ones read.
-    for (const pattern of this.#globs)
+    for (const pattern of this.#expanded)
       for (const path of await glob(fileSystem, pattern)) matched.add(path);
     const files = await Promise.all(
       Array.from(matched, async (path) =>

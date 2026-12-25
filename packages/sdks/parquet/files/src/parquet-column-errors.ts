@@ -1,6 +1,6 @@
-import { inspect } from 'node:util';
-
 import type { ParquetType } from '@eltjs/codec-parquet';
+
+import { parquetTypeText } from './parquet-type-text.ts';
 
 // A type, and the file of the set that gives it.
 export interface ParquetTypeInFile {
@@ -51,5 +51,5 @@ export class RepeatedParquetColumnError extends Error {
 }
 
 function described({ file, type }: ParquetTypeInFile): string {
-  return `${inspect(type, { breakLength: Infinity, compact: true })} in ${JSON.stringify(file)}`;
+  return `${parquetTypeText(type)} in ${JSON.stringify(file)}`;
 }

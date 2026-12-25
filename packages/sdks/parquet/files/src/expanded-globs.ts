@@ -25,6 +25,12 @@ export function expandedGlobs(pattern: string): readonly string[] {
     refuse(
       'has a "{" that gives no alternatives: write "?" for a "{" in a name',
     );
+  // Node reads it as a character of a name, and other tools as an exclusion. A
+  // `!(a|b)` excludes within its own part.
+  if (globs.some((glob) => /^!(?!\()/.test(glob)))
+    refuse(
+      'has a "!" at the start, which excludes nothing, since a glob only includes: list the folders that are wanted, such as "data/**/*.parquet", and write "?" for a "!" in a name',
+    );
   const parts = new Set(globs.flatMap((glob) => glob.split('/')));
   // `{,}` stands for no glob, as an empty pattern does.
   if (globs.length === 0) parts.add('');

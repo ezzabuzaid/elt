@@ -646,6 +646,45 @@ void test.each(
     }),
 );
 
+// Breaks when a user who excludes files with a "!" gets a listing with them and
+// no error: the matcher takes a "!" at the start for a character of a name.
+void test.each(
+  ['!full/**', '!!full/**', '!{full,raw}/**', '{*.parquet,!full/**}'],
+  (pattern) =>
+    test(`the glob ${pattern} is refused, and the error says to list the folders that are wanted`, () => {
+      assertRefused(
+        pattern,
+        /has a "!" at the start, which excludes nothing, since a glob only includes: list the folders that are wanted/,
+      );
+    }),
+);
+
+// Breaks when the check refuses a "!" that excludes only within its own part, or
+// one that is a character of a name.
+void test.each(
+  [
+    ['[!d]*/*.parquet', ['!new/b.parquet']],
+    ['!(data)/*.parquet', ['!new/b.parquet']],
+    ['{!(data),x}/*.parquet', ['!new/b.parquet']],
+    ['?new/*.parquet', ['!new/b.parquet']],
+    ['data/!old/*.parquet', ['data/!old/c.parquet']],
+    ['a!b.parquet', ['a!b.parquet']],
+  ] as const,
+  ([pattern, files]) =>
+    test(`the glob ${pattern} with a "!" that is no exclusion lists the files that Node lists`, async () => {
+      await using folder = await directory({
+        '!new/b.parquet': 'x',
+        'a!b.parquet': 'x',
+        'axb.parquet': 'x',
+        'data/!old/c.parquet': 'x',
+        'data/d.parquet': 'x',
+      });
+
+      assert.deepEqual(await listed(folder.path, pattern), files);
+      assert.deepEqual(globSync(pattern, { cwd: folder.path }), files);
+    }),
+);
+
 test('a character in brackets is that character of a name', async () => {
   await using folder = await directory({
     'a*b.parquet': 'x',
