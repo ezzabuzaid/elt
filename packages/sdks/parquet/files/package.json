@@ -1,7 +1,6 @@
 {
   "name": "@eltjs/sdk-parquet-files",
   "version": "0.12.0",
-  "private": true,
   "description": "Reads a folder of Parquet files that another program wrote: the files that globs give, a fingerprint of each, their merged columns and its change signal. It knows nothing of elt.",
   "license": "Apache-2.0",
   "repository": {
@@ -36,7 +35,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@eltjs/codec-parquet": "*",
+    "@eltjs/codec-parquet": "^0.12.0",
     "@zukhruf/async": "^0.8.777",
     "@zukhruf/fs": "^0.8.777",
     "brace-expansion": "^5.1.6"
