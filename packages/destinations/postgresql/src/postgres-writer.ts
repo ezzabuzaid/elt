@@ -81,9 +81,10 @@ export const op = '"_elt_op"';
 // Forgets the open reload of a target.
 const endReload = `DELETE FROM ${reloadsTable} WHERE "target" = $1`;
 
-// How long swapping in a rebuilt target waits for its readers before the
-// copy fails with lock_not_available (55P03), a system failure: the swap
-// waits for the next run, and a reader is never blocked behind it.
+// How long swapping in a rebuilt target, or changing a target's shape in
+// place, waits for its readers before the copy fails with lock_not_available
+// (55P03), a system failure: the swap or the change waits for the next run,
+// and no reader queues behind its wait for longer than this.
 const swapTimeout = '3s';
 
 // The SQLSTATEs that a cast of a stored value raises, in the check of

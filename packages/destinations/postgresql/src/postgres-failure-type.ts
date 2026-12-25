@@ -23,9 +23,10 @@ const configCodes = new Set(['42501', '28P01', '28000', '3D000']);
 // slot (53300, which postgres.js also tries again), a transaction that
 // conflicted with another one (40001 serialization_failure, 40P01
 // deadlock_detected). Not 55P03 lock_not_available: elt sets a lock timeout
-// only on the swap of a rebuilt target, so that a reader that holds the
-// target defers the swap to the next run (postgres-writer.ts); a retry would
-// rebuild the target again while the reader still holds it.
+// on the swap of a rebuilt target and on a change of a target's shape in
+// place, so that a reader that holds the target defers either to the next run
+// (postgres-writer.ts); a retry would rebuild or change the target again while
+// the reader still holds it.
 const transientCodes = new Set([
   '08000',
   '08001',
