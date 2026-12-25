@@ -16,6 +16,10 @@ _Avoid_: WAL mode, journal mode
 The table that a copy loads, `raw_<name>` for the reader view `<name>`, for example `raw_documents`. The destination names it from the reader name, in the same file as the reader view.
 _Avoid_: Staging table, source table
 
+**Nested column**:
+The one `TEXT` column of a raw table that holds a list, a struct or an open object, as its canonical JSON text; the glossary of [elt](../../elt/CONTEXT.md) defines these words. Its `CHECK` accepts only a JSON array for a list, and only a JSON object for a struct or an open object. It cannot be a key ([source](./src/sqlite-column.ts), [test](./src/nested-values.test.ts)).
+_Avoid_: JSON column (SQLite has no JSON type), array column, child table (the items are not rows)
+
 **Reader view**:
 The view that a copy makes over its raw table, for example `documents`. The host gives its name, the reader name, to `table`. Each copy has one. Readers query it. It shows the external schema of the stream.
 _Avoid_: View (a `View` is a derived dataset)
@@ -64,12 +68,16 @@ _Avoid_: Buffer, batch, staging table (a stage is not in the SQLite file)
 The table `_elt_next_<hash>` that a reload commits into. When the stream ends with no failure, the raw table takes its rows by difference. The hidden table takes the place of a raw table of a different shape.
 _Avoid_: Shadow table, temp table
 
+**Recorded shape**:
+The spelling, as the glossary of [elt](../../elt/CONTEXT.md) defines it, that the destination keeps in `_elt_shapes` for each nested column of a raw table or a hidden table, for example `struct(city text)`. The `CREATE TABLE` text says only that such a column holds a JSON array or object, so the destination records the shape in the transaction that makes the table. When the recorded shape is missing or is not the declared one, the stored rows are refused only if one of them holds a value of that column ([source](./src/sqlite-shapes.ts), [test](./src/nested-values.test.ts), #10098).
+_Avoid_: Schema version, column type (the type of a nested column is always `TEXT`), fingerprint
+
 **Checkpoint tables**:
 The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. The checkpoint store makes them at its first operation; the warehouse declaration does not hold them.
 _Avoid_: Checkpoint file, state database
 
 **Warehouse declaration**:
-`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_files`, `_elt_histories`, the catalog, and the sync history with its views. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
+`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_shapes`, `_elt_files`, `_elt_histories`, the catalog, and the sync history with its views. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
 _Avoid_: Schema, migration, system tables
 
 **Sole writer**:

@@ -6,6 +6,95 @@ This README tells how the SQLite destination keeps columns, commits, checkpoints
 
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../elt/CONTEXT.md) for the words of all of elt.
 
+## Use it
+
+Install the package with the pipeline of elt:
+
+```sh
+npm install @eltjs/elt @eltjs/elt-sqlite @zukhruf/async @zukhruf/sqlite-open
+```
+
+The smallest program loads the rows that the host holds into a SQLite file, through an `IterableSource` of elt, and then reads them with SQL:
+
+```ts title="load.ts"
+import { DatabaseSync } from 'node:sqlite';
+
+import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
+
+import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  warehouse,
+} from '@eltjs/elt-sqlite';
+
+const path = 'tasks.sqlite';
+{
+  // The host applies the warehouse declaration before the first load.
+  using database = open(path);
+  warehouse.apply(database, { rows: 'keep' });
+}
+const source = new IterableSource({
+  identity: 'tasks',
+  streams: {
+    tasks: {
+      description: 'The tasks that the host gives.',
+      jsonSchema: {
+        type: 'object',
+        description: 'A task.',
+        properties: {
+          name: { type: 'string', description: 'Name of the task.' },
+          text: { type: 'string', description: 'What the task asks.' },
+        },
+        required: ['name', 'text'],
+      },
+      primaryKey: ['name'],
+      deletions: 'closed-world',
+      snapshot: () => [
+        { name: 'a', text: 'Buy milk' },
+        { name: 'b', text: 'Call home' },
+      ],
+    },
+  },
+});
+const destination = new SQLiteDestination({ path });
+
+await new Pipeline({
+  clock: globalThis,
+  history: new SQLiteSyncHistory(),
+  connections: [
+    new Connection({
+      name: 'tasks',
+      source,
+      destination,
+      steps: [
+        new Copy(source.streams.tasks, destination.table('tasks'), {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite_dedup',
+        }),
+      ],
+    }),
+  ],
+  admission: new SemaphoreSlim(1),
+}).run();
+
+using reader = new DatabaseSync(path, { readOnly: true });
+for (const { name, text } of reader
+  .prepare('SELECT name, text FROM tasks ORDER BY name')
+  .iterate())
+  console.log(name, text);
+```
+
+Output:
+
+```
+a Buy milk
+b Call home
+```
+
+The run loads the two rows into the raw table `raw_tasks`, and readers query them in the reader view `tasks`. A second run that gets the same rows writes no row (`src/iterable-source.test.ts`).
+
 ## Names
 
 `sqlite.table('notes')` names the reader view `notes`. The destination keeps the rows of the target in the raw table `raw_notes`, in the same file, and makes the view in the first commit of the target. A reader queries the view, and the catalog lists it. See [ADR 0028 of elt](../../elt/docs/adr/0028-a-host-names-each-relation-that-readers-query-once.md) and [ADR 0010](./docs/adr/0010-the-raw-table-shares-the-file-with-its-reader-view.md).
@@ -31,6 +120,8 @@ import { warehouse } from '@eltjs/elt-sqlite';
 
 - A load, a clear, the [file storage](#files), the install of the [sync history](#sync-history), `installSQLiteCatalog`, and the refresh of a [view](#declare-a-view) or a [computed dataset](#declare-a-computed-dataset) only check the declaration. When an object is missing or stale, they throw `SchemaDriftError`, which names each one, and they make nothing in the file. The failure type of `SchemaDriftError` is `config`: the host must apply the declaration, so a retry does not help.
 - Give `rows: 'keep'`: the sync history, the numbering and the checkpoints are progress. With `'keep'`, `apply` rebuilds a stale table and keeps the rows of the columns that both shapes have. An object whose stored text is the declared one is not touched.
+- The declaration also holds `_elt_shapes`, the table of the [recorded shapes](./CONTEXT.md). A file from a version of elt-sqlite without this table refuses each load with a `SchemaDriftError` that names `_elt_shapes`, until the host applies `warehouse` again. That apply, with `rows: 'keep'`, keeps the rows and the sync history (`src/warehouse.test.ts`, #10098).
+- The apply records no shape for a list that such a file already stores. Thus each load of its copy fails with a `StoredRowsRefusedError` until you clear the copy, for example `column parts is TEXT with no recorded shape in the table, and is text[] in the stream`. No clear is necessary when the list is `NULL` in every row, when the copy overwrites its table, or when the stream declares `listsEveryRow` and the copy does not use `append`: see [a changed shape](#columns) (`src/nested-values.test.ts`).
 - The tables, views and indexes of each stream are not in the declaration. A load makes them, and a refresh makes the tables of a computed dataset.
 - A `:memory:` destination cannot load, since each open is a new database that no host applied to.
 
@@ -38,24 +129,31 @@ import { warehouse } from '@eltjs/elt-sqlite';
 
 `sqlite.table(name)` infers the columns from the JSON Schema of the stream. `sqlite.table(name, (columns) => [...])` declares them. `SQLiteColumns.fromSchema(schema)` gives the inferred columns, so a declaration can add to them.
 
-Inferred columns map flat JSON Schema fields:
+Each field of the stream is one inferred column. A list, a struct and an open object, at any depth, are each one [nested column](./CONTEXT.md) (#10098). The [field schemas](../../elt/README.md) of elt give the four kinds of field:
 
-| JSON Schema                                                     | SQLite                                                                                      |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `string`                                                        | `TEXT`                                                                                      |
-| `integer`                                                       | `INTEGER`                                                                                   |
-| `number`                                                        | `REAL`                                                                                      |
-| `boolean`                                                       | `INTEGER` with a 0/1 `CHECK`                                                                |
-| `array`                                                         | `TEXT` that holds a JSON array, with `CHECK (json_valid(...) AND json_type(...) = 'array')` |
-| `string` + `format: 'int64'`                                    | `INTEGER`                                                                                   |
-| `string` + `contentEncoding: 'base64'`                          | `BLOB`                                                                                      |
-| `string` + `format: 'decimal'`                                  | `TEXT`                                                                                      |
-| `string` + `date`, `date-time`, `date-time-local`, `time-local` | `TEXT`, with a `CHECK` that keeps the canonical form and its width                          |
+| JSON Schema                                                     | SQLite                                                                                        |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `string`                                                        | `TEXT`                                                                                        |
+| `integer`                                                       | `INTEGER`                                                                                     |
+| `number`                                                        | `REAL`                                                                                        |
+| `boolean`                                                       | `INTEGER` with a 0/1 `CHECK`                                                                  |
+| `array`                                                         | `TEXT` that holds a JSON array, with `CHECK (json_valid(...) AND json_type(...) = 'array')`   |
+| `object`, with `properties` or with none                        | `TEXT` that holds a JSON object, with `CHECK (json_valid(...) AND json_type(...) = 'object')` |
+| `string` + `format: 'int64'`                                    | `INTEGER`                                                                                     |
+| `string` + `contentEncoding: 'base64'`                          | `BLOB`                                                                                        |
+| `string` + `format: 'decimal'`                                  | `TEXT`                                                                                        |
+| `string` + `date`, `date-time`, `date-time-local`, `time-local` | `TEXT`, with a `CHECK` that keeps the canonical form and its width                            |
 
-- Read an array with `json_each`. An array of objects is a JSON array of objects; read a field of each with `json_extract(value, '$.field')`.
-- The `data_type` of the catalog names each [string format](../../elt/README.md#string-formats) with its precision and scale, such as `timestamp(7)` or `decimal(19,4)`. A millisecond `date-time` stays `timestamp`.
-- Nullable scalars and arrays are possible for normal fields. A missing optional field becomes SQL `NULL`.
-- Explicit columns are `text`, `integer`, `int64`, `real`, `boolean`, `date`, `timestamp`, `localTimestamp(precision)` and `blob`. `int64` and `localTimestamp` keep the `int64` and `date-time-local` formats as an inferred column keeps them: the same value, `CHECK` and catalog `data_type`. A local timestamp has no default precision, so you give it. They permit null unless you mark them `.notNull()` or `.primaryKey()`. A missing or undefined explicit field fails. An explicit projection can leave out nested fields that SQLite cannot hold.
+- A nested column holds canonical JSON text ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), whose keys are sorted at each depth. Thus a record with the same values in a different key order writes no new version of its row.
+- SQL reads each part of a nested column. The tests in `src/nested-values.test.ts` run each of these forms:
+  - A list: `json_each(grid)` gives one row for each item, in `value`. For a list in a list, give the `value` of the outer list to a second `json_each`.
+  - A struct or an open object: `address ->> '$.city'` gives one field.
+  - A list of structs: `json_each(variants) AS v`, then `v.value ->> '$.gtin'`. For a list in each struct, use `json_each(v.value, '$.images')`.
+  - A map, which is a list of structs with a key and a value: `json_each(attributes) AS a`, then `a.value ->> '$.key'` and `a.value ->> '$.value'`.
+- A struct must have exactly its declared fields. A missing field, a field that the schema does not declare, or a value of a different type fails the copy, also inside a list. The error names the field of the stream: `Field "address" requires struct(city text) (not null)`.
+- The `data_type` of the catalog names each [string format](../../elt/README.md#string-formats) with its precision and scale, such as `timestamp(7)` or `decimal(19,4)`. A millisecond `date-time` stays `timestamp`. The `data_type` of a nested column is the spelling of its shape, such as `integer?[][]` or `struct(city text, zip text?)`, where `?` marks a value that may be null. An open object is `json`.
+- A scalar, a list, a struct and an open object can each be nullable. A missing optional field becomes SQL `NULL`.
+- Explicit columns are `text`, `integer`, `int64`, `real`, `boolean`, `date`, `timestamp`, `localTimestamp(precision)` and `blob`. `int64` and `localTimestamp` keep the `int64` and `date-time-local` formats as an inferred column keeps them: the same value, `CHECK` and catalog `data_type`. A local timestamp has no default precision, so you give it. They permit null unless you mark them `.notNull()` or `.primaryKey()`. A missing or undefined explicit field fails. An explicit projection can leave out fields. It has no builder for a list or an object: take that column from `SQLiteColumns.fromSchema(schema)`. A nested column cannot be a primary key.
 - Table and column names follow the [naming rule](../../elt/README.md#names). SQLite compares names without ASCII case, and it has no length limit.
 
 Tables:
@@ -69,8 +167,12 @@ Tables:
 - Deduplication also checks the stored types of the key and cursor columns, and refuses null keys and cursors.
 - A change to a normal `append` or `overwrite` removes the index of the mode. Explicit constraints stay.
 - A table of append history with repeated keys must be replaced with `overwrite_dedup` before incremental deduplication can start.
-- When the stored definition of a table does not agree with the columns of the stream, the load [evolves it](../../elt/README.md#shape-changes) before it reads. SQLite cannot change the type or the constraints of a column in place. Thus, in one transaction, the rows move, column by name, into a table of the new definition. That table takes the name of the table, with its index and its reader view. A value that its type or a `CHECK` refuses fails the load, and the table stays as it was. Clear the copy to load it again: the clear empties the table, so the next load evolves an empty table and the source sends every row. A view that reads the table or its reader view and no longer compiles, since it selects a column the new shape drops, fails the load naming the view, and the table and its views stay as they were. Change the view so it reads only columns the new shape keeps, or drop it, to load again; a clear does not help, since the evolve of the empty table drops the column too. A `View` of the pipeline is left out of that check: the pipeline publishes it again after the pass, so a stream and its `View` can change in the same deploy.
+- When the stored definition of a table does not agree with the columns of the stream, the load [evolves it](../../elt/README.md#shape-changes) before it reads. SQLite cannot change the type or the constraints of a column in place. Thus, in one transaction, the rows move, column by name, into a table of the new definition. That table takes the name of the table, with its index and its reader view. A value that its type or a `CHECK` refuses fails the load with a `StoredRowsRefusedError`, and the table stays as it was. A stored value of a list or an object whose [shape changed](./CONTEXT.md) does the same. Clear the copy to load it again: the clear empties the table, so the next load evolves an empty table and the source sends every row. A view that reads the table or its reader view and no longer compiles, since it selects a column the new shape drops, fails the load naming the view, and the table and its views stay as they were. Change the view so it reads only columns the new shape keeps, or drop it, to load again; a clear does not help, since the evolve of the empty table drops the column too. A `View` of the pipeline is left out of that check: the pipeline publishes it again after the pass, so a stream and its `View` can change in the same deploy.
 - A stream that declares `listsEveryRow` ([ADR 0052](../../elt/docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)) does not fail there, unless its copy loads with `append`, whose table keeps the rows of past syncs that the upstream may no longer hold. The evolve runs in a savepoint, and when the new definition refuses a stored value, by its type (`SQLITE_CONSTRAINT_DATATYPE`, or `SQLITE_MISMATCH` in an `INTEGER` key column, which is the alias of the rowid and skips the STRICT check) or a `CHECK` (`SQLITE_CONSTRAINT_CHECK`), the savepoint undoes it and the load reloads the stream into a hidden table, as an overwrite does. The checkpoint of every partition resets, so the source sends every row again, and each file again. When the stream ends with no failure, the hidden table replaces the table. The history keeps every row of the old table, also the rows of a partition the source no longer lists, which leave the table. Stored rows that break another constraint of the new definition, such as the key that the host declares, fail the copy of every stream, since a reload would meet them again. Any other error of the rebuild fails the copy as SQLite gives it. A stored table whose rows fit the new definition evolves in place and keeps its checkpoint, as for any stream.
+- The evolve never converts a nested column whose shape changed, or a scalar that became a list or an object, or the reverse. The type and the `CHECK` of the column can be the same for both shapes, so the load compares the declared shape with the recorded shape in `_elt_shapes`. A column with no recorded shape there also counts as changed (`src/nested-values.test.ts`, #10098):
+  - When a row holds a value of that column, the load refuses the stored rows, also when the value would fit the new shape. The `StoredRowsRefusedError` has the `refusal` `'type'` and names both shapes: `column parts is integer[] in the table, and is text[] in the stream`. The rows and the checkpoint stay.
+  - When the stream declares `listsEveryRow` and its copy does not use `append`, the load reloads the stream into a hidden table in place of the failure, and the history keeps the old rows.
+  - When the column is `NULL` in every row, or the table has no rows, the column takes the new shape in place. The rows and the checkpoint stay.
 - A row that has a value in a column that the table drops, or that it keeps as a different type, loses or changes that value. Thus the evolve takes a commit number of the load, the [history](#commit-numbers-and-positions) keeps each such row as it was, and the row gets the number in `committed_in`. Its `_elt_row_hash` counted the old value, so it becomes null: a null hash matches no record, and the next commit that writes the row gives it a new version. A column that the table adds is null in each row, and a null value does not count in `_elt_row_hash`. Thus it changes no row.
 - An overwrite reloads such a table into a hidden table `_elt_next_<hash>`. The hidden table replaces the table and its reader view when the stream ends ([resets](../../elt/README.md#resets)). A view that reads the reader view reads the new rows when the new shape keeps the columns it reads: the rename into the table's name runs with `legacy_alter_table` on, so it does not parse that view while the reader view is gone. Otherwise the swap fails naming the view, and the table and its views stay as they were, as for a view that reads the raw table.
 - The writer of each target is in the reserved table `_elt_writers` ([target ownership](../../elt/README.md#target-ownership)).
@@ -337,7 +439,172 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - **A dataset failure**, for example a query that SQLite refuses, fails only its dataset: its row of `derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **An input that is not there** is no failure: a table that no pass loaded yet or that a person dropped by hand, or a view that waits. A computed dataset that reads it waits and keeps its output rows. When the input is back, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
+- **Stored rows that do not fit the new shape of a stream** fail the copy with a `StoredRowsRefusedError` of `@eltjs/elt`, which names the table and the stream. Its `refusal` is `'type'` for a value that the new type or shape refuses, and `'conflict'` for rows that break a different constraint of the table. The table and the checkpoint stay as they were. Clear the copy to load it again, or change the stream so that the rows fit. See [Columns](#columns) for the streams that reload instead.
 - **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when the file must change: a file that cannot be opened, which `@zukhruf/sqlite-open` gives as an `UnavailableError` (a folder on the path is not there, or the system denies access), a file that the process cannot write (SQLite `READONLY`, 8), a file that is not a database (SQLite `NOTADB`, 26), a folder that the process cannot write (`EACCES`, `EPERM`, `EROFS`), and a `SchemaDriftError` of an object of the [warehouse](#the-warehouse) that the host did not apply, or of the [checkpoint tables](#checkpoints) at the first operation of the store. It is `transient` for a file that another writer keeps locked for longer than the busy timeout (SQLite `BUSY`, 5, with each extended code), which the pipeline tries again. Each other error, for example a table that a different copy writes, a commit that a newer run of the copy fenced, or SQLite `LOCKED` (6), which SQLite gives for a conflict inside one connection, is `system`. The sync history is in the same file, so it records a failure only when the file opens and takes writes. `SQLiteSyncHistory` types its own errors with the same classifier, and it also calls SQLite `ERROR` (1), such as a table or a column of the history that is not there, `config`: only its next install brings it back. A watch stops only at a `config` failure of the history ([elt ADR 0042](../../elt/docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md)).
+
+## API
+
+The public types, from `src/index.ts`. The members that only the pipeline calls are left out:
+
+```ts
+// @eltjs/elt-sqlite
+class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
+  constructor(options: {
+    path: string;
+    retention?: Temporal.Duration; // 30 days unless set; negative is a RangeError
+  });
+  readonly path: string;
+  readonly retention: Temporal.Duration;
+  table(
+    name: string, // the reader name: the view <name> over raw_<name>
+    configure?: (columns: SQLiteColumns) => readonly SQLiteColumn[],
+  ): SQLiteTable;
+  location(target: SQLiteTable): string;
+  positions(after?: string): readonly string[] | { readonly expired: string };
+  reading(position?: string): SQLiteReading | { readonly expired: string };
+  files(): FileStorage; // of @eltjs/elt, in _elt_files; the caller disposes it
+}
+
+// The target of a copy, as table() gives it.
+class SQLiteTable extends Target {
+  constructor(name: string, columns?: readonly SQLiteColumn[]);
+  readonly name: string; // the reader name
+  readonly raw: string; // raw_<name>
+  readonly columns: readonly SQLiteColumn[]; // empty: inferred from the stream
+}
+
+class SQLiteColumns {
+  static fromSchema(schema: Stream['jsonSchema']): readonly SQLiteColumn[];
+  text(field: string): SQLiteColumn;
+  integer(field: string): SQLiteColumn;
+  int64(field: string): SQLiteColumn;
+  real(field: string): SQLiteColumn;
+  boolean(field: string): SQLiteColumn;
+  date(field: string): SQLiteColumn;
+  timestamp(field: string): SQLiteColumn;
+  localTimestamp(field: string, precision: number): SQLiteColumn;
+  blob(field: string): SQLiteColumn;
+}
+
+class SQLiteColumn {
+  readonly field: string; // the field of the record
+  readonly name: string; // the name in the table
+  // A plain kind, a string format, or the shape of a list or an object.
+  // DeclaredFormat and NestedShape are of @eltjs/elt.
+  readonly type:
+    | 'text'
+    | 'integer'
+    | 'real'
+    | 'blob'
+    | 'boolean'
+    | 'date'
+    | 'timestamp'
+    | DeclaredFormat
+    | NestedShape;
+  readonly nullable: boolean;
+  readonly optional: boolean;
+  readonly isPrimaryKey: boolean;
+  get dataType(): string; // the data_type of the catalog
+  primaryKey(): SQLiteColumn;
+  notNull(): SQLiteColumn;
+  from(file: FileReference): SQLiteColumn;
+  parse(parser: DocumentParser): SQLiteColumn;
+}
+
+class View extends DerivedDataset<SQLiteTable> {
+  constructor(options: {
+    into: SQLiteDestination;
+    name: string;
+    description: string;
+    columns: Readonly<Record<string, string>>;
+    sql: string;
+  });
+}
+
+class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
+  constructor(options: {
+    into: SQLiteDestination;
+    name: string;
+    description: string;
+    from: readonly (SQLiteTable | View)[];
+    compute:
+      | Rule<Input, RuleColumns, readonly string[]>
+      | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
+  });
+}
+
+class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
+  constructor(options?: { readonly soleWriter?: boolean });
+}
+
+class SQLiteDerivedStatus extends DerivedStatus {
+  constructor(
+    database: DatabaseSync,
+    dataset: string,
+    kind: 'view' | 'computed',
+    clock: PipelineClock,
+  );
+}
+
+// The objects that the host applies before the first load (The warehouse).
+const warehouse: SqliteDeclaration; // of @zukhruf/schema-drift/sqlite
+const catalog: SqliteDeclaration; // the part for a file of published views only
+
+type SQLiteView = {
+  readonly name: string;
+  readonly description: string;
+  readonly columns: Readonly<Record<string, string>>; // each with its description
+  readonly query: string; // a SELECT
+};
+function publishSQLiteViews(
+  database: DatabaseSync,
+  options: { views: readonly SQLiteView[] },
+): void;
+function installSQLiteCatalog(options: { path: string }): void;
+
+type SQLiteReading = {
+  readonly sql: DatabaseSync; // read-only, in one read transaction
+  readonly position: string;
+  readonly at: Temporal.Instant; // when the commit of the position was made
+} & Disposable;
+function asOfSelect(
+  database: DatabaseSync,
+  name: string,
+  position: string,
+  options?: { readonly schema?: string }, // main unless set
+): string | { readonly expired: string };
+function asOfDefinitions(
+  database: DatabaseSync,
+  options: {
+    readonly schema: string;
+    readonly position: string;
+    readonly prefix: string;
+  },
+): readonly string[] | { readonly expired: string };
+// Register each one on the connection that reads the views of asOfDefinitions.
+const asOfFunctions: {
+  _elt_unversioned(reason: SQLInputValue): never;
+  _elt_readable(
+    schema: SQLInputValue,
+    position: SQLInputValue,
+    epoch: SQLInputValue,
+    minValid: SQLInputValue,
+    expiredBy: SQLInputValue,
+  ): 1;
+};
+
+// PassState, PassStatus, StreamPassStatus, DerivedDatasetStatus and
+// DerivedStatuses are of @eltjs/elt, exported again here.
+function readPassStatus(path: string): {
+  readonly pass: PassStatus | null;
+  readonly streams: readonly StreamPassStatus[];
+};
+function readDerivedStatus(path: string): DerivedStatuses;
+
+function rawTable(name: string): string;
+function isReserved(name: string): boolean;
+function sqliteFailureType(error: unknown): FailureType;
+```
 
 ## Recipes
 
@@ -349,6 +616,7 @@ One use case each, with a full program that you can run:
 - [Read the file while a load writes it or after it stopped](./docs/recipes/read-the-file-while-a-load-writes-it-or-after-it-stopped.md)
 - [Write the file while a load writes it](./docs/recipes/write-the-file-while-a-load-writes-it.md)
 - [Keep the file owner-only](./docs/recipes/keep-the-file-owner-only.md)
+- [Read the lists and objects of a loaded file with SQL](./docs/recipes/read-the-lists-and-objects-of-a-loaded-file.md)
 
 ## Decisions
 
@@ -384,6 +652,7 @@ src/
   sqlite-destination.ts      SQLiteDestination: tables and the load
   busy-timeout.ts            busyTimeout: how long a connection waits for the commit of another
   sqlite-writer.ts           the stage, the commit, evolve, reload and the difference of a table
+  sqlite-shapes.ts           SQLiteShapes: the recorded shape of each list and object column, in _elt_shapes
   sqlite-loads.ts            SQLiteLoad: the loads and commit numbers of a file, its positions and its retention
   sqlite-history.ts          SQLiteHistory: the history of a table, and the rows that the retention deletes
   sqlite-as-of.ts            readings, asOfSelect and asOfFunctions: the file as of a position
