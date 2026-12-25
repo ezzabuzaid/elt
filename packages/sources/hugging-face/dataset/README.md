@@ -2,7 +2,7 @@
 
 A Hugging Face dataset is on this disk, and you want its rows in a database. This package is the elt source for it. Each config of the dataset is one stream, and each row says which split it is from. The files give the fields, so you declare no schema.
 
-An incremental copy loads what changed since the last run. It reads the rows of only the files that changed, and it writes only the rows that differ. **When a file is no longer in the dataset, its rows are deleted**, but not in [the cases where the run fails](#know-which-rows-a-run-deletes). The source uses no network. It finds the dataset with [@eltjs/sdk-hugging-face-dataset](../../../sdks/hugging-face/dataset/README.md), and it loads the files as the `ParquetSource` of [@eltjs/source-parquet-files](../../parquet/files/README.md) does.
+An incremental copy loads what changed since the last run. It reads the rows of only the files that changed and of the files [whose fields change because of another file](#load-only-what-changed), and it writes only the rows that differ. **When a file is no longer in the dataset, its rows are deleted**, but not in [the cases where the run fails](#know-which-rows-a-run-deletes). The source uses no network. It finds the dataset with [@eltjs/sdk-hugging-face-dataset](../../../sdks/hugging-face/dataset/README.md), and it loads the files as the `ParquetSource` of [@eltjs/source-parquet-files](../../parquet/files/README.md) does.
 
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
