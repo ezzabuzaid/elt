@@ -132,28 +132,37 @@ await new Pipeline({
 
 Inferred columns follow the stream schema. The [string formats](../../elt/README.md#string-formats) get their own types, so readers can do date arithmetic:
 
-| JSON Schema                                     | Postgres                                                           |
-| ----------------------------------------------- | ------------------------------------------------------------------ |
-| `string`                                        | `TEXT`                                                             |
-| `string` + `format: 'date'`                     | `DATE`                                                             |
-| `string` + `format: 'date-time'`, precision ≤ 6 | `TIMESTAMPTZ`                                                      |
-| `string` + `format: 'date-time-local'`, ≤ 6     | `TIMESTAMP`                                                        |
-| `string` + `format: 'time-local'`, ≤ 6          | `TIME`                                                             |
-| any of those three at precision 7–9             | `TEXT`, sorted with `COLLATE "C"`                                  |
-| `string` + `format: 'int64'`                    | `BIGINT`                                                           |
-| `string` + `format: 'decimal'`                  | `NUMERIC(precision, scale)`, or `NUMERIC` when not declared        |
-| `string` + `contentEncoding: 'base64'`          | `BYTEA`                                                            |
-| `integer`                                       | `BIGINT`                                                           |
-| `number`                                        | `DOUBLE PRECISION`                                                 |
-| `boolean`                                       | `BOOLEAN`                                                          |
-| `array` of any of the above                     | a native array of that type, such as `BIGINT[]` or `TIMESTAMPTZ[]` |
-| `array` of objects                              | `JSONB[]`, one `jsonb` object for each element                     |
+| JSON Schema                                     | Postgres                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------- |
+| `string`                                        | `TEXT`                                                      |
+| `string` + `format: 'date'`                     | `DATE`                                                      |
+| `string` + `format: 'date-time'`, precision ≤ 6 | `TIMESTAMPTZ`                                               |
+| `string` + `format: 'date-time-local'`, ≤ 6     | `TIMESTAMP`                                                 |
+| `string` + `format: 'time-local'`, ≤ 6          | `TIME`                                                      |
+| any of those three at precision 7–9             | `TEXT`, sorted with `COLLATE "C"`                           |
+| `string` + `format: 'int64'`                    | `BIGINT`                                                    |
+| `string` + `format: 'decimal'`                  | `NUMERIC(precision, scale)`, or `NUMERIC` when not declared |
+| `string` + `contentEncoding: 'base64'`          | `BYTEA`                                                     |
+| `integer`                                       | `BIGINT`                                                    |
+| `number`                                        | `DOUBLE PRECISION`                                          |
+| `boolean`                                       | `BOOLEAN`                                                   |
+| `array`, of any items                           | `JSONB`, one JSON array                                     |
+| `object` with `properties` (a struct)           | `JSONB`, one JSON object with exactly those fields          |
+| `object` with no `properties` (an open object)  | `JSONB`, one JSON object with any keys                      |
 
 - Postgres keeps time to the microsecond. A time with more fraction digits, such as the `datetime2(7)` of SQL Server, stays exact text. It sorts in time order, because each value of the column has the same width. Cast it (`::timestamp`) for date arithmetic, which rounds.
 - A `TIMESTAMPTZ` keeps the instant. It does not keep the offset that the value had.
-- Postgres `TEXT` and `jsonb` hold no NUL character (U+0000). The destination removes each NUL from a string that it writes, in a stream column, in the keys and strings of a `jsonb` object, and in the values and errors of a computed dataset, as the Postgres destination of Airbyte does. `'a\0b'` loads as `'ab'`, so two keys that differ only by a NUL become one key (`src/nul-characters.test.ts`).
-- Arrays keep the order of their elements, and load a JSON `null` as SQL `NULL`. Readers use `= ANY(...)`, `unnest()` and `cardinality()`. `marts.catalog` shows the type of the element.
-- ISO dates count years astronomically, and Postgres does not. Thus the year `0000` loads as `0001 BC`, which is the same day. Each other year is written as it is given.
+- Postgres `TEXT` and `jsonb` hold no NUL character (U+0000). The destination removes each NUL from a string that it writes, in a stream column, in each string and key of a nested column at each depth, and in the values and errors of a computed dataset, as the Postgres destination of Airbyte does. `'a\0b'` loads as `'ab'` (`src/nul-characters.test.ts`). Two keys of one object that differ only by a NUL would become one key and lose a value, so they fail the copy (`src/nested-values.test.ts`).
+- A field that is a list, a struct or an open object is one [nested column](./CONTEXT.md) of type `jsonb`, whole, with all that it nests (#10098). SQL reads its parts with the `jsonb` functions. The recipe [Read the lists and objects of a stream with SQL](./docs/recipes/read-the-lists-and-objects-of-a-stream.md) gives a full program, and `src/nested-values.test.ts` and `src/index.test.ts` run each of these forms:
+  - A field of a struct or of an open object: `address->>'city'` gives text, and `extra->'b'` gives `jsonb`.
+  - The items of a list of scalars: `jsonb_array_elements_text(words)` gives one row of text for each item. Add `WITH ORDINALITY AS i (item, n)` and `ORDER BY n` to keep the order of the list.
+  - The items of a list of structs: `jsonb_array_elements(variants) AS v` gives one `jsonb` row for each item, and `v->>'gtin'` reads its field.
+  - One item, from 0: `words->>0`. The number of items: `jsonb_array_length(words)`. Whether a list of strings has an item: `words ? 'a'`.
+- A null item of a list and a null field of a struct stay inside the value as a JSON `null`, which `->>` and `jsonb_array_elements_text` give as SQL `NULL`. The column is SQL `NULL` when the field itself is null or missing, and on each row that loaded before the stream gained the field. An empty list is `[]`, not `NULL`.
+- The values inside a nested column keep their JSON form. An `int64`, a `decimal`, a date, a time and base64 bytes are the text that the source sent, so a reader casts them: `(exact->>'big')::bigint`, `(exact->>'price')::numeric(38,10)`, `(times->>0)::timestamptz`, `decode(blobs->>0, 'base64')`.
+- `marts.catalog` shows the [recorded shape](./CONTEXT.md) of a nested column as its `data_type`, such as `text[]`, `integer?[][]` or `struct(city text, floor integer?)`, where `?` marks a part that may be null. An open object is `json`.
+- A nested column cannot be a key (`src/postgres-column.ts`).
+- ISO dates count years astronomically, and Postgres does not. Thus the year `0000` loads as `0001 BC`, which is the same day. Each other year is written as it is given. This is true for a `DATE`, `TIMESTAMPTZ` or `TIMESTAMP` column. Inside a nested column the ISO text stays, and Postgres refuses to cast a date of the year `0000` (`22008`).
 - Explicit columns are `columns.text`, `integer`, `real`, `boolean`, `date`, `timestamp` and `blob(field)`, with `.notNull()` and `.primaryKey()`. `columns.int64(field)` is a `BIGINT` that loads decimal text exactly, and `columns.localTimestamp(field, precision)` is a `TIMESTAMP` for SQL Server's `datetime2`, by the rows of the table above: a precision past 6 loads as text.
 - A plain `blob()` stores `BYTEA`, and `text().from(file).parse(parser)` stores the parsed text as `TEXT`. See [files](#files).
 - Table, view and column names follow the [naming rule](../../elt/README.md#names). Postgres compares names with their case, keeps 63 bytes of a name, and reserves `loaded_at`, `committed_in`, `replaced_in` and the system column names `xmin`, `xmax`, `cmin`, `cmax`, `ctid` and `tableoid`. The naming rule turns a field `_elt_row_hash` into `elt_row_hash`, so no field takes that name.
@@ -217,12 +226,15 @@ A run holds one connection to the database. It takes no lock but one: at its fir
 Each commit:
 
 - Operations get to the stage in batches of at most 1000 rows or 16 MiB. Each batch goes as one JSON parameter and is cast for each column, so large text and binary values travel a few at a time. The parameter is sent as `text`, the type that its cast gives it, so the batch goes out with the other statements of the commit, with no wait for Postgres to describe the statement first.
-- A record that is too large to send alone, past the longest string of V8 or the largest message of Postgres (1 GB), fails its stream. The error names the table, its largest column and its key.
+- A record that is too large to send alone, past the longest string of V8 or the largest message of Postgres (1 GB), fails its stream. The error is a `RangeError` that names the table, a column and the key:
+  - When the text of one nested value is longer than one string of Node.js can hold, the error names its column (`src/nested-values.test.ts`).
+  - When the whole row is too large, the error names the column of the largest string. This check does not measure a nested column, so the column that it names can be a small one while a list takes the space (`#serialize` in `src/postgres-writer.ts`).
+- Postgres holds at most 268,435,455 bytes of items in one `jsonb` array. A list past that limit fails the copy with SQLSTATE `54000` and the message `total size of jsonb array elements exceeds the maximum of 268435455 bytes`, which names no column and no key. A run on Postgres 18.7 gave this error for a list of 300 strings of 1 MiB.
 - A commit with its checkpoint waits four times for Postgres on a warm session: for the fence of the checkpoint, for the numbering with the last rows of the stage, for the merge with the writes of the checkpoint, and for the `COMMIT`. The statements of the merge go out together, and a failure of one of them fails the copy with its own error, not with the `25P02` of the statements after it. See [ADR 0017](./docs/adr/0017-a-stream-commit-sends-its-merge-with-the-checkpoint-writes-and-waits-four-times.md).
 - The first commit of a stream makes its table, comments, index and reader view, and records its writer.
 - A commit merges the stage of one stream into its table, by the dedup policy of the copy. Under `replace`, the result is the same as when the operations apply one at a time: a staged `DELETE` removes its key, only the records after the last `DELETE` of a key count, and the last record wins. Under `cursor_newer`, the records and deletions of a key compete by cursor: the greatest cursor wins, and the first one staged on a tie. A deletion that wins removes the stored row only when its cursor is greater than the cursor of the row, as a record replaces the row only then ([ADR 0032 of elt](../../elt/docs/adr/0032-a-deletion-older-than-the-stored-row-deletes-nothing.md)). Text cursors compare by bytes (`COLLATE "C"`), not by the collation of the database.
 - Each row has `loaded_at` (`TIMESTAMPTZ`), the time on the clock of the pipeline when the load that wrote its values opened. A deduplicating load or an overwrite that brings the same values again leaves the row, its `loaded_at` and its `committed_in` as they are.
-- Each row has `_elt_row_hash` (`TEXT`), the SHA-256 of its values, which the load computes as it stages the row. A null value does not count, so a column that the stream adds makes no new version.
+- Each row has `_elt_row_hash` (`TEXT`), the SHA-256 of its values, which the load computes as it stages the row. A null value does not count, so a column that the stream adds makes no new version. A nested value counts as its canonical JSON text, whose keys are sorted at each depth, so the same object with its keys in another order makes no new version. A list with its items in another order does (`src/nested-values.test.ts`).
 - Each row has `committed_in` (`INTEGER`), the number of the commit that last wrote it. See [commit numbers and positions](#commit-numbers-and-positions).
 - An overwrite replaces the rows of the table by difference, with `DELETE`, not `TRUNCATE`, at the commit of its stream: each stored row that no staged record matches by `_elt_row_hash` goes, each record that no row matches enters, and each row that matches stays as it is. Two identical rows match as a multiset, so a keyless overwrite that sends one of them again removes only the other. The exclusive lock of `TRUNCATE` would block readers until the commit ends. Until then, readers see the earlier load. A [reset](../../elt/README.md#resets) deletes its scope in the same way. See [ADR 0004](./docs/adr/0004-an-overwrite-deletes-rows-and-does-not-truncate.md).
 - Deduplication upserts on a unique index that is named after the table and the key (`_elt_dedup_<hash>`). Postgres makes the index one time, and makes it again only when the key changes. A load that replaces the rows makes the index after it removes the rows that leave.
@@ -230,7 +242,9 @@ Each commit:
 
 Shape changes:
 
-- When the columns, types or `NOT NULL`s of a stored table do not fit the stream, the load [evolves it](../../elt/README.md#shape-changes) in place before it reads, as the Postgres destination of Airbyte does. `ALTER TABLE` adds a nullable column, drops a column that the stream dropped, and converts a column with a new type `USING column::type`. Before the conversion, each stored value that is not null must cast back to itself (`column::type::old IS DISTINCT FROM column` finds none), so `1.5` in `double precision` fails the load to `bigint`, naming the column, and `2` converts. A conversion from `text` is the parse that the load applies to each new value, so the conversion itself refuses a value it cannot parse. It keeps `NOT NULL` and the primary key on the explicit key columns of the target, and moves the key when they change. The reader view is made again over the result.
+- When the columns, types, [recorded shapes](./CONTEXT.md) or `NOT NULL`s of a stored table do not fit the stream, the load [evolves it](../../elt/README.md#shape-changes) in place before it reads, as the Postgres destination of Airbyte does. `ALTER TABLE` adds a nullable column, drops a column that the stream dropped, and converts a scalar column with a new scalar type `USING column::type`. A column that is `NULL` in every row takes any new type with no cast (`USING NULL`). Before the conversion, each stored value that is not null must cast back to itself (`column::type::old IS DISTINCT FROM column` finds none), so `1.5` in `double precision` fails the load to `bigint`, naming the column, and `2` converts. A conversion from `text` is the parse that the load applies to each new value, so the conversion itself refuses a value it cannot parse. It keeps `NOT NULL` and the primary key on the explicit key columns of the target, and moves the key when they change. The reader view is made again over the result.
+- The load never converts a nested column whose shape changed, a scalar that became nested, or a nested column that became a scalar. Examples are a list whose items become text, and a struct that gains a field, also one that may be null. While a row holds a value of the column, the copy fails with a `StoredRowsRefusedError` that gives both shapes, such as `column part is integer[] in the table, and is text[] in the stream`, and the rows and the checkpoint stay. [Clear](../../elt/README.md#target-ownership) the copy to load it again. When the column is `NULL` in every row, it takes the new shape, and the rows and the checkpoint stay (`src/nested-values.test.ts`).
+- Two kinds of copy load a changed shape with no clear. An overwrite replaces its rows, so nothing refuses it. A stream that declares `listsEveryRow` reloads once from its upstream into a hidden table, as for a value that a new type refuses, unless its copy loads with `append` (`afterRefusal` in elt's `reload-mode.ts`).
 - The change waits at most 3 seconds for readers to let go. Otherwise it fails the copy until the next run, with the lock timeout (`55P03`), which refuses no stored row.
 - A value that does not convert, or rows that repeat a new key, fail the change. The table stays as it was.
 - A stream that declares `listsEveryRow` ([ADR 0052](../../elt/docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)) does not fail on a value that the new type refuses, unless its copy loads with `append`, whose table keeps the rows of past syncs that the upstream may no longer hold. The change runs in a savepoint, and when the new type refuses a stored value (a cast that would change it, or SQLSTATE `22P02`, `22003`, `22007`, `22008`, `22009`, `22023` or `42846` from the cast, such as `22023` for a time zone that Postgres does not know), the savepoint undoes it and the load reloads the stream into a hidden table, as an overwrite does. The checkpoint of every partition resets, so the source sends every row again, and each file again, and when the stream ends with no failure, the hidden table is swapped in. Rows that repeat a new key (`23505`), a null under a new `NOT NULL` (`23502`), or a value that a `CHECK` of the host refuses once the conversion checks it again (`23514`), fail the copy of every stream, since a reload would meet them again. Any other error of the change refuses no stored row and fails the copy as it is, with its own failure type, such as the lock timeout (`55P03`) or an object of the host that the change cannot drop (`2BP01`). A stored table whose rows fit evolves in place and keeps its checkpoint.
@@ -248,7 +262,7 @@ Each commit has a number. One numbering orders the commits of the whole database
 - `_warehouse._elt_loads` has one row for each load: its `connector` (the name of the connection) or its `dataset` (the name of a computed dataset), its `opened_at`, and its `closed_at`, which is null while the load is open. A load of a connection opens when a pass starts to load, and closes when the pass ends; a load of a dataset is one refresh. When a load opens, it closes each load of the same connector or dataset that is still open: the process of that pass or refresh ended first, for example because it was killed. A closed load cannot commit: a commit locks the row of its load (`FOR SHARE`), so a close at the same time waits for the commit, or makes it fail.
 - A clear that empties a table is a load of one commit, in the same transaction. It does not close the open loads of its connector.
 - A commit into a [hidden table](./CONTEXT.md) shows nothing to readers. When the stream ends, one more commit gives the rows to the table with its number, and readers see them from that commit on.
-- A change of shape that casts a column or drops one with values is a commit of the load too. The history keeps each row that it changes, as it was, and the row hash of the row becomes null, so the next record of the row writes it again. A change of type that the history cannot follow by a [widening](./CONTEXT.md) is a commit of the load too, even when it changes no row.
+- A change of shape that casts a column or drops one with values is a commit of the load too. The history keeps each row that it changes, as it was, and the row hash of the row becomes null, so the next record of the row writes it again. A change of type that the history cannot follow by a [widening](./CONTEXT.md), or a changed shape of a nested column, is a commit of the load too, even when it changes no row.
 - `_warehouse._elt_epoch` keeps the epoch, an id that names the numbering, and `min_valid`, the oldest commit that a reading can read as of. A new database, or a database whose `_warehouse` was dropped, starts a new epoch, with `min_valid` 0.
 - `await destination.positions(after?)` gives the positions of the database after the position `after`, in ascending order, or all positions. A position is `<epoch>:<number>`. It names the last commit of a closed load, when no other load has commits before and after it, so a reader there sees no part of a pass in the database. The list starts at `min_valid`. When `after` is of a different epoch, is after the newest settled commit, or is before `min_valid`, it gives `{ expired }` with the reason. A string that is not a position throws a `TypeError`. A database with no numbering has no positions.
 
@@ -262,10 +276,10 @@ The history of a table:
 
 - `_warehouse._elt_history_<hash>` keeps each row that a commit replaced or removed, with `replaced_in`, the number of that commit, as a SQL Server temporal table keeps its history beside the current table. The writes that keep rows are a deduplicating upsert that changes the values (behind the same cursor guard), a staged `DELETE`, the end of the reload of a reset partition, an overwrite, a reload, and a change of shape. `_warehouse._elt_reloads` names the partitions of each open reload of a reset partition. A write into a hidden table keeps nothing, because no reader saw its rows.
 - `clear()` forgets the rows that it removes. Its commit C sets `min_valid` to C, if it is higher, with `expired_by` `clear`, and the history of the cleared table deletes each of its rows, with the stored files that only they refer to. A reading or `positions(after)` before C gives `{ expired }`, with the reason that a clear forgot the rows of its table. The history of another table keeps its rows with `replaced_in <= C` until its next commit or the retention deletes them; a reading skips them, as for a change of type.
-- Each column of the history has the type of the table's column of the same name. It takes each new column of the table. A column that the table drops stays in the history with its last type.
-- When a change of shape, or the swap of a reload, gives a column of the table another type, the history changes the type of its column in the same commit. This includes a column that the table dropped and a later change adds back with another type. Delta Lake, Iceberg, BigQuery and Snowflake change a type in place only when the change is a widening, and they read the past with its own schema, which one Postgres view cannot do. The destination follows the same rule:
-  - A widening maps each old value to one new value exactly, with no loss: any type to `text`, `bigint` to `numeric`, `date` to `timestamp without time zone`, and an array whose item widens. The history casts its column with the same cast (`USING column::type`), and each position stays readable.
-  - Any other change, such as `text` to `bigint`, or `double precision` to `bigint`, acts as a rewrite. `bigint` to `double precision` is not a widening, because above 2^53 it loses digits. The commit E of the change sets `min_valid` to E, if it is higher. The history of the table deletes each row with `replaced_in <= E`, which only positions before E read, and then casts its column. A reading or `positions(after)` before E gives `{ expired }`, with the reason that a commit changed the type of a column. Each position from E on reads exactly. The history of other tables keeps its rows with `replaced_in <= E` until a retention deletes them.
+- Each column of the history has the type and the recorded shape of the table's column of the same name. It takes each new column of the table. A column that the table drops stays in the history with its last type and shape.
+- When a change of shape, or the swap of a reload, gives a column of the table another type or shape, the history changes its column in the same commit. This includes a column that the table dropped and a later change adds back with another type or shape. Delta Lake, Iceberg, BigQuery and Snowflake change a type in place only when the change is a widening, and they read the past with its own schema, which one Postgres view cannot do. The destination follows the same rule:
+  - A widening maps each old value to one new value exactly, with no loss: any scalar type to `text`, `bigint` to `numeric`, and `date` to `timestamp without time zone`. The history casts its column with the same cast (`USING column::type`), and each position stays readable.
+  - Any other change, such as `text` to `bigint`, or `double precision` to `bigint`, acts as a rewrite. So does each changed shape of a nested column, whose type stays `jsonb`, also when the column is `NULL` in every row of the table. `bigint` to `double precision` is not a widening, because above 2^53 it loses digits. The commit E of the change sets `min_valid` to E, if it is higher. The history of the table deletes each row with `replaced_in <= E`, which only positions before E read. No row is left, so its column takes the new type with no cast. A reading or `positions(after)` before E gives `{ expired }`, with the reason that a commit changed the type of a column, also for a changed shape. Each position from E on reads exactly. The history of other tables keeps its rows with `replaced_in <= E` until a retention deletes them.
 - A file in a file storage (`.store(files)`) that a row of the history refers to stays while the row stays.
 
 Retention:
@@ -287,10 +301,12 @@ A reading as of a position:
 
 ## Apply the warehouse
 
-`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads and of the files, and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
+`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads, of the recorded shapes (`_warehouse._elt_shapes`) and of the files, and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
 
 - The host applies it before the first pass, and again after each upgrade of elt-postgresql: `warehouse.apply(postgresSession(sql), { rows })`. `rows: 'keep'` keeps the rows of a stale table; `rows: 'replace'` makes it again, empty.
 - A load, `install()`, a clear, the file storage and a view's refresh only check it, and throw `SchemaDriftError` that names each missing or stale object. They run no DDL on these objects.
+- Thus, in a warehouse that lacks a declared table, such as `_warehouse._elt_shapes`, each pass fails with a `SchemaDriftError` that names the table, until the host applies `warehouse` again. That apply, with `rows: 'keep'`, keeps the rows of each stream (`src/warehouse.test.ts`).
+- The apply makes `_warehouse._elt_shapes` empty: it records no shape for a list or an object that a table already stores. While a row holds a value of such a column, each load of its copy fails with a `StoredRowsRefusedError`, such as `column part is jsonb with no recorded shape in the table, and is integer[] in the stream`, until you clear the copy (`src/nested-values.test.ts`). No clear is necessary when the column is `NULL` in every row, when the copy overwrites its table, or when the stream declares `listsEveryRow` and its copy does not load with `append`. See [shape changes](#locks-and-commits).
 - The tables, reader views and indexes of each stream are the destination's own output: a load makes them.
 - The first load writes the epoch of the numbering, so a warehouse made again by `rows: 'replace'` starts a new epoch, and the positions of the old one expire.
 
@@ -514,15 +530,16 @@ Each [view](#declare-a-view) and [computed dataset](#declare-a-computed-dataset)
 
 Each error class that a caller handles differently:
 
-| Error                                                         | When                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TypeError`                                                   | `new PostgresDestination({ url })` gets a URL that is not `postgres://` or `postgresql://` (`src/postgres-session.ts`; the test "declarations are checked before any connection" in `src/index.test.ts`).                                                                                        |
-| `TypeError`                                                   | A declaration that the destination cannot hold, such as a table with no columns, a reader name that the sync history publishes, a rule column with a name that the dataset keeps for itself, or an index on a column that the table does not have. The destination checks it before it connects. |
-| `TypeError`                                                   | A string that is not a position, or a commit inside a pass, goes to `positions(after)` or `reading(position)`. See [commit numbers and positions](#commit-numbers-and-positions).                                                                                                                |
-| `RangeError`                                                  | `new PostgresDestination({ url, retention })` gets a negative retention (`src/postgres-destination.ts`). A record that is too large to stage fails its stream with a `RangeError` too (`src/postgres-writer.ts`).                                                                                |
-| `PostgresSetupError`                                          | A computed dataset has a vector column, and the database has no type `vector` while `createExtension` is `false`, or the server has no pgvector installed. Its failure type is `config` (`src/computed-dataset.test.ts`). See [Store vectors](#store-vectors).                                   |
-| `SchemaDriftError` of `@zukhruf/schema-drift`                 | An object of the [warehouse declaration](#apply-the-warehouse) is missing or stale: the host did not apply `warehouse`, or applied the declaration of an older version. Its `objects` name each one. Its failure type is `config` (`src/warehouse.test.ts`, `src/pass-status.test.ts`).          |
-| `DerivedDatasetError`, `DerivedDatasetsError` of `@eltjs/elt` | A run in which one dataset, or more than one, failed.                                                                                                                                                                                                                                            |
+| Error                                                         | When                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TypeError`                                                   | `new PostgresDestination({ url })` gets a URL that is not `postgres://` or `postgresql://` (`src/postgres-session.ts`; the test "declarations are checked before any connection" in `src/index.test.ts`).                                                                                                                                                                                                                  |
+| `TypeError`                                                   | A declaration that the destination cannot hold, such as a table with no columns, a reader name that the sync history publishes, a rule column with a name that the dataset keeps for itself, or an index on a column that the table does not have. The destination checks it before it connects.                                                                                                                           |
+| `TypeError`                                                   | A string that is not a position, or a commit inside a pass, goes to `positions(after)` or `reading(position)`. See [commit numbers and positions](#commit-numbers-and-positions).                                                                                                                                                                                                                                          |
+| `RangeError`                                                  | `new PostgresDestination({ url, retention })` gets a negative retention (`src/postgres-destination.ts`). A record that is too large to stage fails its stream with a `RangeError` too (`src/postgres-writer.ts`).                                                                                                                                                                                                          |
+| `PostgresSetupError`                                          | A computed dataset has a vector column, and the database has no type `vector` while `createExtension` is `false`, or the server has no pgvector installed. Its failure type is `config` (`src/computed-dataset.test.ts`). See [Store vectors](#store-vectors).                                                                                                                                                             |
+| `SchemaDriftError` of `@zukhruf/schema-drift`                 | An object of the [warehouse declaration](#apply-the-warehouse) is missing or stale: the host did not apply `warehouse`, or applied the declaration of an older version. Its `objects` name each one. Its failure type is `config` (`src/warehouse.test.ts`, `src/pass-status.test.ts`).                                                                                                                                    |
+| `StoredRowsRefusedError` of `@eltjs/elt`                      | The stored rows do not fit the new shape of a stream. Its `refusal` is `'type'` when a new type or shape refuses a stored value, and `'conflict'` when the rows break a key, a `NOT NULL` or a `CHECK`. The rows and the checkpoint stay. Clear the copy to load it again, or change the stream so that the rows fit (`src/exact-cast.test.ts`, `src/nested-values.test.ts`). See [Locks and commits](#locks-and-commits). |
+| `DerivedDatasetError`, `DerivedDatasetsError` of `@eltjs/elt` | A run in which one dataset, or more than one, failed.                                                                                                                                                                                                                                                                                                                                                                      |
 
 How each failure acts:
 
@@ -590,8 +607,39 @@ class PostgresColumns {
 }
 
 class PostgresColumn {
-  readonly field: string;
-  readonly name: string;
+  readonly field: string; // the field of the record
+  readonly name: string; // the name in the table
+  // A plain kind, a string format, or the shape of a list or an object.
+  // DeclaredFormat and NestedShape are of @eltjs/elt.
+  readonly type:
+    | 'text'
+    | 'integer'
+    | 'real'
+    | 'blob'
+    | 'boolean'
+    | 'date'
+    | 'timestamp'
+    | DeclaredFormat
+    | NestedShape;
+  // The kind of the type; a format gives its own, and a nested column is 'json'.
+  readonly kind:
+    | 'text'
+    | 'integer'
+    | 'int64'
+    | 'real'
+    | 'decimal'
+    | 'boolean'
+    | 'date'
+    | 'timestamp'
+    | 'local_timestamp'
+    | 'local_time'
+    | 'blob'
+    | 'json';
+  readonly nullable: boolean;
+  readonly optional: boolean;
+  readonly isPrimaryKey: boolean;
+  get storageType(): string; // as the DDL spells it: 'JSONB', 'NUMERIC(38, 10)'
+  get dataType(): string; // as information_schema spells it: 'jsonb', 'numeric'
   primaryKey(): PostgresColumn;
   notNull(): PostgresColumn;
   from(file: FileReference): PostgresColumn;
@@ -681,6 +729,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 
 - [Declare a view, a computed dataset and a pgvector index on Postgres](./docs/recipes/declare-a-view-a-computed-dataset-and-a-vector-index.md)
 - [Read the warehouse as of a position as a reader role](./docs/recipes/read-the-warehouse-as-of-a-position-as-a-reader-role.md)
+- [Read the lists and objects of a stream with SQL](./docs/recipes/read-the-lists-and-objects-of-a-stream.md)
 
 **Decisions**
 
@@ -700,6 +749,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports (superseded in part on 2026-12-18: the checkpoint store makes its two tables, [checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)).
 - [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md): a pass holds one reserved connection, so a lost session fails the pass (superseded in part by ADR 0020).
 - [ADR 0017](./docs/adr/0017-a-stream-commit-sends-its-merge-with-the-checkpoint-writes-and-waits-four-times.md): a stream commit sends its merge with the checkpoint writes, and waits four times.
+- [ADR 0018](./docs/adr/0018-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md): a computed refresh keeps its position, and skips while no input changed.
 - [ADR 0019](./docs/adr/0019-a-statement-ends-within-a-time-limit-so-a-silent-network-path-fails-the-pass.md): a statement ends within a time limit, so a silent network path fails the pass.
 - [ADR 0020](./docs/adr/0020-the-status-views-read-a-running-attempt-whose-session-ended-as-failed.md): the status views read a running attempt whose session ended as failed.
 
@@ -726,6 +776,7 @@ src/
   postgres-column.ts              PostgresColumn: the type of each column, and the encode of its value
   postgres-identifiers.ts         the naming rule of Postgres, and rawTable
   identifier.ts                   the refusal of a name that Postgres cannot hold, and literal
+  postgres-warehouse.ts           warehouse: the declaration that the host applies, with the catalog
   postgres-schemas.ts             marts and _warehouse, inMarts and inWarehouse
   postgres-session.ts             one session, the URL check, and the lock and make of a schema
   postgres-load.ts                the one connection of a run, and its record in the numbering
@@ -734,14 +785,18 @@ src/
   postgres-overwrite-writer.ts    the writer of an overwrite, by DELETE
   postgres-deduplicating-writer.ts the writer of a deduplicating load
   postgres-fit.ts                 the stored columns of a table, and whether they fit the stream
+  postgres-shapes.ts              the statements that record the shapes of nested columns in _elt_shapes
   postgres-comments.ts            the comments of a target
   postgres-reader-view.ts         the reader view of a table, as of a position
   postgres-history.ts             the history of a table, and the row hash
   postgres-numbering.ts           commit numbers, loads and positions
   postgres-as-of.ts               PostgresReading: a reading of the database as of a position
+  postgres-cursor.ts              the rows of a query in batches, each fetch within the statement limit
   postgres-files.ts               the file storage in _warehouse._elt_files
   view.ts                         View
   computed-dataset.ts             ComputedDataset
+  postgres-change-log.ts          the change log of the inputs of a computed dataset
+  postgres-relations.ts           the oid and the columns of each relation that a computed refresh names
   postgres-parts-table.ts         the parts table of a computed dataset with a TableRule
   postgres-rule-columns.ts        the type and the value of a rule column, a vector included
   postgres-text.ts                storedText: a string without NUL, which Postgres text and jsonb cannot hold
@@ -751,7 +806,7 @@ src/
   postgres-privileges.ts          the privileges of a relation, kept across its change
   postgres-derived-status.ts      PostgresDerivedStatus: the status that each derived dataset keeps of itself
   postgres-checkpoint-session.ts  postgresSession, the port of @zukhruf/sql over a session
-  postgres-sync-history.ts        PostgresSyncHistory and the catalog
+  postgres-sync-history.ts        PostgresSyncHistory
   postgres-sync-history-schema.ts the tables and views of the history
   postgres-passes.ts              readPassStatus and readDerivedStatus
   postgres-failure-type.ts        the failure type of an error: config, system or transient

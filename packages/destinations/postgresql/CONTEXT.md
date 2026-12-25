@@ -20,6 +20,10 @@ _Avoid_: Target name, table name
 The table that a copy loads, `_warehouse.raw_<name>` for the reader name `<name>`, for example `_warehouse.raw_search_console_sitemaps`. Readers do not query it.
 _Avoid_: Staging table, source table
 
+**Nested column**:
+The one column of a raw table that holds a list, a struct or an open object, whole; the glossary of [elt](../../elt/CONTEXT.md) defines these words. Its type is `jsonb` ([test](./src/nested-values.test.ts)), and it cannot be a key ([source](./src/postgres-column.ts), #10098).
+_Avoid_: Array column (no column of a raw table has a Postgres array type), child table (the items are not rows)
+
 **Reader view**:
 The view `marts.<name>` that a load keeps of its raw table, for example `marts.search_console_sitemaps`. Each copy has one. It shows the external schema of the stream, its columns and `loaded_at`, with their comments. The internal columns `committed_in`, `_elt_row_hash` and `replaced_in` are for the SQL of the destination only.
 _Avoid_: Mart (a mart is the schema `marts`), view (a view is a derived dataset)
@@ -47,6 +51,10 @@ _Avoid_: Buffer, staging table
 **Hidden table**:
 The table `_elt_next_<hash>` that a reload commits into. When the stream ends with no failure, the load gives its rows to the table by difference if the table still has the stream's shape, and swaps it in if not.
 _Avoid_: Shadow table, temp table
+
+**Recorded shape**:
+The spelling, as the glossary of [elt](../../elt/CONTEXT.md) defines it, that the destination keeps in `_warehouse._elt_shapes` for each nested column of a raw table, a hidden table or a history, for example `struct(city text, floor integer?)`. Postgres has the one type `jsonb` for every nested column, so its own catalog cannot tell one shape from another. `marts.catalog` shows the recorded shape as the `data_type` of the column ([source](./src/postgres-shapes.ts), [test](./src/nested-values.test.ts), #10098).
+_Avoid_: Schema version, column type (the type of a nested column is always `jsonb`), fingerprint
 
 **Dependent view**:
 A view, or a materialized view, that reads a raw table, its history or its reader view, directly or through other views, for example a view that an agent made over `marts.search_console_sitemaps`. A change of the table makes it again over the new table, with its owner, comments and privileges.
@@ -89,11 +97,11 @@ The table `_elt_history_<hash>` beside a raw table, which keeps each row that a 
 _Avoid_: Audit log, sync history (the sync history records passes, not rows)
 
 **Widening**:
-A change of the type of a column that maps each old value to one value of the new type exactly, with no loss, such as `bigint` to `numeric`, or any type to `text`. The history casts its column for a widening, and each position stays readable.
+A change of the type of a column that maps each old value to one value of the new type exactly, with no loss, such as `bigint` to `numeric`, or any scalar type to `text`. The history casts its column for a widening, and each position stays readable. A change of the recorded shape of a column is never a widening ([source](./src/postgres-history.ts)).
 _Avoid_: Promotion, relaxation (the names that Iceberg and BigQuery use), compatible change
 
 **Min valid**:
-`min_valid` in `_warehouse._elt_epoch`: the oldest commit that a reading can read as of. The retention sets it to the newest position older than its window, and a change of type that is not a widening, or a clear, sets it to its own commit; `expired_by` names which one set it last. Each position before it is expired.
+`min_valid` in `_warehouse._elt_epoch`: the oldest commit that a reading can read as of. The retention sets it to the newest position older than its window, and a change of the type or the recorded shape of a column that is not a widening, or a clear, sets it to its own commit; `expired_by` names which one set it last. Each position before it is expired.
 _Avoid_: Low-water mark
 
 **Retention**:
