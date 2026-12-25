@@ -148,6 +148,38 @@ _Avoid_: Busy, locked, lease
 The fields of a stream with their types, and its declarations. The descriptions are not part of it.
 _Avoid_: Schema version
 
+**Shape** (of a field):
+What a value of one field is, apart from whether the field may be null, its constraints and its description: a scalar, a list, a struct or an open object, of the exported type `Shape`. `schemaColumns` gives the shape of each field as `SchemaColumn.shape`, and `accepts(value)` tells whether a value that is not null has the shape (#10098).
+_Avoid_: Column type (each destination selects its own), format (a format is one kind of scalar)
+
+**List**:
+A shape whose value is an array of items of one shape, of the class `ListShape`. The item can have any shape, also a list. An item is null only where the schema of the items says so, and that is part of the shape.
+_Avoid_: Array column, repeated field
+
+**Struct**:
+An object that has exactly the fields that its schema declares, of the class `StructShape`. The schema gives at least one property and requires each of them. A field of a struct can have any shape, and it is null only where its own schema says so.
+_Avoid_: Record (a stream gives records), open object (its keys are not declared)
+
+**Open object**:
+An object whose keys its schema does not know, of the class `OpenShape`: the schema has the type `object` and no `properties`. Its values can be any JSON, and its spelling is `json`.
+_Avoid_: Struct (its fields are declared), map (a map is a list)
+
+**Map**:
+A list whose items are structs of a key and a value, for example `struct(key text, value integer)[]`. No keyword marks it, so elt checks it as any other list of structs and does not refuse a key that comes twice.
+_Avoid_: Open object, dictionary, map state (the keyed values of a partition)
+
+**Spelling** (of a shape):
+The one line that names the shape of a field, which two shapes share only when they are the same: `text[]`, `decimal(19,4)`, `struct(city text, floor integer?)`. A `?` follows an item or a struct field that may be null, and the fields of a struct are sorted by name. `changedShapes` compares the spelling that a destination recorded of a list, a struct or an open object with the declared one ([test](./src/nested-fields.test.ts)).
+_Avoid_: Type name, signature, fingerprint (a fingerprint names a record or a group)
+
+**Declared levels**:
+How many levels of lists and objects the shape of a field declares, as `declaredLevels`: 0 for a scalar, 1 for an open object, one more than its item for a list, and one more than its deepest field for a struct. The values of an open object can nest deeper than it declares. A store that reads fewer levels cannot hold each value of the shape, so the SQL Server destination refuses a field that declares more than [128](../destinations/sqlserver/src/sql-server-column.ts).
+_Avoid_: Depth (a value has a depth, which an open object does not declare)
+
+**Canonical JSON text**:
+The text that `json(value, field)` of a shape gives for a value, as [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) defines it: the keys are sorted at every depth, so equal values are equal text. It refuses a string with a lone surrogate, a value that nests deeper than 1,000 levels, and an object with two keys that become one when the store spells them in its own way, as `json(value, field, text)` lets it.
+_Avoid_: Serialized value, JSON string (a JSON string is one scalar of JSON)
+
 **Evolve**:
 The destination changes a stored target in place to the new fields of its stream, and keeps its rows.
 _Avoid_: Migrate, rebuild

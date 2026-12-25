@@ -263,8 +263,10 @@ The shape of a stream is its fields and their types, and its declarations. The f
 - **Changed fields** (added, removed, a new type, nullable or required) keep the checkpoint and the rows of the copy. Before the copy reads, a SQL destination evolves the stored target to the new shape, in place, as the direct-load destinations of Airbyte [alter a table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/component/TableSchemaEvolutionClient.kt#L59-L111):
   - An added column is NULL on the rows that loaded before it.
   - The destination drops a removed column.
-  - The destination converts a column with a new type.
+  - The destination converts a scalar column with a new scalar type.
   - A stored value that the new type cannot hold fails the copy with a `StoredRowsRefusedError` whose `refusal` is `'type'`. The error names the column. The table and the checkpoint stay as they were. Clear the copy to load it again, or change the stream so that the value fits. The exception is a stream that declares `listsEveryRow`, in a mode other than `append`: its upstream holds every row that the copy keeps, so the destination loads the stream again into a [hidden target](#resets) of the new shape. The checkpoint starts over, and the hidden target takes the place of the target when the stream ends ([ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)).
+  - A SQL destination never converts a list, a struct or an open object whose shape changed, or a scalar that became one of them, or the reverse. Examples are a list whose items become text, a struct that gains a field, and a list whose items may now be null. When a stored row holds a value of that column, the copy fails with the same `StoredRowsRefusedError`, whose `refusal` is `'type'`, also when the value would fit the new shape. The message gives both sides, for example `column parts is integer[] in the table, and is text[] in the stream`. A stream that declares `listsEveryRow` loads again as above, in a mode other than `append`.
+  - A column that is NULL in every stored row takes any new shape, and the rows and the checkpoint stay. The tests are in `nested-values.test.ts` of [SQLite](../destinations/sqlite/src/nested-values.test.ts), [Postgres](../destinations/postgresql/src/nested-values.test.ts) and [SQL Server](../destinations/sqlserver/src/nested-values.test.ts).
   - The Parquet destination changes no file that it wrote. An added or a removed column shows only in the files after it, and any change of the type of a column fails an `append` with the same error ([its ADR 0005](../destinations/parquet/docs/adr/0005-each-file-keeps-the-columns-it-was-written-with.md)).
   - Rows that the upstream does not hold now stay. Examples are notifications that the upstream forgot, or activity that expired.
 - **An overwrite** (`overwrite` or `overwrite_dedup`) replaces all rows in all cases. The Parquet destination writes a new file and renames it over the old one. In a SQL destination the stored target thus reloads into a [hidden target](#resets) of the new shape. The hidden target takes the place of the target when the stream ends. The truncate syncs of Airbyte also [load a new table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/table/directload/DirectLoadTableStreamLoader.kt#L222-L246), and they do not alter a table that holds the rows of an earlier sync.
@@ -329,13 +331,56 @@ The greatest cursor wins:
 - Each value of a `date`, `date-time`, `date-time-local` or `time-local` field has the same width, so its byte order is its time order.
 - The destination validates each observation, also a version that loses.
 
-Stream properties are scalars, or arrays of one scalar type or of objects:
+Each property of a stream has one of four kinds of field schema, which nest in each other at any depth (#10098):
 
-- An array field declares `type: 'array'` (or `['array', 'null']`) and an `items` schema. The `items` schema has the type of the element, and its `enum`, range, `minLength` and date `format`.
-- `validateRecords` checks each element. It refuses constraints on the array itself.
-- An array can also hold objects: `items` is `{ type: 'object', properties, required }`, its properties are scalars, and `required` names each of them, as a record names each property. `validateRecords` checks that each object has exactly those fields, each one valid. A page's language copies, `{ language, url }`, are an example; Airbyte's type system nests objects in arrays the same way.
-- Arrays hold lists of values, such as keywords, counts for each day or a page's language copies. A collection whose members are records of their own, with a key and a lifetime, is a different stream of rows.
-- Arrays cannot be keys or cursors.
+| Kind        | Field schema                                                                | Value                                                |
+| ----------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Scalar      | `type` is `string`, `integer`, `number` or `boolean`                        | One value, with its [string format](#string-formats) |
+| List        | `type: 'array'`, with `items`: a field schema of any kind                   | An array of items of that schema, also an empty one  |
+| Struct      | `type: 'object'`, with `properties`, and `required` that names each of them | An object that has exactly those fields              |
+| Open object | `type: 'object'`, with no `properties`                                      | An object with any keys and any JSON values          |
+
+```ts
+const properties = {
+  id: { type: 'string' },
+  // A struct, which may be null.
+  address: {
+    type: ['object', 'null'],
+    properties: {
+      city: { type: 'string' },
+      floor: { type: ['integer', 'null'] },
+    },
+    required: ['city', 'floor'],
+  },
+  // A list of lists, whose numbers may be null.
+  grid: {
+    type: 'array',
+    items: { type: 'array', items: { type: ['number', 'null'] } },
+  },
+  // A map: a list of key and value objects.
+  attributes: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: { key: { type: 'string' }, value: { type: 'integer' } },
+      required: ['key', 'value'],
+    },
+  },
+  // An open object.
+  extra: { type: 'object' },
+} as const;
+```
+
+- **Null.** A value may be null only where its own `type` has `'null'` beside its one type. This is true for a property, for an item of a list and for a field of a struct. Thus `items: { type: ['string', 'null'] }` is a list that can hold null items.
+- **A map** is a list of structs with a key and a value. An open object is for keys that the source does not know before it reads, with values of any JSON type.
+- **Constraints.** An `enum`, a range, a `minLength` and a format belong to a scalar, at any depth. A list, a struct and an open object take none of them.
+- **`new Stream()` refuses a schema that is not one of these kinds**, before any read. Examples are a field with two types, a struct that does not require each of its properties, and a list with a `format`. The error is a `TypeError`, such as `Stream orders.field declares an unsupported type`, and its `cause` gives the reason. `validateRecords` and `schemaColumns` refuse the same schemas.
+- **`validateRecords` checks each value at each depth.** It refuses a struct with a missing or an extra field. Inside a list, a struct or an open object it also refuses `-0`, because the value travels as JSON text, which drops the sign, and a hole in a list. An open object takes only values that JSON carries with no change, so it refuses a `Date`. The error names the property of the stream, not the value: `Test returned invalid orders.grid`.
+- **Depth.** A value nests at most 1,000 levels of lists and objects. A field schema also nests at most 1,000 levels, and a struct takes two of them, one for itself and one for its `properties`. A destination can hold fewer: SQL Server reads JSON of at most 128 levels, so it refuses a field that declares more ([`sql-server-column.ts`](../destinations/sqlserver/src/sql-server-column.ts)).
+- **A list or a different stream.** A list holds values of its record, such as keywords, counts for each day or a page's language copies. A collection whose members are records of their own, with a key and a lifetime, is a different stream of rows.
+- **Keys and cursors.** A list, a struct and an open object cannot be a key or a cursor.
+
+The tests are in [`src/nested-fields.test.ts`](./src/nested-fields.test.ts).
 
 ### String formats
 
@@ -894,7 +939,7 @@ protected override async *extract(configuration, state, partition) {
 
 ## Read context
 
-A pass is one read of one connection: one `Source.read(catalog, states, signal)` over each stream that the connection selected, as `read(config, catalog, state)` of Airbyte. `Pipeline.run()` makes one pass for each connection. The source opens one context for the full read, so related streams tell of the same moment of the upstream. Separate reads would let a stream that joins refer to a row that its parent stream never saw.
+A pass is one read of one connection: one `Source.read(catalog, resumed, options)` over each stream that the connection selected, as `read(config, catalog, state)` of Airbyte. `Pipeline.run()` makes one pass for each connection. The source opens one context for the full read, so related streams tell of the same moment of the upstream. Separate reads would let a stream that joins refer to a row that its parent stream never saw.
 
 ```ts
 class ChatSource extends Source<ChatDatabase> {
@@ -908,7 +953,7 @@ class ChatSource extends Source<ChatDatabase> {
 }
 ```
 
-- **Contract:** each source implements `open(streams, signal, states)`. It gets the streams that the read covers, the signal of the run and the saved states of the read, which `read` receives. A context whose streams depend on the checkpoint of another stream reads it there, as the web pages source reads the delivery number of each routes stream. An `open` that waits for its upstream gives the signal on, so a cancelled run stops it, as Calendar and Reminders stop their EventKit helper.
+- **Contract:** each source implements `open(streams, signal, states, clock)`. It gets the streams that the read covers, the signal of the read, the saved states of the read and the clock of the pipeline. The states are a `ReadStates`: `get(stream)` gives the state of a stream with no partitions, or `null`, and `partitions(stream)` gives each saved state of a partitioned stream with its partition. A context whose streams depend on the checkpoint of another stream reads it there, as the web pages source reads the delivery number of each routes stream. An `open` that waits for its upstream gives the signal on, so a cancelled run stops it, as Calendar and Reminders stop their EventKit helper.
   - An upstream with a read transaction holds it (Messages; Notes; Contacts, one time for each account store).
   - An upstream without one reads each selected stream first, in one window with no change, and gives the streams from that snapshot (Calendar and Reminders; see [EventKit consistency](../sdks/apple/eventkit/README.md#consistent-reads)).
   - A source whose streams do not have to agree returns an empty `AsyncDisposableStack` (Search Console).
@@ -1348,7 +1393,7 @@ try {
 
 - When the signal aborts, each pass applies no more messages. Each copy that still reads drops what it staged after its last commit, keeps what it committed and the checkpoints that it saved with it, and ends `cancelled`. A copy that ended before keeps its outcome.
 - The [sync history](#sync-history) records the pass as `cancelled`, with the reason of the signal as its error. Then `run()` rejects with `signal.reason`, as `fetch` does.
-- `Source.read(catalog, states, signal)` gives the signal to `open(streams, signal, states)` and to each `extract` after its context. Thus a source that waits for its upstream can stop at once. A source that ignores it stops at its next message.
+- `Source.read(catalog, resumed, { signal, clock })` gives a signal that aborts with the signal of the run to `open(streams, signal, states, clock)`, and to each `extract` after its context. Thus a source that waits for its upstream can stop at once. A source that ignores it stops at its next message.
 - A [snapshot diff](#snapshot-streams) yields no message while it finds no change, so it stops itself at the next record or group.
 - The destination stops the statement that runs, also one that waits for a lock, so its transaction rolls back, and it starts no other statement of the pass. See [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md).
 
@@ -1583,6 +1628,7 @@ import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-pa
 
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
+  clock: globalThis,
   connections: [connection],
   derived: [
     // Computed on write: a rule makes one output for each stored file.
@@ -1899,6 +1945,10 @@ The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, 
 | what-is-going-on (context-compiler `apps/what-is-going-on`)                                                 | `Pipeline`, and `Reports`, a kind of derived dataset that extends `DerivedDataset`                                                                                                                                                                                                                                                                                                                    | #3205                                                                                                                                                                                                         |
 | [`@eltjs/vectorizer`](../vectorizer/README.md)                                                              | `Vectorizer` extends `CompositeDataset`, and `KeywordIndex` extends `DerivedDataset`, for SQLite, Postgres and SQL Server                                                                                                                                                                                                                                                                             | commit 86b42be2, [ADR 0034](./docs/adr/0034-a-composite-dataset-refreshes-its-members-in-order-as-one-dataset.md)                                                                                             |
 | datahub (`packages/semantic-layer/elt`)                                                                     | `Pipeline` from npm (`@eltjs/elt` `^0.24.8`), with the SQL Server destination: the host applies its `warehouse` declaration before the first pass and admits passes through `SemaphoreSlim(4)` (datahub e40e4377)                                                                                                                                                                                     | #4348, #4738                                                                                                                                                                                                  |
+| `@capricious/datasets` (capricious `packages/datasets`)                                                     | `DatasetBuilder` extends `CompositeDataset`. Its members are the views of elt-sqlite that its subsets read, and it writes a release from them (`src/dataset-builder.ts`)                                                                                                                                                                                                                              | capricious commit `5b4d412` (#10134)                                                                                                                                                                          |
+| agent-backlog, its search (`packages/search`)                                                               | `BacklogSearch` builds a `Pipeline` over an `IterableSource` whose `items` stream gives `changes`, with a `Vectorizer` in `derived` (`src/backlog-search.ts`)                                                                                                                                                                                                                                         | agent-backlog commit `3c5e6be` (#7994), which gave the pipeline its `admission`                                                                                                                               |
+| agent-backlog, its coding agent sessions (`packages/coding-agent-sessions`)                                 | `CodingAgentSessionsSource` extends `Source`, and copies the sessions, the steps and the tool calls of a trajectory store (`src/coding-agent-sessions-source.ts`)                                                                                                                                                                                                                                     | agent-backlog commit `765e15c` (#9067)                                                                                                                                                                        |
+| agent-backlog, its evaluation datasets (`apps/eval/dataset-builder`)                                        | `Pipeline`, `Connection` and `Copy` over a `SQLiteSource` and the sessions source, and `ComputedDataset`s with a `RowRule` (`src/gold/duplicate-judge/tickets.ts`) and a `UniformTableRule` (`src/silver/backlog-searches.ts`)                                                                                                                                                                        | agent-backlog commits `c9a0b6a` (#9779), its first `RowRule`s, and `060a420`, which added the one in `tickets.ts`                                                                                             |
 
 ## The same concepts in other systems
 
@@ -1947,7 +1997,8 @@ class Pipeline<Target extends DestinationTarget> {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]>;
   watch(options: { signal: AbortSignal }): AsyncGenerator<WatchEvent<Target>>;
-  clear(steps?: readonly Copy<Target>[]): Promise<void>;
+  reset(steps?: readonly Copy<Target>[]): Promise<void>; // keeps the rows, and forgets the checkpoints
+  clear(steps?: readonly Copy<Target>[]): Promise<void>; // empties the targets too
 }
 type Pass<Target> = {
   readonly kind: 'pass';
@@ -2072,9 +2123,10 @@ abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
   ) => Error)[];
   discover(options: { readonly signal: AbortSignal }): Promise<Catalog>;
   validate(configuration: CopyConfiguration): void;
+  partitionsOf(configuration: CopyConfiguration): readonly ListedPartition[]; // of a partitioned stream
   read(
     catalog: readonly CopyConfiguration[],
-    states: { get(stream: string): unknown },
+    resumed: ReadonlyMap<string, readonly ResumedPartition[]>, // by the name of the stream
     options: SourceReadOptions,
   ): AsyncGenerator<ReadMessage>;
   failureType(error: unknown): FailureType;
@@ -2087,7 +2139,7 @@ abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
   protected abstract open(
     streams: readonly Stream[],
     signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    states: ReadStates,
     clock: PipelineClock,
   ): Promise<Context>;
   protected partitions(stream: Stream): readonly Partition[];
@@ -2098,8 +2150,23 @@ abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
     partition: Partition | null,
     context: Context,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage>;
 }
+type ListedPartition = {
+  readonly scope: string; // the key of the partition as JSON text, or '0' for a stream with no partitions
+  readonly partition: Partition | null;
+};
+type ResumedPartition = ListedPartition & {
+  readonly state: unknown; // null for none
+  readonly states: PartitionStates;
+};
+type ReadStates = {
+  get(stream: string): unknown;
+  partitions(
+    stream: string,
+  ): readonly { readonly partition: Partition; readonly state: unknown }[];
+};
 type SourceReadOptions = {
   readonly signal?: AbortSignal | undefined;
   readonly clock: PipelineClock;
@@ -2133,9 +2200,9 @@ type SourceMessage =
   RecordMessage | StateMessage | DeleteMessage | ResetMessage;
 type ReadMessage =
   | RecordMessage
-  | StateMessage
+  | (StateMessage & { readonly scope: string })
   | DeleteMessage
-  | (ResetMessage & { partition })
+  | (ResetMessage & { readonly partition: Partition | null })
   | StreamStatus;
 class StreamStatus {
   readonly stream: string;
@@ -2188,7 +2255,48 @@ type StreamSchema = {
   readonly required?: readonly string[];
 };
 type Properties = Readonly<Record<string, FieldSchema>>;
-// FieldSchema: a scalar, or an array of one scalar type or of objects, with its format.
+type FieldSchema =
+  | ScalarFieldSchema
+  | ListFieldSchema
+  | StructFieldSchema
+  | OpenObjectFieldSchema;
+// Each type below may also be a list of that one type, with 'null' beside it when
+// the value may be null. Each kind refuses the keywords of the other kinds.
+type ScalarFieldSchema = ScalarSchema & {
+  readonly type: 'string' | 'integer' | 'number' | 'boolean';
+};
+type ListFieldSchema = {
+  readonly type: 'array';
+  readonly description?: string;
+  readonly items: FieldSchema;
+};
+type StructFieldSchema = {
+  readonly type: 'object';
+  readonly description?: string;
+  readonly properties: Readonly<Record<string, FieldSchema>>;
+  readonly required: readonly string[]; // names each property
+};
+type OpenObjectFieldSchema = {
+  readonly type: 'object';
+  readonly description?: string;
+};
+type ScalarSchema = {
+  readonly description?: string;
+  readonly format?:
+    | 'date-time'
+    | 'date'
+    | 'date-time-local'
+    | 'time-local'
+    | 'int64'
+    | 'decimal';
+  readonly precision?: number;
+  readonly scale?: number;
+  readonly contentEncoding?: 'base64';
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minLength?: number;
+  readonly enum?: readonly (string | number)[];
+};
 // SchemaRecord<P>: the type of a record of the properties P.
 type RecordDraft<P extends Properties> = { readonly [K in keyof P]: unknown };
 function validateRecords<P extends Properties>(
@@ -2387,7 +2495,7 @@ type CopyPosition = {
   readonly reloading: boolean;
   readonly declarations: Json;
 };
-type PartitionStates = Pick<PartitionContext<unknown, unknown>, 'state'>;
+type PartitionStates = Pick<PartitionContext<unknown, Engine>, 'state'>; // Engine of @zukhruf/checkpoint
 function lossless(value: unknown): value is Json;
 function wellFormed(value: unknown, path: string): void;
 
@@ -2768,7 +2876,69 @@ type ReaderRelation = {
   readonly columns: Readonly<Record<string, string>>;
 };
 const readerCatalog: ReaderRelation;
-// targetFileReads, schemaColumns, requireDescribed, deduplicationColumns and describeTarget,
+// The columns that a destination infers from the schema of a stream.
+type SchemaColumn = {
+  readonly field: string;
+  readonly shape: Shape;
+  readonly nullable: boolean;
+  readonly optional: boolean; // the schema does not require the field
+};
+function schemaColumns(
+  schema: StreamSchema,
+  engine: string,
+): readonly SchemaColumn[];
+type Shape = ScalarShape | NestedShape;
+type NestedShape = ListShape | StructShape | OpenShape;
+abstract class FieldShape {
+  abstract readonly kind: 'scalar' | 'list' | 'struct' | 'open';
+  abstract readonly spelling: string; // text[], struct(city text, floor integer?), json
+  abstract readonly declaredLevels: number; // 0 of a scalar, 1 of an open object
+  abstract accepts(value: unknown, levels?: number): boolean; // of a value that is not null
+  json(
+    value: unknown,
+    field: string,
+    text?: (value: string) => string, // how the store spells each string and key
+  ): string; // canonical JSON text (RFC 8785)
+}
+class ScalarShape extends FieldShape {
+  constructor(type: SchemaColumnType);
+  readonly type: SchemaColumnType;
+}
+type SchemaColumnType =
+  'text' | 'integer' | 'real' | 'boolean' | DeclaredFormat;
+class ListShape extends FieldShape {
+  constructor(item: Shape, itemNullable: boolean);
+  readonly item: Shape;
+  readonly itemNullable: boolean;
+}
+class StructShape extends FieldShape {
+  constructor(fields: readonly StructField[]);
+  readonly fields: readonly StructField[]; // in the order of the schema
+}
+type StructField = {
+  readonly name: string;
+  readonly shape: Shape;
+  readonly nullable: boolean;
+};
+class OpenShape extends FieldShape {
+  constructor();
+}
+type StoredColumnShape = {
+  readonly name: string;
+  readonly type: string; // in the words of the store: TEXT, jsonb
+  readonly shape: string | null; // the recorded spelling, or null for none, as of a scalar
+};
+// Each declared column that the table stores in another shape, with a sentence that
+// gives both. It does not compare two scalars, and it does not look at the rows.
+function changedShapes(
+  declared: readonly {
+    readonly name: string;
+    readonly type: string | DeclaredFormat | Shape;
+  }[],
+  stored: Iterable<StoredColumnShape>,
+  identifiers: Identifiers,
+): ReadonlyMap<string, string>;
+// targetFileReads, requireDescribed, deduplicationColumns and describeTarget,
 //   with DeduplicationColumns, DescribedColumn and TargetDescription.
 ```
 
@@ -2845,7 +3015,7 @@ One use case each, with a full program that you can run:
 Run the commands from the workspace root.
 
 ```sh
-npx nx run elt:test        # builds, then runs src/index.test.ts
+npx nx run elt:test        # builds, then runs each src/**/*.test.ts
 npx nx run elt:typecheck   # formats, lints, then type checks
 npx nx run elt:build       # compiles src/ to dist/
 ```
@@ -2860,27 +3030,57 @@ src/core/
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
   configured-copy.ts    ConnectionCopy, a copy with its connection, and ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
-  source.ts             Source: read, watch, coverage, currentAsOf, failureType
+  source.ts             Source: read, partitionsOf, coverage, currentAsOf, changeSignals, failureType
+  catalog.ts            Catalog: the streams of a source
+  clock.ts              PipelineClock
+  change-signal.ts      ChangeSignal: a gauge, the streams that it tells about, and its interval and timeout
+  signal-watch.ts       the checks of the change signals of a connection in a watch
+  pass-channels.ts      passChannels and the messages of a pass
+  interleave.ts         reads several streams at the same time
   stream.ts             Stream: the metadata of one stream
+  stream-change.ts      StreamChangeError, and the declarations that a checkpoint keeps
+  record-validation.ts  the field schemas, and validateRecords
+  shapes/               the shapes of a field, one file for each kind
+    declared-shape.ts   the one check of a field schema, and the shape that it declares
+    field-shape.ts      FieldShape: the spelling, the declared levels, accepts and json
+    scalar-shape.ts     ScalarShape
+    list-shape.ts       ListShape
+    struct-shape.ts     StructShape
+    open-shape.ts       OpenShape
+    shape.ts            Shape and NestedShape: the unions of the kinds
+    nesting.ts          how many levels a value and a field schema may nest
+    changed-shapes.ts   changedShapes: the stored columns whose shape changed
   destination.ts        Destination and Load: the port of each destination
+  writer.ts             Writer and Stage: how a destination loads one stream; TargetOwnedError
   reload-mode.ts        reloadMode: load, make, evolve or reload a target; afterRefusal: reload or fail after an evolve refuses the stored rows
   reloads.ts            Reloads: what an open reload reloads, the whole stream or some partitions
   snapshot.ts           diffSnapshot and diffGroupedSnapshot
+  snapshot-indexes.ts   the snapshot indexes that a connection keeps from one pass to the next
   iterable-source.ts    IterableSource: the rows that a host holds, with no Source subclass
-  partition.ts          the checkpoint of a partitioned stream
+  partition.ts          Partition, and the checks of the partitions of a stream
+  copy-position.ts      what a checkpoint holds for one partition
+  lossless-json.ts      lossless and wellFormed: the checks of a value that is stored as JSON
   identifiers.ts        Identifiers: the naming rule, and the name of a reader view
   target.ts             Target, and targetFileReads: the checks of the columns a host declares
   schema-columns.ts     schemaColumns and requireDescribed: the columns of a stream's JSON Schema
+  target-description.ts  describeTarget: the comments of a target and its columns
+  reader-relation.ts    ReaderRelation, and readerCatalog: the relation that lists all others
+  deduplication.ts      Deduplication: the key and the cursor of a deduplicating copy
   deduplication-columns.ts  deduplicationColumns: the key, cursor and guard columns of a deduplicating copy
   file-read.ts          FileRead and FileReference: the file declarations of a copy
+  file-content.ts       FileContent: the bytes of a source file, read in chunks
+  file-extension.ts     fileExtension
   file-transfer.ts      the save, flush and retain of stored files around each commit
   file-storage.ts       FileStorage: the port of each file storage
   document-parser.ts    DocumentParser: the port of each parser
   text-document-parser.ts  TextDocumentParser: the parser of UTF-8 text
   position.ts           Position, Numbering and the rules of positions that each destination applies
+  raised-failure.ts     an error with the failure type that its side gave
+  escalated-failure.ts  EscalatedFailure
   formats/              the string formats
 src/storage/
   local-files.ts        LocalFiles
+  database-files.ts     DatabaseFiles: the template class of a file storage in a database
 src/state/
   sync-history.ts       SyncHistory and its helpers
   sync-history-relations.ts  the descriptions of the history views
@@ -2900,8 +3100,10 @@ src/core/
   table-rule.ts         TableRule, UniformTableRule, TableRuleResult
   unidentified.ts       UnidentifiedInput: a rule cannot identify the input now
   computed-refresh.ts   refreshComputed: what is due, and the pool of rule calls
+  computed-inputs.ts    the inputs that a computed refresh read, in a temporary file
   computed-position.ts  the position of a computed refresh, and when it skips
   view-refresh.ts       refreshView: when a view waits
   derived-status.ts     DerivedStatus: the states of derived_status
+  dataset-index.ts      DatasetIndex and VectorMetric: an index that a computed dataset declares
   document-text.ts      DocumentText: the text of each stored file
 ```
