@@ -1,8 +1,10 @@
 import {
   type DeclaredFormat,
   type DocumentParser,
+  FieldShape,
   FileRead,
   type FileReference,
+  type NestedShape,
   isCalendarDate,
   isTimestamp,
 } from '@eltjs/elt';
@@ -22,8 +24,9 @@ const storageTypes = {
   local_timestamp: 'datetime2(7)',
   local_time: 'time(7)',
   blob: 'varbinary(max)',
-  // An object of scalar fields, only as an item of an array column.
-  object: 'json',
+  // The JSON text of a list, a struct or an open object: the json type stores
+  // 2.5e-20 as 0 and refuses 1e37 (probes of 2026-12-24, #10127).
+  json: 'nvarchar(max)',
 } as const;
 
 type Kind = keyof typeof storageTypes;
@@ -42,14 +45,7 @@ const formatKinds = {
 // The kinds a column holds without a format. The other kinds hold text that
 // only a format can check, so a column gets them from its format.
 type PlainKind =
-  | 'text'
-  | 'integer'
-  | 'real'
-  | 'blob'
-  | 'boolean'
-  | 'date'
-  | 'timestamp'
-  | 'object';
+  'text' | 'integer' | 'real' | 'blob' | 'boolean' | 'date' | 'timestamp';
 const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'text',
   'integer',
@@ -58,27 +54,28 @@ const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'boolean',
   'date',
   'timestamp',
-  'object',
 ]);
 
-// What a column holds: a kind of its own, or a string format, which decides
-// the kind.
-export type SqlServerColumnType = PlainKind | DeclaredFormat;
+// What a column holds: a kind of its own, a string format, which decides the
+// kind, or the shape of a list, a struct or an open object.
+export type SqlServerColumnType = PlainKind | DeclaredFormat | NestedShape;
 
 // SQL Server keeps time to 100 nanoseconds, and a decimal to 38 digits.
 const finestPrecision = 7;
 const mostDigits = 38;
 
-// An object item of an array column: its scalar fields.
-type EncodedObject = Readonly<Record<string, string | number | boolean | null>>;
+// OPENJSON, JSON_VALUE and JSON_QUERY read 128 levels of lists and objects and
+// fail past them with error 13606, though ISJSON takes some values of 129
+// (probe of 2026-12-24 on SQL Server 2025 CU11).
+const mostLevels = 128;
 
 // A value that the JSON batch carries, which OPENJSON casts to the column.
-export type EncodedValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly (string | number | boolean | EncodedObject)[];
+export type EncodedValue = string | number | boolean | null;
+
+function kindOf(type: SqlServerColumnType): Kind {
+  if (typeof type === 'string') return type;
+  return type instanceof FieldShape ? 'json' : formatKinds[type.name];
+}
 
 export class SqlServerColumn {
   // The record field the column holds.
@@ -90,8 +87,6 @@ export class SqlServerColumn {
   readonly isPrimaryKey: boolean;
   readonly nullable: boolean;
   readonly optional: boolean;
-  // An array of kind, stored as a JSON array.
-  readonly array: boolean;
   readonly fileRead?: FileRead;
 
   constructor(
@@ -101,7 +96,6 @@ export class SqlServerColumn {
       nullable: boolean;
       optional: boolean;
       primaryKey: boolean;
-      array?: boolean;
       fileRead?: FileRead;
       name?: string;
     },
@@ -111,12 +105,16 @@ export class SqlServerColumn {
     if (typeof type === 'string' && !plainKinds.has(type))
       throw new TypeError('Unsupported SQL Server column type');
     this.type = type;
-    const kind = typeof type === 'string' ? type : formatKinds[type.name];
-    this.array = options.array ?? false;
-    if (this.array && (kind === 'blob' || options.primaryKey))
-      throw new TypeError(
-        'Array columns hold scalar values or objects and cannot be keys',
-      );
+    if (type instanceof FieldShape) {
+      if (options.primaryKey)
+        throw new TypeError(
+          `Field ${field} is ${type.spelling}, which cannot be a key`,
+        );
+      if (type.declaredLevels > mostLevels)
+        throw new TypeError(
+          `Field ${JSON.stringify(field)} nests ${type.declaredLevels} levels, and SQL Server reads JSON of at most ${mostLevels}`,
+        );
+    }
     this.fileRead = options.fileRead;
     if (
       this.fileRead !== undefined &&
@@ -125,7 +123,7 @@ export class SqlServerColumn {
       throw new TypeError('Column file read must match its field');
     this.field = field;
     this.name = options.name ?? field;
-    this.kind = kind;
+    this.kind = kindOf(type);
     this.isPrimaryKey = options.primaryKey;
     this.nullable = !options.primaryKey && options.nullable;
     this.optional = !options.primaryKey && options.optional;
@@ -137,7 +135,6 @@ export class SqlServerColumn {
       nullable: false,
       optional: false,
       primaryKey: true,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
@@ -148,14 +145,13 @@ export class SqlServerColumn {
       nullable: false,
       optional: false,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
   }
 
   from(file: FileReference): SqlServerColumn {
-    if (this.array || this.kind !== 'text')
+    if (this.kind !== 'text')
       throw new TypeError(
         'Files require a TEXT column of parsed text or stored references',
       );
@@ -188,7 +184,6 @@ export class SqlServerColumn {
       nullable: this.nullable,
       optional: this.optional,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name,
     });
@@ -204,6 +199,7 @@ export class SqlServerColumn {
     const { type } = this;
     return (
       typeof type !== 'string' &&
+      !(type instanceof FieldShape) &&
       (type.name === 'date-time' ||
         type.name === 'date-time-local' ||
         type.name === 'time-local') &&
@@ -214,10 +210,10 @@ export class SqlServerColumn {
   // The type of the column, with the precision and scale that its format
   // declares, as sys.columns spells it.
   get storageType(): string {
-    if (this.array) return 'json';
     if (this.#exactText) return 'nvarchar(max)';
     const { type } = this;
-    if (typeof type === 'string') return storageTypes[this.kind];
+    if (typeof type === 'string' || type instanceof FieldShape)
+      return storageTypes[this.kind];
     switch (type.name) {
       case 'decimal':
         return type.precision !== undefined && type.precision <= mostDigits
@@ -236,9 +232,8 @@ export class SqlServerColumn {
 
   // The type that OPENJSON reads the value as from the JSON batch: the bytes
   // of a blob travel as base64 text, which BASE64_DECODE takes only as
-  // varchar (ADR 0011), and an array as the JSON of its items.
+  // varchar (ADR 0011).
   get batchType(): string {
-    if (this.array) return 'nvarchar(max)';
     if (this.kind === 'blob') return 'varchar(max)';
     return this.storageType;
   }
@@ -246,7 +241,6 @@ export class SqlServerColumn {
   // The value that the batch carries in its column alias, as the column
   // stores it.
   stored(alias: string): string {
-    if (this.array) return `CAST(${alias} AS json)`;
     if (this.kind === 'blob') return `BASE64_DECODE(${alias})`;
     return alias;
   }
@@ -255,9 +249,11 @@ export class SqlServerColumn {
   // it was added have no value for it. Records are still checked for it when
   // they are written (encode).
   get definition(): string {
-    const check = this.array
-      ? ` CHECK (ISJSON(${this.quotedName}, ARRAY) = 1)`
-      : '';
+    const { type } = this;
+    const check =
+      type instanceof FieldShape
+        ? ` CHECK (ISJSON(${this.quotedName}, ${type.kind === 'list' ? 'ARRAY' : 'OBJECT'}) = 1)`
+        : '';
     return `${this.quotedName} ${this.storageType} ${this.isPrimaryKey ? 'NOT NULL' : 'NULL'}${check}`;
   }
 
@@ -274,45 +270,32 @@ export class SqlServerColumn {
     }
     const value: unknown = Reflect.get(record, this.field);
     if (value === null && this.nullable) return null;
-    if (this.array) {
-      if (Array.isArray(value)) {
-        const elements = value.map((element) => this.#element(element));
-        if (elements.every((element) => element !== undefined)) return elements;
-      }
-      throw new TypeError(
-        `Field ${JSON.stringify(this.field)} requires an array of ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
-      );
-    }
-    const encoded = this.#scalar(value);
+    const { type } = this;
+    const encoded =
+      type instanceof FieldShape
+        ? this.#nested(type, value)
+        : this.#scalar(type, value);
     if (encoded !== undefined) return encoded;
     throw new TypeError(
-      `Field ${JSON.stringify(this.field)} requires ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
+      `Field ${JSON.stringify(this.field)} requires ${type instanceof FieldShape ? type.spelling : this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
     );
   }
 
-  // One element of an array in its batch encoding: an object item as its
-  // fields, any other as its scalar; undefined when the kind rejects it.
-  #element(
-    value: unknown,
-  ): string | number | boolean | EncodedObject | undefined {
-    if (this.kind !== 'object') return this.#scalar(value);
-    return value !== null &&
-      typeof value === 'object' &&
-      !Array.isArray(value) &&
-      Object.values(value).every(
-        (field) =>
-          field === null ||
-          typeof field === 'string' ||
-          typeof field === 'boolean' ||
-          (typeof field === 'number' && Number.isFinite(field)),
-      )
-      ? Object.fromEntries(Object.entries(value))
-      : undefined;
+  // The JSON text of a nested value, or undefined when the shape rejects it.
+  #nested(shape: NestedShape, value: unknown): string | undefined {
+    if (shape.accepts(value, mostLevels)) return shape.json(value, this.field);
+    if (shape.accepts(value))
+      throw new TypeError(
+        `Field ${JSON.stringify(this.field)} nests deeper than the ${mostLevels} levels of JSON that SQL Server reads`,
+      );
+    return undefined;
   }
 
-  // One scalar in its batch encoding, or undefined when the kind rejects it.
-  #scalar(value: unknown): string | number | boolean | undefined {
-    const { type } = this;
+  // One scalar in its batch encoding, or undefined when the type rejects it.
+  #scalar(
+    type: PlainKind | DeclaredFormat,
+    value: unknown,
+  ): string | number | boolean | undefined {
     if (typeof type !== 'string') {
       if (typeof value !== 'string' || !type.accepts(value)) return undefined;
       return type.name === 'base64'
@@ -347,9 +330,6 @@ export class SqlServerColumn {
         break;
       case 'blob':
         if (value instanceof Uint8Array) return value.toBase64();
-        break;
-      // An object is only an array's item, which #element encodes.
-      case 'object':
     }
     return undefined;
   }

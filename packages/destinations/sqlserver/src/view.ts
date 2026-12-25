@@ -98,7 +98,9 @@ export class View extends DerivedDataset<SqlServerTable> {
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
-        ...earlier.flatMap(derivedRelations).map(identifiers.key),
+        ...earlier
+          .flatMap(derivedRelations)
+          .map((relation) => identifiers.key(relation)),
       ]),
       withdraw: () => withdrawView(dataSource, this.name),
       status: new SqlServerDerivedStatus(
@@ -137,7 +139,9 @@ export function made(
   return new Set(
     copies.flatMap(({ connection: { destination }, copy: { to } }) =>
       sameDatabase(destination, into)
-        ? [`${marts}.${to.name}`, `${warehouse}.${to.raw}`].map(identifiers.key)
+        ? [`${marts}.${to.name}`, `${warehouse}.${to.raw}`].map((relation) =>
+            identifiers.key(relation),
+          )
         : [],
     ),
   );

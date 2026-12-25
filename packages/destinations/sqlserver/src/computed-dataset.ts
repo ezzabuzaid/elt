@@ -65,6 +65,7 @@ import {
   marts,
   warehouse,
 } from './sql-server-schemas.ts';
+import { forgetShapes } from './sql-server-shapes.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import { View, made } from './view.ts';
 
@@ -77,7 +78,7 @@ const ownColumns = ['_elt_row', '_elt_key_hash'];
 // the view readers query.
 type DeclaredTable = Pick<
   SqlServerPartsTable,
-  'table' | 'declared' | 'statement' | 'history' | 'view' | 'indexes'
+  'raw' | 'table' | 'declared' | 'statement' | 'history' | 'view' | 'indexes'
 >;
 
 // Reads the rows that a refresh reuses of the stored rows of keys, in the
@@ -195,7 +196,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
           }
         : { rule: compute };
     this.#ruleColumns = compute instanceof TableRule ? {} : compute.output;
-    const table = inWarehouse(rawTable(name));
+    const raw = rawTable(name);
+    const table = inWarehouse(raw);
     const declared: readonly Declared[] = Object.freeze([
       { name: '_elt_row', type: 'bigint', required: true },
       { name: compute.key.name, type: 'nvarchar(max)', required: true },
@@ -221,6 +223,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       );
     const history = new TargetHistory(table);
     this.#output = Object.freeze({
+      raw,
       table,
       declared,
       statement: `CREATE TABLE ${table} ([_elt_row] bigint IDENTITY(1, 1) NOT NULL PRIMARY KEY CLUSTERED, ${columns.join(', ')}, CHECK ([status] IN (N'computed', N'empty', N'failed')));
@@ -275,7 +278,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   get relations(): readonly string[] {
     return [
       this.qualifiedName,
-      `${warehouse}.${rawTable(this.name)}`,
+      `${warehouse}.${this.#output.raw}`,
       ...('parts' in this.#compute ? this.#compute.parts.names : []),
     ];
   }
@@ -683,6 +686,16 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
   }
 
+  // Makes a table, whose raw name a copy that the host removed can have had:
+  // the shapes of the nested columns of that copy go.
+  async #make(
+    connection: SqlServerQueryable,
+    { raw, statement }: DeclaredTable,
+  ): Promise<void> {
+    await connection.query(statement, {});
+    await forgetShapes(connection, raw);
+  }
+
   // Makes the tables, their histories and their views, or makes every table
   // again when the stored columns of one differ from its declaration, in a
   // commit: the history of each keeps each row of its old table and takes the
@@ -704,8 +717,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         stored[index]?.map(shape).join('\0') === declared.map(shape).join('\0'),
     );
     if (missing || fits) {
-      for (const { table, statement, history, view } of tables) {
-        if (missing) await connection.query(statement, {});
+      for (const declaredTable of tables) {
+        const { table, history, view } = declaredTable;
+        if (missing) await this.#make(connection, declaredTable);
         await history.create(connection, table);
         await view.describe(connection);
       }
@@ -736,8 +750,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
           );
           await connection.query(`DROP TABLE ${table}`, {});
         }
-        for (const { table, statement, history, view } of tables) {
-          await connection.query(statement, {});
+        for (const declaredTable of tables) {
+          const { table, history, view } = declaredTable;
+          await this.#make(connection, declaredTable);
           if ((await history.follow(connection, table)) === 'retyped')
             await expireBefore(connection, committedIn, 'type');
           await history.create(connection, table);

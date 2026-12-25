@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { inspect } from 'node:util';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
-import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
+import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -15,7 +16,6 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
-  type FieldSchema,
   Gauge,
   Pipeline,
   PipelineError,
@@ -31,7 +31,9 @@ import {
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
+  inWarehouse,
   warehouse as warehouseDeclaration,
+  warehouseSchema,
 } from './index.ts';
 import { holding } from './testing/holding.ts';
 
@@ -1386,7 +1388,7 @@ test(
         { name: 'things.money', data_type: 'decimal(10,2)' },
         { name: 'things.none', data_type: 'nvarchar(max)' },
         { name: 'things.ratio', data_type: 'float' },
-        { name: 'things.tags', data_type: 'json' },
+        { name: 'things.tags', data_type: 'text[]' },
         { name: 'things.text', data_type: 'nvarchar(max)' },
       ],
     );
@@ -1395,7 +1397,7 @@ test(
         `SELECT text, CONVERT(nvarchar(10), day, 23) AS day, CONVERT(nvarchar(40), at, 127) AS at,
          CONVERT(nvarchar(40), local, 126) AS local, exact, CONVERT(nvarchar(20), clock, 114) AS clock,
          CONVERT(nvarchar(20), big) AS big, CONVERT(nvarchar(20), money) AS money,
-         BASE64_ENCODE(bytes) AS bytes, count, ratio, flag, CAST(tags AS nvarchar(max)) AS tags, none
+         BASE64_ENCODE(bytes) AS bytes, count, ratio, flag, tags, none
        FROM marts.things`,
         {},
       ),
@@ -1408,71 +1410,6 @@ test(
       ],
     );
   },
-);
-
-void test.each(
-  [
-    [
-      'address',
-      {
-        type: 'object',
-        description: 'Where it goes.',
-        properties: { city: { type: 'string', description: 'The city.' } },
-        required: ['city'],
-      },
-      'struct(city text)',
-    ],
-    [
-      'tags',
-      {
-        type: 'array',
-        description: 'Tags.',
-        items: { type: ['string', 'null'] },
-      },
-      'text?[]',
-    ],
-  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
-  ([name, field, spelling]) =>
-    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
-      await using database = await scratch();
-      const { login } = database;
-      const warehouse = new SqlServerDestination({ login });
-      const orders = new Stream({
-        name: 'orders',
-        jsonSchema: {
-          type: 'object',
-          description: 'One order.',
-          properties: { [name]: field },
-          required: [name],
-        },
-        supportedSyncModes: ['full_refresh'],
-      });
-      const source = new (class extends Notes {
-        protected override readonly catalog = new Catalog([orders]);
-      })();
-
-      await assert.rejects(
-        async () =>
-          new Pipeline({
-            clock: globalThis,
-            history: new SqlServerSyncHistory({ login }),
-            connections: [
-              new Connection({
-                name: 'orders',
-                source,
-                destination: warehouse,
-                steps: [new Copy(orders, warehouse.table('orders'))],
-              }),
-            ],
-            admission: new SemaphoreSlim(1),
-          }).run(),
-        {
-          name: 'TypeError',
-          message: `SQL Server stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
-        },
-      );
-      assert.deepEqual(source.states, []);
-    }),
 );
 
 test('the destination refuses, with no connection, a declaration that it cannot hold', () => {
@@ -1709,6 +1646,75 @@ test(
     assert.deepEqual(
       await database.admin.query('SELECT n, text FROM marts.notes', {}),
       [{ n: '1', text: 'first' }],
+    );
+  },
+);
+
+test(
+  'a loaded warehouse of a version without the table of the shapes refuses each load until the host applies the declaration again, which keeps the rows and the sync history',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const source = new Notes();
+    source.upstream = [{ n: 1, text: 'first' }];
+    const { pipeline: run } = pipeline(login, source);
+    await run.run();
+    // What the older version left: a marts.catalog that reads no shapes, here
+    // the rows of its relations alone, and the declaration without the table,
+    // whose apply drops it.
+    await admin.query(
+      `CREATE OR ALTER VIEW marts.catalog AS SELECT IIF(o.[type] = 'V', N'view', N'table') AS [kind], o.[name] AS [name], CAST(NULL AS nvarchar(max)) AS [data_type], CAST(ep.[value] AS nvarchar(max)) AS [description]
+       FROM sys.objects AS o
+       LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = o.[object_id] AND ep.[minor_id] = 0 AND ep.[name] = N'MS_Description'
+       WHERE o.[schema_id] = SCHEMA_ID(N'marts') AND o.[type] IN ('V', 'U')`,
+      {},
+    );
+    await using host = new SqlServerDatabase(login).dataSource();
+    await new SqlServerDeclaration(
+      warehouseDeclaration.statements.filter(
+        (statement) =>
+          !statement.startsWith(`CREATE TABLE ${inWarehouse('_elt_shapes')}`),
+      ),
+      { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: warehouseSchema },
+    ).apply(host, { rows: 'keep' });
+    source.upstream.push({ n: 2, text: 'second' });
+
+    const refused = await run.run().then(
+      () => assert.fail('the run succeeded'),
+      (error: unknown) => error,
+    );
+    await applyWarehouse(login);
+    const kept = {
+      rows: await admin.query('SELECT n, text FROM marts.notes', {}),
+      passes: await admin.query(
+        `SELECT [status] FROM ${inWarehouse('sync_attempts')}`,
+        {},
+      ),
+    };
+    await run.run();
+
+    assert.ok(refused instanceof SchemaDriftError, String(refused));
+    assert.deepEqual(refused.objects, [
+      { name: '_warehouse._elt_shapes', kind: 'table', drift: 'missing' },
+    ]);
+    assert.deepEqual(kept, {
+      rows: [{ n: '1', text: 'first' }],
+      passes: [{ status: 'succeeded' }],
+    });
+    assert.deepEqual(
+      await admin.query(
+        `SELECT data_type FROM marts.catalog WHERE kind = N'column' AND name = N'notes.text'`,
+        {},
+      ),
+      [{ data_type: 'nvarchar(max)' }],
+    );
+    assert.deepEqual(
+      await admin.query('SELECT n, text FROM marts.notes ORDER BY n', {}),
+      [
+        { n: '1', text: 'first' },
+        { n: '2', text: 'second' },
+      ],
     );
   },
 );

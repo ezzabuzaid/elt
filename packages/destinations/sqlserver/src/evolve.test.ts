@@ -139,8 +139,20 @@ class Measured extends Source {
   }
 }
 
+type Run = {
+  properties: Record<string, FieldSchema>;
+  records: readonly object[];
+  number: number;
+  states?: unknown[];
+  mode?: DestinationSyncMode;
+  listed: boolean;
+};
+
 // One run of the measures copy, with the fields that the run declares.
-function run(
+const run = (login: SqlServerLogin, declared: Run) =>
+  pipeline(login, declared).run();
+
+function pipeline(
   login: SqlServerLogin,
   {
     properties,
@@ -149,14 +161,7 @@ function run(
     states = [],
     mode = 'append_dedup',
     listed,
-  }: {
-    properties: Record<string, FieldSchema>;
-    records: readonly object[];
-    number: number;
-    states?: unknown[];
-    mode?: DestinationSyncMode;
-    listed: boolean;
-  },
+  }: Run,
 ) {
   const stream = measures(properties, listed);
   const destination = new SqlServerDestination({ login });
@@ -181,7 +186,7 @@ function run(
       }),
     ],
     admission: new SemaphoreSlim(1),
-  }).run();
+  });
 }
 
 async function positionsOf(login: SqlServerLogin) {
@@ -656,12 +661,6 @@ void test.each(
       from: { type: 'string' },
       value: 'maybe',
       to: { type: 'boolean' },
-    },
-    {
-      number: 547,
-      from: { type: 'string' },
-      value: '{"a":1}',
-      to: { type: 'array', items: { type: 'string' } },
     },
   ] satisfies {
     number: number;
@@ -1258,7 +1257,51 @@ test(
 );
 
 test(
-  'an array field of a stream that lists every row becomes an integer, which SQL Server converts no JSON to, and the copy loads again from its upstream and swaps the rows in',
+  'a string field that becomes base64 bytes, which SQL Server converts no text to, fails its copy until the copy is cleared, and then loads the bytes, and a reader that may select only its column still does',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    await using reader = await database.handle.login();
+    const { login, admin } = database;
+    await run(login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: 'abc' }],
+      number: 1,
+      listed: false,
+    });
+    await admin.query(
+      `GRANT SELECT ON _warehouse.raw_measures (amount) TO [${reader.user}]`,
+      {},
+    );
+    const bytes = pipeline(login, {
+      properties: { amount: { type: 'string', contentEncoding: 'base64' } },
+      records: [{ id: 'a', amount: 'AAE=' }],
+      number: 2,
+      listed: false,
+    });
+
+    const refused = await refusal(bytes.run());
+    await bytes.clear();
+    await bytes.run();
+
+    assert.equal(refused.refusal, 'type');
+    await using reading = new SqlServerDatabase({
+      ...login,
+      user: reader.user,
+      password: reader.password,
+    }).dataSource();
+    assert.deepEqual(
+      await reading.query(
+        'SELECT CONVERT(varchar(max), amount, 2) AS amount FROM _warehouse.raw_measures',
+        {},
+      ),
+      [{ amount: '0001' }],
+    );
+  },
+);
+
+test(
+  'an array field of a stream that lists every row becomes an integer while a row holds a list, and the copy loads again from its upstream and swaps the rows in',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -1298,7 +1341,7 @@ test(
 );
 
 test(
-  'a string field of a stream that lists every row becomes an array while a stored value is no JSON, and the copy loads again from its upstream and swaps the rows in',
+  'a string field of a stream that lists every row becomes an array while a row holds a value, and the copy loads again from its upstream and swaps the rows in',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -1323,14 +1366,19 @@ test(
       {
         type: await typeOf(database.admin, 'amount'),
         rows: await database.admin.query(
-          'SELECT id, CAST(amount AS nvarchar(max)) AS amount FROM _warehouse.raw_measures',
+          'SELECT id, amount FROM _warehouse.raw_measures',
+          {},
+        ),
+        shown: await database.admin.query(
+          `SELECT data_type FROM marts.catalog WHERE kind = N'column' AND name = N'measures.amount'`,
           {},
         ),
         states,
       },
       {
-        type: 'json',
+        type: 'nvarchar',
         rows: [{ id: 'a', amount: '["x"]' }],
+        shown: [{ data_type: 'text[]' }],
         states: [null, null],
       },
     );

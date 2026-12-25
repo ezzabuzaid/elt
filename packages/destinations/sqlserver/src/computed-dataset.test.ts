@@ -14,6 +14,7 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  IterableSource,
   type LoadedRow,
   Pipeline,
   PipelineError,
@@ -483,6 +484,77 @@ test(
 
 // The nonclustered and vector indexes of a table, each with its key columns
 // in order, sorted by those columns and then by name.
+test(
+  'a dataset that takes the name of a copy that the host removed shows the type of its own column in the catalog, not the shape of the list that the copy had there',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const former = new IterableSource({
+      identity: 'former',
+      streams: {
+        measures: {
+          description: 'The former measures.',
+          jsonSchema: {
+            type: 'object',
+            description: 'A former measure.',
+            properties: {
+              id: { type: 'string', description: 'Its id.' },
+              label: {
+                type: 'array',
+                description: 'Its labels.',
+                items: { type: 'string' },
+              },
+            },
+            required: ['id', 'label'],
+          },
+          primaryKey: ['id'],
+          snapshot: () => [{ id: 'r1', label: ['first'] }],
+        },
+      },
+    });
+    const destination = new SqlServerDestination({ login });
+    const labelType = () =>
+      admin.query(
+        `SELECT data_type FROM marts.catalog WHERE kind = N'column' AND name = N'measures.label'`,
+        {},
+      );
+    await new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login }),
+      connections: [
+        new Connection({
+          name: 'former',
+          source: former,
+          destination,
+          steps: [
+            new Copy(former.streams.measures, destination.table('measures')),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    }).run();
+    const copied = await labelType();
+    const measure = new Measure();
+    measure.answers.set('r1', { label: 'first' });
+
+    await measuresPipeline(login, new Records(['r1']), measure).pipeline.run();
+
+    assert.deepEqual(
+      {
+        copied,
+        computed: await labelType(),
+        rows: await admin.query('SELECT id, label FROM marts.measures', {}),
+      },
+      {
+        copied: [{ data_type: 'text[]' }],
+        computed: [{ data_type: 'nvarchar(max)' }],
+        rows: [{ id: 'r1', label: 'first' }],
+      },
+    );
+  },
+);
+
 const indexesOf = async (admin: SqlServerQueryable, table: string) =>
   plain(
     await admin.query(

@@ -17,10 +17,12 @@ import {
 export const epochs = inWarehouse('_elt_epoch');
 export const loads = inWarehouse('_elt_loads');
 export const commits = inWarehouse('_elt_commits');
-// The tables where each writer keeps the owner of its target and the
-// partitions of its open reload.
+// The tables where each writer keeps the owner of its target, the partitions
+// of its open reload, and the shapes of its nested columns, whose type in
+// sys.columns is that of any text.
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
+export const shapesTable = inWarehouse('_elt_shapes');
 // The chunks of the files of the copies (ADR 0015).
 export const filesTable = inWarehouse('_elt_files');
 // The tables of the sync history, and the status of each derived dataset.
@@ -45,10 +47,10 @@ const statuses = `(N'running', N'succeeded', N'partial', N'failed', N'cancelled'
 /**
  * The objects of a warehouse whose shape no stream decides: the schemas
  * _warehouse and marts, the numbering of the commits, the tables of the
- * writers, the reloads and the files, the sync history and derived_status,
- * with the ledger of @zukhruf/schema-drift in _warehouse. The checkpoint store
- * of @zukhruf/checkpoint makes its own tables in _warehouse at its first
- * operation. The host applies it before the first pass and after each
+ * writers, the reloads, the shapes and the files, the sync history and
+ * derived_status, with the ledger of @zukhruf/schema-drift in _warehouse. The
+ * checkpoint store of @zukhruf/checkpoint makes its own tables in _warehouse
+ * at its first operation. The host applies it before the first pass and after each
  * upgrade, on a SqlServerDataSource of its own, with rows: 'keep'.
  * Each load, clear, install, file storage, refresh and checkpoints() only
  * checks it, and throws SchemaDriftError for a missing or stale object. The
@@ -71,6 +73,7 @@ export const warehouse = new SqlServerDeclaration(
     `CREATE INDEX [_elt_commits_load] ON ${commits} ([load], [number])`,
     `CREATE TABLE ${writersTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [writer] nvarchar(max) NOT NULL)`,
     `CREATE TABLE ${reloadsTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [partitions] nvarchar(max) NOT NULL)`,
+    `CREATE TABLE ${shapesTable} ([table] nvarchar(128) NOT NULL, [column] nvarchar(128) NOT NULL, [shape] nvarchar(max) NOT NULL, PRIMARY KEY ([table], [column]))`,
     // A scope and a name compare by their bytes, as in SQLite and Postgres:
     // the collation of a database can ignore case, and then a.PDF and a.pdf,
     // the same bytes with two extensions, would be one file (ADR 0015).

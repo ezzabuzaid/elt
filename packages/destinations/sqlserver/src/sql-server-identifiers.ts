@@ -21,11 +21,18 @@ class SqlServerIdentifiers extends Identifiers {
   }
 }
 
-export const identifiers = Object.freeze(new SqlServerIdentifiers());
+export const identifiers = new SqlServerIdentifiers();
 
 // The table in _warehouse that keeps the rows of the reader relation name:
 // raw_<name>, under the naming rule of every relation.
 export const rawTable = (name: string) => identifiers.relation(`raw_${name}`);
+
+// rawTable in T-SQL, of the reader relation that the expression name names. A
+// name past the 128 characters is cut to 119 and ends with its hash.
+export const rawTableOf = (name: string) => {
+  const raw = `CONCAT(N'raw_', ${name})`;
+  return `IIF(LEN(${raw}) <= 128, ${raw}, CONCAT(LEFT(${raw}, 119), N'_', LOWER(LEFT(CONVERT(char(64), HASHBYTES('SHA2_256', CONVERT(varchar(max), ${raw})), 2), 8))))`;
+};
 
 export function quote(name: string): string {
   return `[${name.replaceAll(']', ']]')}]`;

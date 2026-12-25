@@ -3,10 +3,11 @@ import { createHash, hash } from 'node:crypto';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { EncodedValue } from './sql-server-column.ts';
-import { storedColumns } from './sql-server-fit.ts';
+import { type StoredColumn, storedColumns } from './sql-server-fit.ts';
 import { quote } from './sql-server-identifiers.ts';
 import { minValid } from './sql-server-numbering.ts';
 import { inWarehouse } from './sql-server-schemas.ts';
+import { forgetShapes, recordShapes } from './sql-server-shapes.ts';
 
 // The rows of a target that commits replaced or removed, each with the
 // number of the commit that did, as in elt-postgresql. Each column has the
@@ -30,49 +31,57 @@ export class TargetHistory {
     const columns = (await storedColumns(connection, target)).filter(
       ({ name }) => name !== '_elt_row',
     );
-    await connection.query(
-      `IF OBJECT_ID(@history, N'U') IS NULL
+    const [history] = await connection.query(
+      `DECLARE @existed int = IIF(OBJECT_ID(@history, N'U') IS NULL, 0, 1);
+       IF @existed = 0
        BEGIN
          CREATE TABLE ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type} NULL`), '[replaced_in] bigint NOT NULL'].join(', ')});
          CREATE INDEX ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ([replaced_in]);
-       END`,
+       END;
+       SELECT @existed AS [existed];`,
       { history: this.qualifiedName },
     );
+    if (history?.existed !== 1)
+      await recordShapes(connection, this.name, columns);
   }
 
   // Takes the shape of table, the target as a change of shape leaves it or
   // the table that is to replace it: each column that table adds enters,
   // nullable, a column that table drops stays, and a column that a widening
   // changes takes the new type, which keeps each value. The history holds
-  // one type for each column, so when table changes the type of one it keeps
-  // in another way, it drops itself and gives 'retyped': the caller then
-  // expires each position before the change, which only its rows read.
+  // one type for each column, and one shape for a nested one, so when table
+  // changes one that it keeps in another way, it drops itself and gives
+  // 'retyped': the caller then expires each position before the change, which
+  // only its rows read.
   async follow(
     connection: SqlServerQueryable,
     table: string,
   ): Promise<'follows' | 'retyped'> {
     const kept = new Map(
-      (await storedColumns(connection, this.qualifiedName)).map(
-        ({ name, type }) => [name, type],
-      ),
+      (await storedColumns(connection, this.qualifiedName)).map((column) => [
+        column.name,
+        column,
+      ]),
     );
     if (kept.size === 0) return 'follows';
     const next = (await storedColumns(connection, table)).filter(
       ({ name }) => name !== '_elt_row',
     );
-    const changed = next.filter(({ name, type }) => {
-      const had = kept.get(name);
-      return had !== undefined && had !== type;
+    const changed = next.flatMap((to) => {
+      const from = kept.get(to.name);
+      return from !== undefined &&
+        (from.type !== to.type || from.shape !== to.shape)
+        ? [{ from, to }]
+        : [];
     });
-    if (
-      changed.some(({ name, type }) => !widens(String(kept.get(name)), type))
-    ) {
+    if (changed.some(({ from, to }) => !keeps(from, to))) {
       await connection.query(`DROP TABLE ${this.qualifiedName}`, {});
+      await forgetShapes(connection, this.name);
       return 'retyped';
     }
-    for (const { name, type } of changed)
+    for (const { to } of changed)
       await connection.query(
-        `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quote(name)} ${type} NULL`,
+        `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quote(to.name)} ${to.type} NULL`,
         {},
       );
     const added = next.filter(({ name }) => !kept.has(name));
@@ -81,6 +90,13 @@ export class TargetHistory {
         `ALTER TABLE ${this.qualifiedName} ADD ${added.map(({ name, type }) => `${quote(name)} ${type} NULL`).join(', ')}`,
         {},
       );
+    if (changed.length > 0 || added.length > 0)
+      await recordShapes(connection, this.name, [
+        ...kept
+          .values()
+          .filter(({ name }) => !next.some((column) => column.name === name)),
+        ...next,
+      ]);
     return 'follows';
   }
 
@@ -141,12 +157,18 @@ export class TargetHistory {
   }
 }
 
+// Whether a history that holds the values of from holds them as the column to:
+// a value of one shape is none of another, nor of a scalar.
+const keeps = (from: StoredColumn, to: StoredColumn): boolean =>
+  from.shape === to.shape &&
+  (from.type === to.type || widens(from.type, to.type));
+
 // Whether ALTER COLUMN from type from to type to maps each old value to one
 // value of the new type exactly, with no loss: a widening, as in
 // elt-postgresql, with the types that SQL Server declares and converts.
 // Text keeps the exact form of a number, a bit, a date, a time and a
 // decimal, but not of a float, whose conversion keeps 6 digits, nor of
-// bytes or JSON. A bigint fits a decimal with 19 digits before its point, a
+// bytes. A bigint fits a decimal with 19 digits before its point, a
 // date a datetime2, a time more digits of its fraction, and a decimal more
 // digits on each side of its point. bigint does not widen to float: past
 // 2^53 it loses digits.
@@ -188,8 +210,8 @@ function typeOf(type: string) {
 // The SHA-256 of the values of a staged row, which names its version, as in
 // elt-postgresql: each value that is not null counts with its column's name,
 // so a column the stream adds, null in each stored row, makes no new
-// version. Bytes count as themselves, a string as its text, and every other
-// value as the JSON that the stage carries.
+// version. Bytes count as themselves, a string as its text, which is the JSON
+// text of a nested value, and a number or a boolean as its JSON.
 export function rowHash(
   columns: readonly { readonly name: string }[],
   values: readonly (EncodedValue | Uint8Array)[],

@@ -1,7 +1,6 @@
 import { hash } from 'node:crypto';
 
 import {
-  SqlServerCheckConstraintViolationError,
   SqlServerError,
   SqlServerInvalidInputValueError,
   SqlServerNullConstraintViolationError,
@@ -12,16 +11,19 @@ import {
   type Clearing,
   type CopyConfiguration,
   type DeleteOperation,
+  FieldShape,
   type FieldValues,
   type Partition,
   type ReloadMode,
   type Reloads,
   SomePartitions,
   type Stage,
+  type StoredColumnShape,
   StoredRowsRefusedError,
   TargetOwnedError,
   Writer,
   afterRefusal,
+  changedShapes,
   describeTarget,
   errorMessage,
   readPartitions,
@@ -34,9 +36,13 @@ import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
 import { waitingAtMost } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
-import { storedColumns, storedFit } from './sql-server-fit.ts';
+import {
+  type StoredColumn,
+  storedColumns,
+  storedFit,
+} from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
-import { quote } from './sql-server-identifiers.ts';
+import { identifiers, quote } from './sql-server-identifiers.ts';
 import {
   type SqlServerLoad,
   reloadStagePrefix,
@@ -51,6 +57,7 @@ import {
 } from './sql-server-numbering.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
 import { inWarehouse, marts, warehouse } from './sql-server-schemas.ts';
+import { forgetShapes, recordShapes } from './sql-server-shapes.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import {
   warehouse as declaration,
@@ -84,19 +91,18 @@ const swapTimeout = 3000;
 // The numbers of a conversion of a stored value, in the check of
 // #refuseInexactCast or in the ALTER of a column's type, that @zukhruf/sql
 // gives no class of their own: a number out of the new type's range (8115,
-// whose SqlServerValueOutOfRangeError also takes 56 other numbers), a type
-// with no conversion from the old one (257 implicit, 529 explicit), and text
-// that is no JSON (13609).
-const typeRefusals: ReadonlySet<number> = new Set([8115, 257, 529, 13609]);
+// whose SqlServerValueOutOfRangeError also takes 56 other numbers), and a type
+// with no conversion from the old one (257 implicit, 529 explicit).
+const typeRefusals: ReadonlySet<number> = new Set([8115, 257, 529]);
 
 // How the stored rows refused the evolve: on a value's type, text that does
 // not convert or that is no date or time, or on a conflict that a reload
 // would meet again, a null in a column that becomes NOT NULL. Any other error
-// is thrown as it is: a refusal that the check of #refuseInexactCast or the
-// CHECK of an array column already raised, or an error that refuses no stored
-// row, such as a TypeError that names a view, a reader that holds the table
-// past swapTimeout (1222), a deadlock (1205) or an index or a CHECK of the
-// host on a column that the change drops or converts (5074).
+// is thrown as it is: a refusal that #alter or #refuseInexactCast already
+// raised, or an error that refuses no stored row, such as a TypeError that
+// names a view, a reader that holds the table past swapTimeout (1222), a
+// deadlock (1205) or an index or a CHECK of the host on a column that the
+// change drops or converts (5074).
 const refusalOf = (cause: unknown): 'type' | 'conflict' => {
   if (cause instanceof SqlServerInvalidInputValueError) return 'type';
   if (cause instanceof SqlServerNullConstraintViolationError) return 'conflict';
@@ -172,12 +178,24 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
 
   // A reload's hidden target, beside the target and invisible to readers.
   get #hidden(): string {
-    return inWarehouse(`_elt_next_${this.#hash}`);
+    return inWarehouse(this.#hiddenName);
+  }
+
+  get #hiddenName(): string {
+    return `_elt_next_${this.#hash}`;
   }
 
   // The name that the target takes in the swap of a reload, before it goes.
   get #replacedName(): string {
     return `_elt_replaced_${this.#hash}`;
+  }
+
+  // Each column of the target, with the shape that _elt_shapes keeps of it.
+  get #shapes(): Pick<StoredColumnShape, 'name' | 'shape'>[] {
+    return this.table.columns.map(({ name, type }) => ({
+      name,
+      shape: type instanceof FieldShape ? type.spelling : null,
+    }));
   }
 
   // The key hash of a table with a key, as its only element: a key column of
@@ -345,7 +363,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   }
 
   // The target as its first commit makes it: its owner, the table, its
-  // history and its descriptions, and the reader view.
+  // shapes, its history and its descriptions, and the reader view.
   async #create(connection: SqlServerQueryable, writer: string): Promise<void> {
     await this.#own(connection, writer);
     await connection.query(
@@ -356,6 +374,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
        END`,
       { table: this.qualifiedName },
     );
+    await recordShapes(connection, this.table.raw, this.#shapes);
     await this.history.create(connection, this.qualifiedName);
     await this.#descriptions.write(
       connection,
@@ -455,15 +474,21 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     );
   }
 
+  async #dropHidden(connection: SqlServerQueryable): Promise<void> {
+    await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`, {});
+    await forgetShapes(connection, this.#hiddenName);
+  }
+
   // The hidden target of a new reload, with the target's columns and the
   // index of its key hash, which a deduplicating merge fills it by.
   async #createHidden(connection: SqlServerQueryable): Promise<void> {
+    await this.#dropHidden(connection);
     await connection.query(
-      `DROP TABLE IF EXISTS ${this.#hidden};
-       CREATE TABLE ${this.#tableSQL(this.#hidden)};
+      `CREATE TABLE ${this.#tableSQL(this.#hidden)};
        ${this.#keyIndex === null ? '' : `CREATE UNIQUE INDEX ${quote(this.#keyIndex)} ON ${this.#hidden} (${keyHash});`}`,
       {},
     );
+    await recordShapes(connection, this.#hiddenName, this.#shapes);
   }
 
   // Gives a completed reload's rows to a target that still has the stream's
@@ -500,7 +525,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
        SELECT @@ROWCOUNT AS [rows];`,
       { ...parameters, committed: String(committedIn) },
     );
-    await connection.query(`DROP TABLE ${this.#hidden}`, {});
+    await this.#dropHidden(connection);
     return removed > 0 || entered?.rows !== 0;
   }
 
@@ -593,6 +618,8 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
             `DROP TABLE ${inWarehouse(this.#replacedName)}`,
             {},
           );
+        await forgetShapes(connection, this.#hiddenName);
+        await recordShapes(connection, this.table.raw, this.#shapes);
         for (const grant of grants) await connection.query(grant, {});
         await this.history.create(connection, this.qualifiedName);
         await this.#descriptions.write(
@@ -611,8 +638,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // the bigint 2, before the ALTER: each value that is not null must convert
   // back to itself, as elt-postgresql checks. A conversion from text is the
   // parse that the load applies to each value of the new type, so it is
-  // trusted, and a value that it cannot parse fails the ALTER. JSON has no
-  // comparison, so it compares as its text.
+  // trusted, and a value that it cannot parse fails the ALTER.
   async #refuseInexactCast(
     connection: SqlServerQueryable,
     column: SqlServerColumn,
@@ -621,14 +647,10 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     if (from === 'nvarchar(max)') return;
     const { quotedName: name, storageType: to } = column;
     const back = `TRY_CAST(TRY_CAST(${name} AS ${to}) AS ${from})`;
-    const differs =
-      from === 'json'
-        ? `CAST(${back} AS nvarchar(max)) COLLATE Latin1_General_100_BIN2 <> CAST(${name} AS nvarchar(max)) COLLATE Latin1_General_100_BIN2`
-        : `${back} <> ${name}`;
     let changes: readonly unknown[];
     try {
       changes = await connection.query(
-        `SELECT TOP (1) 1 AS [changed] FROM ${this.qualifiedName} WHERE ${name} IS NOT NULL AND (${back} IS NULL OR ${differs})`,
+        `SELECT TOP (1) 1 AS [changed] FROM ${this.qualifiedName} WHERE ${name} IS NOT NULL AND (${back} IS NULL OR ${back} <> ${name})`,
         {},
       );
     } catch (cause) {
@@ -653,11 +675,41 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       );
   }
 
-  // Drops the CHECK that the destination gives an array column, which stops
-  // an ALTER or a DROP of the column. SQL Server names it, so it is found by
-  // the definition that SQL Server stores for it. A CHECK of the host stays
-  // and stops the ALTER or the DROP with its own error (5074), as
-  // elt-postgresql keeps it.
+  async #holdsValue(
+    connection: SqlServerQueryable,
+    column: SqlServerColumn,
+  ): Promise<boolean> {
+    const held = await connection.query(
+      `SELECT TOP (1) 1 AS [held] FROM ${this.qualifiedName} WHERE ${column.quotedName} IS NOT NULL`,
+      {},
+    );
+    return held.length > 0;
+  }
+
+  // Makes a column that holds no value again, with its permissions. It has
+  // nothing to convert, and SQL Server alters no column between some types,
+  // such as text and bytes, even in a table that a clear emptied.
+  async #remake(
+    connection: SqlServerQueryable,
+    column: SqlServerColumn,
+  ): Promise<void> {
+    const grants = await this.#grants(connection);
+    await this.#dropChecks(connection, column.name);
+    await connection.query(
+      `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${column.quotedName}`,
+      {},
+    );
+    await connection.query(
+      `ALTER TABLE ${this.qualifiedName} ADD ${column.definition}`,
+      {},
+    );
+    for (const grant of grants) await connection.query(grant, {});
+  }
+
+  // Drops the CHECK that the destination gives a nested column, which stops a
+  // DROP of the column. SQL Server names it, so it is found by the definition
+  // that SQL Server stores for it. A CHECK of the host stays and stops the
+  // DROP with its own error (5074), as elt-postgresql keeps it.
   async #dropChecks(
     connection: SqlServerQueryable,
     column: string,
@@ -665,7 +717,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     const checks = await connection.query(
       `SELECT k.[name] FROM sys.check_constraints AS k JOIN sys.columns AS c ON c.[object_id] = k.[parent_object_id] AND c.[column_id] = k.[parent_column_id]
        WHERE k.[parent_object_id] = OBJECT_ID(@table) AND c.[name] = @column AND k.[is_system_named] = 1
-         AND k.[definition] = CONCAT(N'(isjson(', QUOTENAME(c.[name]), N',ARRAY)=(1))')`,
+         AND k.[definition] IN (CONCAT(N'(isjson(', QUOTENAME(c.[name]), N',ARRAY)=(1))'), CONCAT(N'(isjson(', QUOTENAME(c.[name]), N',OBJECT)=(1))'))`,
       { table: this.qualifiedName, column },
     );
     for (const { name } of checks)
@@ -679,9 +731,11 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // place, keeping every row, as elt-postgresql does: a column that the
   // stream adds enters nullable, one that it drops goes, and a changed type
   // converts with ALTER COLUMN, after the check that the conversion keeps
-  // each value. The change is one commit of its own, which waits for readers
-  // at most swapTimeout, as a swap does: a reader that holds the table fails
-  // the copy until the next run, and the transaction leaves the table as it
+  // each value. A column that holds a value changes to, from or between nested
+  // shapes only by a load from the upstream: no stored value is read to see
+  // whether it fits. The change is one commit of its own, which waits for
+  // readers at most swapTimeout, as a swap does: a reader that holds the table
+  // fails the copy until the next run, and the transaction leaves the table as it
   // was. A row with a value in a column that the change drops or converts
   // loses or changes the value, so it is a new version: the history keeps
   // the row as it was, and its row hash becomes NULL, which matches no
@@ -814,17 +868,19 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   }
 
   // The ALTER statements of #evolve, from the stored columns and the types
-  // that the stage spells for the stream's columns.
+  // that the stage spells for the stream's columns, and the new shapes.
   async #alter(
     connection: SqlServerQueryable,
-    stored: ReadonlyMap<
-      string,
-      { readonly type: string; readonly required: boolean }
-    >,
+    stored: ReadonlyMap<string, StoredColumn>,
     types: ReadonlyMap<string, string>,
   ): Promise<void> {
     const alter = (statement: string) =>
       connection.query(`ALTER TABLE ${this.qualifiedName} ${statement}`, {});
+    const reshaped = changedShapes(
+      this.table.columns,
+      stored.values(),
+      identifiers,
+    );
     for (const column of this.table.columns) {
       const existing = stored.get(column.name);
       if (existing === undefined) {
@@ -832,28 +888,32 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         continue;
       }
       const retyped = existing.type !== types.get(column.name);
-      if (!retyped && existing.required === column.isPrimaryKey) continue;
+      const difference = reshaped.get(column.name);
+      if (
+        !retyped &&
+        difference === undefined &&
+        existing.required === column.isPrimaryKey
+      )
+        continue;
+      if (
+        (retyped || difference !== undefined) &&
+        !(await this.#holdsValue(connection, column))
+      ) {
+        await this.#remake(connection, column);
+        continue;
+      }
+      if (difference !== undefined)
+        throw new StoredRowsRefusedError(
+          this.qualifiedName,
+          this.stream.name,
+          'type',
+          new TypeError(difference),
+        );
       if (retyped)
         await this.#refuseInexactCast(connection, column, existing.type);
-      await this.#dropChecks(connection, column.name);
       await alter(
         `ALTER COLUMN ${column.quotedName} ${column.storageType} ${column.isPrimaryKey ? 'NOT NULL' : 'NULL'}`,
       );
-      if (column.array)
-        try {
-          await alter(`ADD CHECK (ISJSON(${column.quotedName}, ARRAY) = 1)`);
-        } catch (cause) {
-          // The CHECK that this statement adds is the one that a CHECK
-          // violation names: a stored value that is no JSON array.
-          if (!(cause instanceof SqlServerCheckConstraintViolationError))
-            throw cause;
-          throw new StoredRowsRefusedError(
-            this.qualifiedName,
-            this.stream.name,
-            'type',
-            cause,
-          );
-        }
     }
     const declared = new Set(this.table.columns.map(({ name }) => name));
     for (const name of stored.keys())
@@ -861,6 +921,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         await this.#dropChecks(connection, name);
         await alter(`DROP COLUMN ${quote(name)}`);
       }
+    await recordShapes(connection, this.table.raw, this.#shapes);
   }
 
   // The field's values in each of the tables, a qualified name each: while
@@ -928,7 +989,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         { target: this.table.raw },
       );
       // Clearing a copy also abandons the reload it left open.
-      await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`, {});
+      await this.#dropHidden(connection);
       await this.#reloaded(connection);
     });
     await committed?.(
@@ -992,7 +1053,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       // A hidden target no reload continues is a leftover readers never saw.
       if (decided === 'continue') reloads = await this.#reloading(connection);
       else {
-        await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`, {});
+        await this.#dropHidden(connection);
         await this.#reloaded(connection);
       }
       await this.#view.refuse(connection, target === 'stale');
@@ -1028,7 +1089,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         `[o] char(1) '$[1]'`,
         ...columns.map(
           (column, index) =>
-            `[v${index}] ${column.batchType} '$[${index + 2}]'${column.array ? ' AS JSON' : ''}`,
+            `[v${index}] ${column.batchType} '$[${index + 2}]'`,
         ),
         ...hashes.map(
           (_, index) =>

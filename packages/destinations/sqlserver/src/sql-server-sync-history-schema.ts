@@ -1,6 +1,7 @@
 import { readerCatalog, syncHistoryRelations } from '@eltjs/elt';
 
 import { columnType } from './sql-server-fit.ts';
+import { rawTableOf } from './sql-server-identifiers.ts';
 import { now, position } from './sql-server-reader-view.ts';
 import { marts } from './sql-server-schemas.ts';
 import type { SqlServerView } from './sql-server-views.ts';
@@ -10,6 +11,7 @@ import {
   connectionStreams,
   coverage,
   derivedStatus,
+  shapesTable,
 } from './sql-server-warehouse.ts';
 
 // A string of OPENJSON has the collation of the database.
@@ -93,7 +95,8 @@ export const syncHistoryViews: readonly SqlServerView[] = Object.values(
 // publication writes there: its views, and its base tables, such as the
 // passages and passage vectors that a member of a vectorizer keeps there for
 // readers (ADR 0019). elt keeps each table of its own in _warehouse, so every
-// base table of marts is one that readers may read.
+// base table of marts is one that readers may read. The type of a nested
+// column of a reader view is its shape, which its raw table keeps.
 export const catalog: SqlServerView = {
   ...readerCatalog,
   query: `SELECT IIF(o.[type] = 'V', N'view', N'table') AS [kind], o.[name] AS [name], CAST(NULL AS nvarchar(max)) AS [data_type], CAST(ep.[value] AS nvarchar(max)) AS [description]
@@ -101,9 +104,10 @@ export const catalog: SqlServerView = {
     LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = o.[object_id] AND ep.[minor_id] = 0 AND ep.[name] = N'MS_Description'
     WHERE o.[schema_id] = SCHEMA_ID(N'${marts}') AND o.[type] IN ('V', 'U')
     UNION ALL
-    SELECT N'column', o.[name] + N'.' + c.[name], ${columnType}, CAST(ep.[value] AS nvarchar(max))
+    SELECT N'column', o.[name] + N'.' + c.[name], COALESCE(s.[shape], ${columnType}), CAST(ep.[value] AS nvarchar(max))
     FROM sys.objects AS o
     JOIN sys.columns AS c ON c.[object_id] = o.[object_id]
+    LEFT JOIN ${shapesTable} AS s ON o.[type] = 'V' AND s.[table] = ${rawTableOf('o.[name]')} COLLATE DATABASE_DEFAULT AND s.[column] = c.[name] COLLATE DATABASE_DEFAULT
     LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = o.[object_id] AND ep.[minor_id] = c.[column_id] AND ep.[name] = N'MS_Description'
     WHERE o.[schema_id] = SCHEMA_ID(N'${marts}') AND o.[type] IN ('V', 'U')`,
 };

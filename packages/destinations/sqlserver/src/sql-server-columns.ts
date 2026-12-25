@@ -1,7 +1,6 @@
 import {
   Int64Format,
   LocalTimestampFormat,
-  type SchemaColumn,
   type Stream,
   schemaColumns,
 } from '@eltjs/elt';
@@ -11,42 +10,24 @@ import {
   type SqlServerColumnType,
 } from './sql-server-column.ts';
 
-// The type of a column and whether the column is an array of it.
-function columnType({ field, shape }: SchemaColumn): {
-  readonly type: SqlServerColumnType;
-  readonly array: boolean;
-} {
-  if (shape.kind === 'scalar') return { type: shape.type, array: false };
-  if (shape.kind === 'list' && !shape.itemNullable) {
-    const { item } = shape;
-    if (item.kind === 'scalar') return { type: item.type, array: true };
-    if (
-      item.kind === 'struct' &&
-      item.fields.every((part) => part.shape.kind === 'scalar')
-    )
-      return { type: 'object', array: true };
-  }
-  throw new TypeError(
-    `SQL Server stores a list of scalars or of objects of scalars; field ${field} is ${shape.spelling}`,
-  );
-}
-
 // SQL Server column declarations are independent of a source or connection.
 export class SqlServerColumns {
-  // Scalars and arrays of scalars, as in elt-postgresql: the string formats
-  // get their own types, so readers can do date arithmetic without parsing
-  // text, and an array is a JSON array of its items.
+  // As in elt-postgresql, the string formats get their own types, so readers
+  // can do date arithmetic without parsing text, and each list, struct and
+  // open object is one column of its JSON.
   static fromSchema(schema: Stream['jsonSchema']): readonly SqlServerColumn[] {
-    return schemaColumns(schema, 'SQL Server').map((column) => {
-      const { field, nullable, optional } = column;
-      const { type, array } = columnType(column);
-      return new SqlServerColumn(field, type, {
-        nullable,
-        optional,
-        primaryKey: false,
-        array,
-      });
-    });
+    return schemaColumns(schema, 'SQL Server').map(
+      ({ field, shape, nullable, optional }) =>
+        new SqlServerColumn(
+          field,
+          shape.kind === 'scalar' ? shape.type : shape,
+          {
+            nullable,
+            optional,
+            primaryKey: false,
+          },
+        ),
+    );
   }
 
   text(field: string): SqlServerColumn {

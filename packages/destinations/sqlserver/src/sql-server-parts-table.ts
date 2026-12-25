@@ -36,6 +36,7 @@ import { inWarehouse, marts, warehouse } from './sql-server-schemas.ts';
 // commit that last wrote it, and the history keeps each row that a commit
 // replaced or removed, as for the output rows.
 export class SqlServerPartsTable {
+  readonly raw: string;
   readonly table: string;
   readonly declared: readonly Declared[];
   readonly statement: string;
@@ -68,12 +69,12 @@ export class SqlServerPartsTable {
     indexes: readonly SqlServerIndex[];
   }) {
     const view = partsView({ dataset, description, rule });
-    const name = rawTable(view.name);
+    this.raw = rawTable(view.name);
     this.names = Object.freeze([
       `${marts}.${view.name}`,
-      `${warehouse}.${name}`,
+      `${warehouse}.${this.raw}`,
     ]);
-    this.table = inWarehouse(name);
+    this.table = inWarehouse(this.raw);
     this.#key = rule.key.name;
     this.#rule = rule;
     this.#columns = Object.freeze(view.columns.map(({ name }) => name));
