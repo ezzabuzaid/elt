@@ -36,9 +36,11 @@ These parts differ:
 
 **`SqliteDeclaration#drift` and `same` → `SQLiteWriter#fit` in `sqlite-writer.ts`.**
 
-Both look up the name in `sqlite_schema` with `lower("name") = lower(?)`. A missing name is `missing`. A stored text that is not the `CREATE TABLE` of the definition is `stale`. Otherwise the table `fits`.
+Both look up the name in `sqlite_schema` with `lower("name") = lower(?)`. A missing name is `missing`. A stored text that is not the `CREATE TABLE` of the definition is `stale`. This comparison of the texts is the copy.
 
-Schema-drift compares the tokens of the two texts, so a change of spaces or comments does not count. The writer compares the texts exactly. The writer makes each raw table and each hidden target from the definition, and a rename keeps the text: SQLite writes the new name as `"<name>"`, as the writer quotes it. A table whose text differs only in spaces or comments is made by another program. It is `stale`, and an evolve rebuilds it and keeps its rows.
+Schema-drift compares the tokens of the two texts, so a change of spaces or comments does not count. The writer compares the texts exactly. The writer makes each raw table and each hidden target from the definition, and a rename keeps the text: SQLite writes the new name as `"<name>"`, as the writer quotes it. A table whose text differs only in spaces or comments is made by another program. It is `stale`, and an evolve rebuilds it. The evolve keeps its rows, unless one holds a value of a list or an object, for which no shape is recorded.
+
+**The comparison of the shapes is not a copy.** The text of a `CREATE TABLE` says only that a column of a list or an object holds JSON. Thus `SQLiteShapes` in `sqlite-shapes.ts` records the shape of each such column in `_elt_shapes`, and `#fit` compares the recorded shapes with the declared ones through `changedShapes` of `@eltjs/elt`. A table with the same text and another shape is also `stale`. A table `fits` only when its text and its shapes are the same. Schema-drift has no such comparison, so a fix of it is not mirrored there.
 
 ## The other copies of the same file
 
