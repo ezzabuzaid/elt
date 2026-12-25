@@ -27,8 +27,9 @@ import { SqlServerSetupError } from './sql-server-setup-error.ts';
 // database that is not available now (40613); system for every other error,
 // such as SQL that the server refuses. A lock timeout
 // (SqlServerLockTimeoutError) is system, though EF Core's list holds 1222:
-// the writer sets one only on the swap of a rebuilt target, so that a reader
-// that holds it defers the swap to the next run (sql-server-writer.ts).
+// the writer sets one on the swap of a rebuilt target and on a change of a
+// target's shape in place, so that a reader that holds the target defers
+// either to the next run (sql-server-writer.ts).
 export function failureType(error: unknown): FailureType {
   if (
     error instanceof SqlServerSetupError ||
