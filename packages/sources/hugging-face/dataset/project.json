@@ -1,0 +1,6 @@
+{
+  "name": "source-hugging-face-dataset",
+  "sourceRoot": "packages/sources/hugging-face/dataset/src",
+  "projectType": "library",
+  "tags": ["layer:island"]
+}

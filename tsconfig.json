@@ -286,6 +286,12 @@
     },
     {
       "path": "./packages/sources/parquet/files"
+    },
+    {
+      "path": "./packages/sdks/hugging-face/dataset"
+    },
+    {
+      "path": "./packages/sources/hugging-face/dataset"
     }
   ]
 }

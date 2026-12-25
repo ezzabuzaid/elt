@@ -1,0 +1,46 @@
+{
+  "name": "@eltjs/sdk-hugging-face-dataset",
+  "version": "0.12.0",
+  "private": true,
+  "description": "Finds a Hugging Face dataset that hf download put on this disk: its commit, the files of that commit, the files of each split of each config, and its change signal. It knows nothing of elt.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sdks/hugging-face/dataset"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/hugging-face/dataset#readme",
+  "keywords": [
+    "dataset",
+    "elt",
+    "hugging-face",
+    "sdk"
+  ],
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "dependencies": {
+    "@eltjs/sdk-parquet-files": "*",
+    "@zukhruf/async": "^0.8.790",
+    "@zukhruf/fs": "^0.8.790",
+    "@zukhruf/hugging-face": "^0.8.791",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@zukhruf/parameterized-test": "^0.8.790"
+  }
+}

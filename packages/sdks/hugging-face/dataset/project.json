@@ -1,0 +1,6 @@
+{
+  "name": "sdk-hugging-face-dataset",
+  "sourceRoot": "packages/sdks/hugging-face/dataset/src",
+  "projectType": "library",
+  "tags": ["layer:island", "layer:sdk"]
+}
