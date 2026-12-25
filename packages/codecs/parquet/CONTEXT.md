@@ -27,7 +27,7 @@ The end of the file, in three parts: the metadata of the file, the length of tha
 _Avoid_: File metadata (it is only the first part of the footer), header, trailer
 
 **Footer digest**:
-The SHA-256 of all the bytes of the footer, in base64url. `ParquetFile` gives it as `footerDigest`. It does not cover the rows: two files with different rows can have the same footer digest, when the writer gives no statistics and the sizes are equal (`src/parquet-file.ts`).
+The SHA-256 of all the bytes of the footer, in base64url, which `ParquetFile` gives as `footerDigest`. It does not cover the rows: two files with different rows of the same sizes can have the same footer digest. This is also possible with statistics, which give only the smallest and the largest value of a column (`src/parquet-file.ts`).
 _Avoid_: File hash, content hash, checksum (each says that the rows are covered)
 
 ### The schema and its values
@@ -53,7 +53,7 @@ _Avoid_: Raw value, mantissa, significand (these are words for a floating-point 
 These three words say why the codec refuses a file, and each has its own error class (`src/errors.ts`).
 
 **Unfinished**:
-Said of a file that starts as a Parquet file and has no whole footer at its end. A writer has not finished it, or it was cut short, and the bytes do not say which. The error is `UnfinishedParquetError`.
+Said of a file that has no whole footer at its end, and that starts as a Parquet file or is a file of 0 to 3 bytes that can be the start of one (`src/footer.ts`, `src/open.test.ts`). A writer has not finished it, or it was cut short, and the bytes do not say which. The error is `UnfinishedParquetError`.
 _Avoid_: Incomplete, partial, damaged (a damaged file has a footer at its end)
 
 **Unsupported**:

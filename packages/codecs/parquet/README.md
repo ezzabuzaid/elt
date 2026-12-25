@@ -186,7 +186,7 @@ The promise rejects with the reason of the signal. The package looks at the sign
 
 ## Errors
 
-Each error class of the package has the `path` of the file. `openParquet` checks the footer before any row is read, and refuses a file when the footer shows that the package cannot read it.
+Each error class of the package has the `path` of the file. `openParquet` checks the footer before any row is read, and refuses a file when the footer shows that the package cannot read it. [ADR 0002](./docs/adr/0002-a-file-that-hyparquet-would-misread-or-crash-on-is-refused-when-it-opens.md) says why a file that hyparquet would misread, crash on or not decode is refused at the open, and lists some of the checks. The table has the errors for all of them.
 
 | Error                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -243,7 +243,7 @@ not an error of the package: Error: ENOENT: no such file or directory, open 'mis
 
 - **It does not read a part of a row group.** The whole row group is in memory, as compressed and as decoded, and the writer chose its size. hyparquet has no public way to read a row group by page when the file has no offset index, and DuckDB writes none. A row group with a very large row count ends the process with a heap failure that no `catch` sees: a count of 2^28 did so in a probe (#10184). Look at `rowCount` of the row group before you read a file that you do not trust.
 - **It does not check the checksum of a page.** hyparquet decodes the checksum and does not compare it, so a file with changed bytes can read as wrong values with no error (#10146). The package does check the length of each page in LZ4 and LZ4_RAW, and calls a page of another length damaged ([src/compression.test.ts](./src/compression.test.ts)).
-- **It does not prove that two files have equal rows.** `footerDigest` covers only the footer. Two files with different rows can have the same footer, when the writer gives no statistics and the sizes are equal ([src/parquet-file.ts](./src/parquet-file.ts)).
+- **It does not prove that two files have equal rows.** `footerDigest` covers only the footer. Two files with different rows of the same sizes can have the same footer. This is also so when the writer gives statistics, because they give only the smallest and the largest value of a column ([src/parquet-file.ts](./src/parquet-file.ts)).
 - **It does not decrypt.** A file with an encrypted footer or column is refused.
 - **It does not read LZO, or a compression of a newer version of the format.** It reads files with no compression and files in SNAPPY, GZIP, BROTLI, ZSTD, LZ4 and LZ4_RAW ([src/decompressors.ts](./src/decompressors.ts)).
 - **It does not read a group with two fields of one name, or with a field named `__proto__`.** A group is an object, which holds one value for each name ([src/schema.ts](./src/schema.ts)). Two columns of one name do read, and so does a map with a key named `__proto__`.
@@ -458,6 +458,7 @@ class ParquetValueError extends Error {
 **Decisions**
 
 - [ADR 0001](./docs/adr/0001-hyparquet-reads-only-what-the-file-stores-and-the-codec-makes-each-value-exact.md): hyparquet reads only what the file stores, and the codec makes each value exact.
+- [ADR 0002](./docs/adr/0002-a-file-that-hyparquet-would-misread-or-crash-on-is-refused-when-it-opens.md): a file that hyparquet would misread or crash on is refused when it opens.
 - [ADR 0003](./docs/adr/0003-one-file-handle-serves-every-read-until-the-file-is-disposed.md): one file handle serves every read until the file is disposed.
 
 **Copied code**
