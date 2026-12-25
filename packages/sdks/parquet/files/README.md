@@ -423,7 +423,7 @@ not a Parquet file: orders.csv
 ## What the package does not do
 
 - **It does not list a part of a folder that it cannot read whole.** One link that leads to nothing fails the whole listing, because the files behind it are perhaps not deleted. A link that no glob reaches fails nothing ([src/listing.test.ts](./src/listing.test.ts)).
-- **It does not stay out of folders whose name starts with a dot.** `**` lists no file below `.Trashes`, but it still goes into that folder. When the system refuses the folder, the listing fails (#10249). Start the glob with the folder that you want, such as `data/**/*.parquet`.
+- **It does not go into a folder whose name starts with a dot, unless the glob has that dot**, so `**/*.parquet` lists its files beside a `.Trashes` that the system refuses ([src/listing.test.ts](./src/listing.test.ts)).
 - **It does not prove that two files have equal rows.** A file can be written again with the same size, the same modification time and the same footer. Then its fingerprint stays the same, although a value changed. Statistics in the footer do not prevent this, because they give only the smallest and the largest value of a column ([src/fingerprint.test.ts](./src/fingerprint.test.ts)).
 - **It does not take a sample of the files for the columns.** `columns()` opens every file, one after the other, so a column that only one file has is not lost ([src/merged-columns.test.ts](./src/merged-columns.test.ts)).
 - **It does not change a value to the merged type.** The rows have the types of their own file, in `byFile`.

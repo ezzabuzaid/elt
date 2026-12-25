@@ -277,12 +277,11 @@ test(
   },
 );
 
-// The glob of @zukhruf/fs goes into each folder below `**`, and drops what the
-// pattern does not match only at the end. fs.glob of Node goes into none whose
-// name starts with a dot, unless the pattern does too. The root of a disk that
-// macOS formatted has such a folder.
+// Breaks when the .Trashes at the root of a disk that macOS formatted stops every
+// pass. `**` lists no file below a folder that starts with a dot, so to stay out
+// of it hides nothing.
 test(
-  'limit of the walk: a folder that ** can never match, such as .Trashes, fails the listing when this process may not read it',
+  '**/*.parquet lists its files beside .Trashes, which this process may not read',
   { skip: process.getuid?.() === 0 && 'root reads every folder' },
   async () => {
     await using folder = await directory({
@@ -291,7 +290,8 @@ test(
     });
     await using _denied = await deniedFolder(join(folder.path, '.Trashes'));
 
-    await assertUnavailable(listed(folder.path, '**/*.parquet'), (error) => {
+    assert.deepEqual(await listed(folder.path, '**/*.parquet'), ['a.parquet']);
+    await assertUnavailable(listed(folder.path, '.Trashes/**'), (error) => {
       assert.match(error.message, /\.Trashes/);
     });
   },
@@ -302,19 +302,15 @@ const misnamable = {
   skip: process.platform === 'darwin' && 'macOS refuses the name',
 };
 
-// The same limit (zukhruf backlog #10249).
 void test.each(['.Trash-1000/files/ann\u00e9e', 'data/.h\u00e9'], (path) =>
   test(
-    `limit of the walk: the folder ${path} in Latin-1, which ** can never match, fails the listing`,
+    `**/*.parquet lists its files beside the folder ${path} in Latin-1`,
     misnamable,
     async () => {
       await using folder = await directory({ 'a.parquet': 'x' });
       await writeLatin1(folder.path, `${path}/b.parquet`);
 
-      await assertUnavailable(listed(folder.path, '**/*.parquet'), (error) => {
-        assert.match(error.message, /whose name is not UTF-8/);
-      });
-      assert.deepEqual(globSync('**/*.parquet', { cwd: folder.path }), [
+      assert.deepEqual(await listed(folder.path, '**/*.parquet'), [
         'a.parquet',
       ]);
     },
