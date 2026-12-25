@@ -1,0 +1,6 @@
+{
+  "name": "source-parquet-files",
+  "sourceRoot": "packages/sources/parquet/files/src",
+  "projectType": "library",
+  "tags": ["layer:island"]
+}

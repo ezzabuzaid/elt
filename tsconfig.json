@@ -283,6 +283,9 @@
     },
     {
       "path": "./packages/sdks/parquet/files"
+    },
+    {
+      "path": "./packages/sources/parquet/files"
     }
   ]
 }
