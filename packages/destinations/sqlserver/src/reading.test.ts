@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { SqlServerConnectionClosedError } from '@zukhruf/sql/sqlserver';
+import { SqlServerTransactionAlreadyClosedError } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -325,7 +325,7 @@ test(
     );
     await assert.rejects(
       reading.sql.query('SELECT 1', {}),
-      SqlServerConnectionClosedError,
+      SqlServerTransactionAlreadyClosedError,
     );
     // The server lets go of a session after its connection closes.
     await waitFor(async () => assert.equal((await sessions()).length, 0), {
