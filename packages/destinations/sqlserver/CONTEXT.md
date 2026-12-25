@@ -17,11 +17,22 @@ What the destination connects with: the parts of a SQL Server login. It holds cr
 _Avoid_: URL (SQL Server has no URL form that `mssql` reads), connection (a connection is one session of the login)
 
 **Raw table**:
-The table that a copy loads, `_warehouse.raw_<name>` for the reader name `<name>`, for example `_warehouse.raw_drive_items`. Readers query its reader view.
+The table that a copy loads, `_warehouse.raw_<name>` for the reader name `<name>`, for example `_warehouse.raw_drive_items`. It can hold kept columns beside the columns of the stream. Readers query its reader view.
 _Avoid_: Staging table, source table
 
+**Kept column**:
+A column that a raw table stores and its stream no longer has, as the glossary of [elt](../../elt/CONTEXT.md) defines it with "Returning column". In SQL Server:
+
+- An evolve makes it nullable and takes it out of the reader view, and so out of `marts.catalog`.
+- A row that a later record replaces has `NULL` there, and the history takes the row with the value that it had.
+- It leaves the raw table when a reload swaps a new table in, for example in an overwrite whose stream lost the column.
+- An ordinary column that a host adds to the raw table is also a kept column. A computed column or a `rowversion` column is not, because SQL Server computes its value.
+
+The evidence is in the [tests of kept columns](./src/kept-columns.test.ts) (#10386).
+_Avoid_: Dropped column (the raw table still stores it), internal column (the destination's own)
+
 **Reader view**:
-The view `marts.<name>` that a load keeps of its raw table, for example `marts.drive_items`. The host gives its name, the reader name, to `table`. Each copy has one. It shows the external schema of the stream: its columns and `loaded_at`. The internal columns are for the SQL of the destination only.
+The view `marts.<name>` that a load keeps of its raw table, for example `marts.drive_items`. The host gives its name, the reader name, to `table`. Each copy has one. It shows the external schema of the stream: its columns and `loaded_at`. An evolve or a swap of the raw table makes the view again with the columns that the stream has now, so it shows no kept column ([test](./src/kept-columns.test.ts), #10386). The internal columns are for the SQL of the destination only.
 _Avoid_: Mart (a mart is the schema `marts`), view (a view is a derived dataset)
 
 **View**:
@@ -65,7 +76,7 @@ The table `_elt_next_<hash>` that a reload commits into. When the stream ends wi
 _Avoid_: Shadow table, temp table
 
 **Evolve**:
-The change in place of a raw table that no longer has the shape of its stream, when the copy does not overwrite: `ALTER TABLE` adds, drops and converts columns in one commit of the load, and the rows stay. It never converts a value to, from or between the shapes of nested columns: it makes a column with a changed shape again when no row holds a value of it, and otherwise the stored rows are refused. Then a stream that lists every row reloads, unless its copy appends, and any other copy fails with a `StoredRowsRefusedError` ([source](./src/sql-server-writer.ts), [test](./src/nested-values.test.ts), #10098).
+The change in place of a raw table that no longer has the shape of its stream, when the copy does not overwrite: `ALTER TABLE` adds and converts columns in one commit of the load, and the rows stay. A column that the stream no longer has stays as a kept column, and a returning column whose type or recorded shape is another is made again, empty ([test](./src/kept-columns.test.ts), #10386). The evolve never converts a value to, from or between the shapes of nested columns: it makes any other column with a changed shape again when no row holds a value of it, and otherwise the stored rows are refused. Then a stream that lists every row reloads, unless its copy appends, and any other copy fails with a `StoredRowsRefusedError` ([source](./src/sql-server-writer.ts), [test](./src/nested-values.test.ts), #10098).
 _Avoid_: Migration, schema drift (the cause of an evolve, not the change)
 
 **Open reload**:
@@ -113,7 +124,7 @@ _Avoid_: Database id, fingerprint, version
 _Avoid_: Offset, cursor (eca keeps a cursor), checkpoint, LSN (the log sequence number of SQL Server)
 
 **History**:
-The table `_elt_history_<hash>` beside a raw table, which keeps each row that a commit replaced or removed, with `replaced_in`. The `OUTPUT` of the statement that replaced or removed the row writes it; a swap writes each row of the table that it replaces.
+The table `_elt_history_<hash>` beside a raw table, which keeps each row that a commit replaced or removed, with its values of the kept columns ([test](./src/kept-columns.test.ts), #10386) and with `replaced_in`. The `OUTPUT` of the statement that replaced or removed the row writes it; a swap writes each row of the table that it replaces.
 _Avoid_: Temporal table, history table of system versioning, audit log
 
 **Widening**:

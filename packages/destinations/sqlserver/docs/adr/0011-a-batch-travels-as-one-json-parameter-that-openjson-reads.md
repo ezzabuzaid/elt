@@ -1,5 +1,7 @@
 # A batch travels as one JSON parameter that OPENJSON reads
 
+Superseded in part on 2026-12-25 (#10098, #10127) for the values of the `json` type. A batch still travels as one JSON parameter that `OPENJSON` reads. A nested value (a list, a struct or an open object) travels in it as a JSON string that holds the canonical JSON text of the value. `OPENJSON` reads that string with `[column] nvarchar(max) '$[i]'`, with no `AS JSON` and no cast to `json`, and the column is `NVARCHAR(MAX)`. Thus the clause "One rule for every type, `VECTOR` and `JSON` included" of the options no longer casts a value to `JSON` ([ADR 0023](./0023-a-list-a-struct-and-an-open-object-are-each-canonical-json-text-in-one-nvarchar-max-column.md)).
+
 Status: accepted by Ezz (2026-11-19).
 
 Superseded in part on 2026-11-22 (#5170): `blob().from(file)` and its file chunks are gone. The probe of one file chunk of 4 MiB below still shows that `BASE64_DECODE` takes the `varchar` that `OPENJSON` reads, which a plain `blob()` column uses.
