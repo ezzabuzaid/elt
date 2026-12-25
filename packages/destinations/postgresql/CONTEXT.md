@@ -9,7 +9,7 @@ One of the two Postgres schemas of a database, which the destination fixes. `mar
 _Avoid_: Database (a database holds the two schemas), namespace
 
 **Warehouse declaration**:
-The declaration `warehouse` of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the two schemas, the sync history, the numbering, the writers, the files and the views of `marts` that every warehouse has, with their comments. The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. See [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+The declaration `warehouse` of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the two schemas, the sync history, the numbering, the derived status (`derived_status`), the writers, the open reloads (`_elt_reloads`), the recorded shapes (`_elt_shapes`), the files and the views of `marts` that every warehouse has, with their comments. The glossary of [elt](../../elt/CONTEXT.md) defines "Derived status" and "Reload". The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. See [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
 _Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two Postgres schemas)
 
 **Reader name**:
