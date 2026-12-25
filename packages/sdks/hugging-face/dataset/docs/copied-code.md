@@ -19,20 +19,6 @@ What differs here:
 - The files are those of `trees/<commit>.json`, so a file that is not downloaded yet is known. There, they are those of the snapshot folder.
 - A ref that is not there is an error. There, a repository with no `refs/` is read.
 
-## A listing that goes through links
-
-A folder is listed with each link as what it leads to. A link back to a folder that led to it is passed over, so a loop ends. A link that leads to nothing is an error, since to leave it out would say that the files behind it are deleted.
-
-It is in two places:
-
-- `src/written-files.ts` in this package
-- `src/linked-file-system.ts` in `packages/sdks/parquet/files`, which is the first one
-
-What differs here:
-
-- It lists every file, since the card can name any of them. There, a glob says which folders to go into.
-- It gives no identity of a folder, and does not refuse a name that is not UTF-8. The caller reads the data files through sdk-parquet-files, which checks both for the files that it is given.
-
 ## The name of a shard
 
 `<name>-NNNNN-of-NNNNN<rest>` is one file of a set, and the second number is how many there are.
@@ -46,4 +32,4 @@ What differs here: the numbers are read, to find one that no file has. There, on
 
 ## A root is an absolute path with no `..`
 
-`src/absolute-path.ts` in this package and the constructor of `src/parquet-folder.ts` in `packages/sdks/parquet/files` refuse the same roots with a `TypeError`.
+`src/absolute-path.ts` in this package and `absoluteRoot` of `src/absolute-root.ts` in `packages/sdks/parquet/files` refuse the same roots with a `TypeError`.
