@@ -223,18 +223,25 @@ UPDATE raw_items SET _elt_row_hash = NULL WHERE note IS NOT NULL;
 ALTER TABLE raw_items DROP COLUMN note;
 ```
 
-The `UPDATE` is necessary because a row that no load wrote again keeps a [row hash](./CONTEXT.md) that counts the removed value. Without it, when the column comes back and the source sends the same rows, an `append_dedup` load with no open reload succeeds but skips them, and the column stays `NULL` in them. A later `RESET`, or a later overwrite of a table that fits, does not repair them (runs, #11003). An `append_dedup` load repairs a row when its record has another value that differs and, with `cursor_newer`, a greater cursor (runs).
+The `UPDATE` is necessary because a row that no load wrote again keeps a [row hash](./CONTEXT.md) that counts the removed value. Without it, when the column comes back and the source sends the same rows, an `append_dedup` load with no open reload succeeds but skips them, and the column stays `NULL` in them. A later `RESET`, or a later overwrite of a table that fits, does not repair them either while the source sends the same values (runs, #11003).
 
-With the `UPDATE` and no open reload, the dedup policy of the `append_dedup` copy decides when the values come back (runs):
+A record with a changed value can repair its row, also without the `UPDATE` (runs):
 
-- **`replace`**: when the source sends the same row again.
-- **`cursor_newer`**, the default for a stream that does not define its own cursor: not when the same row comes with the same cursor, so the column stays `NULL` in it. A record with a greater cursor, a `RESET` that sends the row again, or an overwrite writes the value.
+- **An `append_dedup` load with `replace`** and no open reload repairs the row when any value of the record differs.
+- **An `append_dedup` load with `cursor_newer`** and no open reload repairs the row when the record has a greater cursor. With the same cursor, the load skips the record, also when another value differs.
+- **A `RESET` of the whole stream, or an overwrite of a table that fits**, repairs the row when any value of the record differs, with each dedup policy, also when the cursor is the same.
+
+With the `UPDATE`, the load decides when the values come back (runs):
+
+- **`append_dedup` with `replace`** and no open reload: when the source sends the same row again.
+- **`append_dedup` with `cursor_newer`** and no open reload: when the source sends the row with a greater cursor. With the same cursor, the column stays `NULL` in the row, also when another value differs. `cursor_newer` is the default for a stream that does not define its own cursor.
+- **A `RESET` of the whole stream, or an overwrite**, writes the value of each row that it sends, with each dedup policy.
 
 Also know these facts:
 
 - **SQLite refuses the `DROP COLUMN`** while a view, an index or a trigger reads the column, for example with `error in view items after drop column: no such column: "note" - should this be a string literal in single-quotes?`. This is also so for the reader view, before a load made it again. First drop each view, index and trigger of a host that reads the column (runs).
 - **A [nested column](./CONTEXT.md)** needs no other step. The evolve that kept it removed its `CHECK`. It can come back with another shape (a run).
-- **The values that only the raw table held are gone**, also for earlier positions. When the column is back, a position before the removal reads the old value from the history in a row that a load replaced before the removal. In a row that no load replaced, or that a load replaced only after the removal, it reads `NULL` (runs).
+- **The values that only the raw table held are gone**, also for earlier positions. When the column is back, a position before the removal reads the old value from the history only in a row that a load replaced or deleted after that position and before the removal. In each other row it reads `NULL`: for example, in a row that no load replaced, in a row that a load replaced only after the removal, and at a position between the commit that replaced the row and the removal (runs with `append_dedup`, with each dedup policy, with and without the `UPDATE`).
 
 ## Files
 
