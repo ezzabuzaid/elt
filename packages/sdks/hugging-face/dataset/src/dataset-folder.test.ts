@@ -334,8 +334,7 @@ void test.each<
         for (const part of [
           `--repo-type dataset --local-dir '${local.root}' --revision ${second}\``,
           `The newest record in ${JSON.stringify(local.records)} is of the commit ${second}`,
-          'put it in place of COMMIT: run the command with `--revision COMMIT --force-download`',
-          `delete the records of ${second}`,
+          `put it in place of COMMIT: run the command with \`--revision COMMIT --force-download\` instead, or delete the records of ${second}`,
         ])
           assert.ok(error.message.includes(part), error.message);
         return true;
