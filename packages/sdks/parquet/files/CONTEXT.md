@@ -33,7 +33,7 @@ A text for the content of one file: its size, its modification time and its [foo
 _Avoid_: Hash, checksum (each says that the rows are covered), version (that is of the whole folder)
 
 **Version**:
-The value of the gauge `ParquetFolderVersion` for the whole folder: the paths of its files and the stamp of each. To read it, the SDK opens no file. For an unavailable folder the value is `unavailable`, so the version changes when the folder goes away and again when it is back (`src/parquet-folder-version.test.ts`).
+The value of the gauge `ParquetFolderVersion` for the whole folder: the paths of its files and the stamp of each. To read it, the SDK opens no file. For an unavailable folder the value is `undefined`, so the version changes when the folder goes away and again when it is back (`src/parquet-folder-version.test.ts`).
 _Avoid_: Fingerprint (that is of one file), folder identity (that stays when the files change)
 
 ### The columns of many files

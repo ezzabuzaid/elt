@@ -18,6 +18,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  fileSystemFailureType,
 } from '@eltjs/elt';
 import {
   ParquetColumnConflictError,
@@ -121,8 +122,7 @@ export class ParquetFilesSource extends Source {
     )
       return 'transient';
     // The user has to let this process read the file.
-    if (isErrno(error, 'EACCES') || isErrno(error, 'EPERM')) return 'config';
-    return super.failureType(error);
+    return fileSystemFailureType(error) ?? super.failureType(error);
   }
 
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {

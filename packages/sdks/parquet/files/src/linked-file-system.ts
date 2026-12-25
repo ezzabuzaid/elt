@@ -4,7 +4,12 @@ import { lstat, opendir, readdir, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { type DirEntry, DirFileSystem, isErrno } from '@zukhruf/fs';
+import {
+  type DirEntry,
+  DirFileSystem,
+  isErrno,
+  isPermissionError,
+} from '@zukhruf/fs';
 
 import { folderIdentity } from './folder-identity.ts';
 import { ParquetFolderUnavailableError } from './parquet-folder-unavailable-error.ts';
@@ -19,7 +24,6 @@ export interface AttachedFolder {
 
 // The codes for a path with nothing at it. ELOOP is a link that leads to itself.
 const missing = ['ENOENT', 'ENOTDIR', 'ELOOP'];
-const denied = ['EACCES', 'EPERM'];
 
 // A folder that the glob listed.
 interface ListedFolder {
@@ -174,7 +178,7 @@ export class LinkedFileSystem extends DirFileSystem {
     try {
       target = await stat(path, { bigint: true });
     } catch (error) {
-      if (isAny(error, [...missing, ...denied])) return true;
+      if (isMissingOrDenied(error)) return true;
       throw error;
     }
     return target.isDirectory() && !isAbove(target, folder);
@@ -203,13 +207,13 @@ export class LinkedFileSystem extends DirFileSystem {
     try {
       return await ask();
     } catch (error) {
-      if (isAny(error, missing)) return undefined;
+      if (isMissing(error)) return undefined;
       throw this.#failure(error);
     }
   }
 
   #failure(error: unknown): unknown {
-    return isAny(error, [...missing, ...denied])
+    return isMissingOrDenied(error)
       ? this.#unavailable(error.message, { cause: error })
       : error;
   }
@@ -247,6 +251,10 @@ function shownName(name: Buffer): string {
   return `"${shown}"`;
 }
 
-function isAny(error: unknown, codes: readonly string[]): error is Error {
-  return codes.some((code) => isErrno(error, code));
+function isMissing(error: unknown): boolean {
+  return missing.some((code) => isErrno(error, code));
+}
+
+function isMissingOrDenied(error: unknown): error is Error {
+  return isMissing(error) || isPermissionError(error);
 }

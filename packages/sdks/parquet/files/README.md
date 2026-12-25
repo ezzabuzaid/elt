@@ -360,7 +360,7 @@ it is still away: unchanged
 the folder is back: changed
 ```
 
-- A folder that is unavailable has the version `unavailable`, and the check does not fail. So the version changes when the folder goes away, and again when it is back. `list` then says why it is away ([src/parquet-folder-version.test.ts](./src/parquet-folder-version.test.ts)).
+- The version of a folder that is unavailable is `undefined`, and the check does not fail. So the version changes when the folder goes away, and again when it is back. `list` then says why it is away ([src/parquet-folder-version.test.ts](./src/parquet-folder-version.test.ts)).
 - You can make the gauge while the folder is away. It reads nothing before the first check.
 - A file that no glob matches does not change the version.
 
@@ -491,7 +491,7 @@ interface ParquetFileColumns {
   readonly columns: readonly ParquetField[];
 }
 
-class ParquetFolderVersion extends Gauge<string> {
+class ParquetFolderVersion extends Gauge<string | undefined> {
   constructor(folder: ParquetFolder);
 }
 
@@ -525,4 +525,4 @@ class RepeatedParquetColumnError extends Error {
 
 **Copied code**
 
-- [Code copied between packages](./docs/copied-code.md): which folder is at a path, and the gauge value of a store that is away.
+- [Code copied between packages](./docs/copied-code.md): which folder is at a path.

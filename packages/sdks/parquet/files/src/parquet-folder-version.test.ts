@@ -9,9 +9,9 @@ import { test } from '@zukhruf/parameterized-test';
 import { ParquetFolder, ParquetFolderVersion } from './index.ts';
 
 class KeptVersions extends ParquetFolderVersion {
-  readonly values: string[] = [];
+  readonly values: (string | undefined)[] = [];
 
-  protected override async read(check: Check): Promise<string> {
+  protected override async read(check: Check): Promise<string | undefined> {
     const value = await super.read(check);
     this.values.push(value);
     return value;
@@ -24,7 +24,7 @@ class KeptVersions extends ParquetFolderVersion {
 async function checked(
   root: string,
   steps: readonly (() => Promise<void>)[],
-): Promise<{ outcomes: Outcome[]; values: string[] }> {
+): Promise<{ outcomes: Outcome[]; values: (string | undefined)[] }> {
   const version = new KeptVersions(
     new ParquetFolder({ root, globs: ['**/*.parquet'] }),
   );
