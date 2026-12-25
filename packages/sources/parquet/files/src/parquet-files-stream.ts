@@ -15,42 +15,31 @@ import {
 } from '@eltjs/elt';
 import type {
   OpenParquetFolderFile,
-  ParquetFolder,
   ParquetFolderFile,
   ParquetListing,
 } from '@eltjs/sdk-parquet-files';
 
-import {
-  folderState,
-  parseFolderState,
-  refuseEmpty,
-  refuseReplaced,
-} from './folder-state.ts';
+import { nextFolderState } from './folder-state.ts';
 import {
   ParquetFilesChangedError,
   UnstorableParquetValueError,
 } from './parquet-files-errors.ts';
-import {
-  type FileRows,
-  type StreamFields,
-  primaryKey,
-} from './stream-fields.ts';
+import type { ParquetTable } from './parquet-table.ts';
+import type { FileRows, StreamFields } from './stream-fields.ts';
 
-// One set of files as a stream: a row for each row of each file.
+// One table as a stream: a row for each row of each file.
 export class ParquetFilesStream {
   readonly stream: Stream;
-  readonly #folder: ParquetFolder;
   readonly #fields: StreamFields;
 
-  constructor(name: string, folder: ParquetFolder, fields: StreamFields) {
-    const { properties } = fields;
-    this.#folder = folder;
+  constructor(name: string, description: string, fields: StreamFields) {
+    const { properties, primaryKey } = fields;
     this.#fields = fields;
     this.stream = new Stream({
       name,
       jsonSchema: {
         type: 'object',
-        description: `The rows of the Parquet files of ${name}.`,
+        description,
         properties,
         required: Object.keys(properties),
       },
@@ -62,25 +51,25 @@ export class ParquetFilesStream {
     });
   }
 
+  // `table` is that of this pass, whose files can be others than those of the
+  // discovery.
   async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    table: ParquetTable,
+    last: unknown,
     states: PartitionStates,
     signal: AbortSignal | undefined,
   ): AsyncGenerator<SourceMessage> {
     const options = signal === undefined ? {} : { signal };
-    const listing = await this.#folder.list(options);
-    const last = parseFolderState(state);
-    const now = folderState(listing);
-    if (last === null) refuseEmpty(this.#folder, this.stream.name, listing);
-    else refuseReplaced(this.#folder, last, listing, now);
+    const files = await table.list(options);
+    const state = nextFolderState(this.stream.name, last, files);
     await using snapshot = await resumeGroupedSnapshot(configuration, states);
     yield* diffGroupedSnapshot(
       configuration,
-      this.#rowGroups(listing, options),
+      this.#rowGroups(files.listing, options),
       snapshot,
-      // A STATE before the end commits rows of these folders too.
-      { state: { from: now, to: now }, signal },
+      // A STATE before the end commits rows of these files too.
+      { state: { from: state, to: state }, signal },
     );
   }
 
@@ -92,7 +81,7 @@ export class ParquetFilesStream {
       const rows = this.#fields.rows(file, opened);
       for (const group of opened.parquet.rowGroups)
         yield {
-          key: JSON.stringify([file.path, group.index]),
+          key: JSON.stringify([file.id, group.index]),
           fingerprint: rows.fingerprint,
           records: () => this.#records(file, opened, rows, group, options),
         };
@@ -111,7 +100,7 @@ export class ParquetFilesStream {
         yield* validateRecords(
           this.stream,
           [rows.record(group.firstRow + index, values)],
-          'ParquetFilesSource',
+          'ParquetSource',
         );
     } catch (error) {
       if (

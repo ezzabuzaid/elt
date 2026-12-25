@@ -1,22 +1,29 @@
-import type { ParquetField, ParquetReadOptions } from '@eltjs/codec-parquet';
+import type {
+  ParquetField,
+  ParquetKeyValue,
+  ParquetReadOptions,
+} from '@eltjs/codec-parquet';
 
-import { HivePartitions } from './hive-partitions.ts';
+import type { PartitionedFiles } from './file-selection.ts';
 import type { AttachedFolder } from './linked-file-system.ts';
 import { type FieldsInFile, mergedFields } from './merged-fields.ts';
 import { RepeatedParquetColumnError } from './parquet-column-errors.ts';
-import { ParquetFolderFile } from './parquet-folder-file.ts';
+import type { ParquetFolderFile } from './parquet-folder-file.ts';
 
 export interface ParquetFileColumns {
   // That of the file whose columns these are. An open that gives another one has
   // a file that was replaced since, whose columns can be others.
   readonly fingerprint: string;
   readonly columns: readonly ParquetField[];
+  // What its writer says of it, as the footer has it: GeoParquet and pandas
+  // describe the columns here. A key may repeat.
+  readonly keyValueMetadata: readonly ParquetKeyValue[];
 }
 
 export interface ParquetFolderColumns {
   // The columns of every file, united by name in the order of first appearance.
   readonly merged: readonly ParquetField[];
-  // The columns that each file has itself, by its path. A value that a row group
+  // The columns that each file has itself, by its `id`. A value that a row group
   // gives is of the type here, and not of the merged one.
   readonly byFile: ReadonlyMap<string, ParquetFileColumns>;
   // The partition keys that a merged column has the name of too, in the order of
@@ -32,35 +39,35 @@ export class ParquetListing {
   // mounted, and the files were not deleted.
   readonly identity: string;
   // Each folder below the root that can go away without it, by its path. Only
-  // folders that a glob goes into are here, in the order of their paths. When the
-  // last listing had files below such a path, and this one has none there:
+  // folders that a glob goes into, or that hold a file of a manifest, are here, in
+  // the order of their paths. When the last listing had files below such a path,
+  // and this one has none there:
   // - Another identity at the path is another folder, such as the empty mount
   //   point of a disk that is not mounted. The files can be away with their disk.
   // - No entry at the path, where the last one was a device: the disk can be away,
   //   also when its empty mount point is still there.
   // - No entry at the path, where the last one was a link: the link was deleted,
   //   and its files with it. One whose disk is away is still there.
-  // When a folder above it is here and is away too, that one decides.
+  // When a folder above it is here and is away too, that one decides. None of
+  // this is about a manifest: a file that it names and that is away fails the
+  // listing, and one that it does not name any more is not wanted.
   readonly attachedFolders: ReadonlyMap<string, AttachedFolder>;
-  // In the byte order of their paths.
+  // In the byte order of their paths, or in the order of the manifest.
   readonly files: readonly ParquetFolderFile[];
   // The keys of the folders `key=value` that hold the files, in the order of the
-  // path. None for a set that is not partitioned. Each file has its values.
+  // path, or those of the manifest, sorted. None for a set that is not
+  // partitioned. Each file has its values, in the same order.
   readonly partitionKeys: readonly string[];
 
   constructor(
-    root: string,
     identity: string,
     attachedFolders: ReadonlyMap<string, AttachedFolder>,
-    paths: readonly string[],
+    { partitionKeys, files }: PartitionedFiles,
   ) {
-    const partitions = new HivePartitions(paths);
     this.identity = identity;
     this.attachedFolders = attachedFolders;
-    this.partitionKeys = partitions.keys;
-    this.files = paths.map(
-      (path) => new ParquetFolderFile(root, path, partitions.at(path)),
-    );
+    this.partitionKeys = partitionKeys;
+    this.files = files;
   }
 
   // Reads the footer of every file, and no row.
@@ -71,11 +78,11 @@ export class ParquetListing {
       await using opened = await file.open(options);
       const {
         fingerprint,
-        parquet: { columns },
+        parquet: { columns, keyValueMetadata },
       } = opened;
       refuseRepeated(file.path, columns);
       files.push({ file: file.path, fields: columns });
-      byFile.set(file.path, { fingerprint, columns });
+      byFile.set(file.id, { fingerprint, columns, keyValueMetadata });
     }
     const merged = mergedFields(files);
     return {

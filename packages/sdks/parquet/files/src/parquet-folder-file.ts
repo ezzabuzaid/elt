@@ -11,6 +11,9 @@ import type { ParquetPartition } from './hive-partitions.ts';
 
 // One file of a listing.
 export class ParquetFolderFile {
+  // Which file of the listing it is. The path with its partition values, since a
+  // manifest can name one path more than once.
+  readonly id: string;
   // Relative to the root, with `/` between its folders.
   readonly path: string;
   // Its value for each partition key of the listing. Empty for a set that is not
@@ -19,6 +22,7 @@ export class ParquetFolderFile {
   readonly #root: string;
 
   constructor(root: string, path: string, partition: ParquetPartition) {
+    this.id = fileId(path, partition);
     this.#root = root;
     this.path = path;
     this.partition = partition;
@@ -36,15 +40,29 @@ export class ParquetFolderFile {
     const parquet = await openParquet(path, options);
     return new OpenParquetFolderFile(
       parquet,
-      `${size}:${mtimeNs}:${parquet.footerDigest}`,
+      `${size}:${mtimeNs}:${parquet.footerDigest}${partitionText(this.partition)}`,
     );
   }
+}
+
+export function fileId(path: string, partition: ParquetPartition): string {
+  return `${path}${partitionText(partition)}`;
+}
+
+// Empty for a file that has no value. The keys are sorted: the same values in
+// another order are the same file.
+function partitionText(partition: ParquetPartition): string {
+  return [...partition.keys()]
+    .sort()
+    .map((key) => `:${JSON.stringify([key, partition.get(key)])}`)
+    .join('');
 }
 
 // It holds the file open until it is disposed.
 export class OpenParquetFolderFile implements AsyncDisposable {
   readonly parquet: ParquetFile;
-  // Another one when the content of the file is another. It has no device, inode
+  // Another one when the content of the file is another, or when it has other
+  // partition values, which every row of it has. It has no device, inode
   // or change time, since a plain copy of the folder changes those. It does not
   // see a rewrite that keeps the size, the modification time and every byte of
   // the footer. Statistics do not close that: they have the smallest and the

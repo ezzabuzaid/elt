@@ -1,5 +1,10 @@
 export type { ParquetPartition } from './hive-partitions.ts';
-export type { AttachedFolder } from './linked-file-system.ts';
+export {
+  type AttachedFolder,
+  LinkedFileSystem,
+  type LinkedWalk,
+} from './linked-file-system.ts';
+export type { ListedParquetFile } from './listed-files.ts';
 export {
   ParquetColumnConflictError,
   type ParquetColumnPath,
@@ -11,7 +16,10 @@ export {
   OpenParquetFolderFile,
   ParquetFolderFile,
 } from './parquet-folder-file.ts';
-export { ParquetFolderUnavailableError } from './parquet-folder-unavailable-error.ts';
+export {
+  MissingListedFileError,
+  ParquetFolderUnavailableError,
+} from './parquet-folder-unavailable-error.ts';
 export { ParquetFolderVersion } from './parquet-folder-version.ts';
 export {
   type ParquetFileColumns,

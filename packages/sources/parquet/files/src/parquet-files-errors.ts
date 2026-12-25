@@ -14,21 +14,6 @@ export class ParquetFilesChangedError extends Error {
   }
 }
 
-// Two fields of a stream want one name.
-export class TakenParquetNameError extends Error {
-  override readonly name = 'TakenParquetNameError';
-  readonly stream: string;
-  readonly field: string;
-
-  constructor(stream: string, field: string, takenBy: string) {
-    super(
-      `The stream ${JSON.stringify(stream)} has two fields named ${JSON.stringify(field)}: ${takenBy}`,
-    );
-    this.stream = stream;
-    this.field = field;
-  }
-}
-
 // A value that no field of elt holds exactly, such as NaN.
 export class UnstorableParquetValueError extends Error {
   override readonly name = 'UnstorableParquetValueError';
@@ -36,6 +21,7 @@ export class UnstorableParquetValueError extends Error {
   readonly file: string;
   // The number of the row in the file, from 0.
   readonly row: number;
+  // As the file names it.
   readonly column: string;
 
   constructor(

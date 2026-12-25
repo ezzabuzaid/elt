@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 
-// The value that a file has for each partition key, in the order of its path. It
-// is the text of the path, whose type nothing says, or null.
+// The value that a file has for each partition key, in the order of the keys of
+// the listing. It is a text, whose type nothing says, or null.
 export type ParquetPartition = ReadonlyMap<string, string | null>;
 
 const noPartition: ParquetPartition = new Map();

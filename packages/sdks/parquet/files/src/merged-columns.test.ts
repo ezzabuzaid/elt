@@ -732,7 +732,7 @@ test('a partition key is no merged column', async () => {
     merged.map(({ name }) => name),
     ['id'],
   );
-  assert.deepEqual([...files.keys()], ['year=2024/a.parquet']);
+  assert.deepEqual([...files.keys()], ['year=2024/a.parquet:["year","2024"]']);
 });
 
 // Breaks when one of two columns with one name is lost.

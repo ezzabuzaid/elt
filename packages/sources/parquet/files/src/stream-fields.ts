@@ -14,6 +14,7 @@ import type {
 } from '@eltjs/sdk-parquet-files';
 
 import { declaredMembers } from './declared-member.ts';
+import { FieldNames } from './field-names.ts';
 import { UnstorableValue } from './fields/field.ts';
 import {
   type Member,
@@ -22,12 +23,13 @@ import {
 } from './fields/member.ts';
 import {
   ParquetFilesChangedError,
-  TakenParquetNameError,
   UnstorableParquetValueError,
 } from './parquet-files-errors.ts';
+import type { ParquetTable } from './parquet-table.ts';
 
-// The key of a row. A Parquet file enforces no key of its own (elt ADR 0022).
-const keyFields = {
+// The key of a row, after the partition keys that its table has in the key. A
+// Parquet file enforces no key of its own (elt ADR 0022).
+const rowFields = {
   file: {
     type: 'string',
     description:
@@ -41,62 +43,71 @@ const keyFields = {
   },
 } as const satisfies Properties;
 
-export const primaryKey = Object.keys(keyFields);
-
 // It counts up when the same bytes give another record.
 const readerVersion = 1;
 
 // The fields of one stream, as a discovery of its files found them.
 export class StreamFields {
   readonly #stream: string;
+  readonly #table: ParquetTable;
   readonly #members: ReadonlyMap<string, Member>;
   readonly #types: ReadonlyMap<string, ParquetType>;
   readonly #partitionKeys: readonly string[];
+  readonly #names: FieldNames;
+  readonly #comments: ReadonlyMap<string, string>;
 
   constructor(
     stream: string,
-    { merged, clashes }: ParquetFolderColumns,
+    table: ParquetTable,
+    { merged, byFile }: ParquetFolderColumns,
     partitionKeys: readonly string[],
   ) {
-    const [clash] = clashes;
-    if (clash !== undefined)
-      throw new TakenParquetNameError(
-        stream,
-        clash,
-        `its files have a column of that name, and their folders are named "${clash}=…". Rename the column or the folders`,
-      );
-    const names = [...merged.map(({ name }) => name), ...partitionKeys];
-    const taken = names.find((name) => Object.hasOwn(keyFields, name));
-    if (taken !== undefined)
-      throw new TakenParquetNameError(
-        stream,
-        taken,
-        `its files or their folders give one, and the key of a row has one. A column or a folder key named ${JSON.stringify(taken)} cannot load into this stream: rename it, or select only files without it`,
-      );
     this.#stream = stream;
+    this.#table = table;
     this.#members = declaredMembers(merged);
     this.#types = new Map(merged.map(({ name, type }) => [name, type]));
     this.#partitionKeys = partitionKeys;
+    this.#names = new FieldNames({
+      ofRow: Object.keys(rowFields),
+      partitionKeys,
+      columns: merged.map(({ name }) => name),
+    });
+    this.#comments = table.columnComments([...byFile.values()]);
+  }
+
+  get primaryKey(): readonly string[] {
+    return [
+      ...this.#table.keyPartitions.map((key) => this.#names.ofPartition(key)),
+      ...Object.keys(rowFields),
+    ];
   }
 
   get properties(): Properties {
+    const { keyPartitions } = this.#table;
+    const partition = (key: string): [string, FieldSchema] => [
+      this.#names.ofPartition(key),
+      this.#table.partitionField(key),
+    ];
     return Object.fromEntries<FieldSchema>([
-      ...Object.entries(keyFields),
+      ...keyPartitions.map(partition),
+      ...Object.entries(rowFields),
       ...[...this.#members].map(([name, member]): [string, FieldSchema] => [
-        name,
+        this.#names.ofColumn(name),
         {
           ...member.schema,
-          description: `The column ${name} of the files: ${member.field.meaning}.`,
+          description: this.#describe(name, member),
         },
       ]),
-      ...this.#partitionKeys.map((key): [string, FieldSchema] => [
-        key,
-        {
-          type: ['string', 'null'],
-          description: `The text after "${key}=" in the name of a folder that has the file.`,
-        },
-      ]),
+      ...this.#partitionKeys
+        .filter((key) => !keyPartitions.includes(key))
+        .map(partition),
     ]);
+  }
+
+  #describe(name: string, { field }: Member): string {
+    const typed = `The column ${name} of the files: ${field.meaning}.`;
+    const comment = this.#comments.get(name);
+    return comment === undefined ? typed : `${typed} ${storableText(comment)}`;
   }
 
   // The rows of an open file. Throws a ParquetFilesChangedError for a file with
@@ -109,7 +120,7 @@ export class StreamFields {
     if (!isDeepStrictEqual(keys, this.#partitionKeys))
       throw this.#changed(
         file,
-        `the folders give it the columns ${JSON.stringify(keys)}`,
+        `it has the partition keys ${JSON.stringify(keys)}`,
       );
     const names = columns.map(({ name }) => name);
     const readers =
@@ -122,13 +133,17 @@ export class StreamFields {
       file,
       columns,
       readers,
+      this.#names,
       hash(
         'sha256',
         JSON.stringify([
           readerVersion,
           fingerprint,
-          keys,
-          names.map((name) => [name, this.#types.get(name)]),
+          keys.map((key) => this.#names.ofPartition(key)),
+          names.map((name) => [
+            this.#names.ofColumn(name),
+            this.#types.get(name),
+          ]),
         ]),
         'base64url',
       ),
@@ -143,42 +158,67 @@ export class StreamFields {
   }
 }
 
+// elt refuses a description with a NUL or a lone surrogate. The comment comes from
+// whoever wrote the files, and a text that only describes must stop no load.
+function storableText(comment: string): string {
+  return comment.toWellFormed().replaceAll('\0', '\uFFFD');
+}
+
+// Where the rows of one file have the value of a column of the stream.
+interface Cell {
+  readonly column: string;
+  readonly field: string;
+  // Undefined for a file that does not have the column.
+  readonly place: number | undefined;
+  readonly read: MemberReader;
+}
+
 // How the rows of one file become records.
 export class FileRows {
   // Another one when the content of the file is another, or when its columns
-  // give other values because another file widened a type. A column that only
-  // other files have changes nothing: it is null here, stored or not.
+  // give other fields because another file widened a type or has a column with
+  // the name that one of them got. A column that only other files have changes
+  // nothing: it is null here, stored or not.
   readonly fingerprint: string;
-  readonly #file: ParquetFolderFile;
-  readonly #places: ReadonlyMap<string, number>;
-  readonly #readers: ReadonlyMap<string, MemberReader>;
+  readonly #path: string;
+  readonly #cells: readonly Cell[];
+  readonly #partition: readonly (readonly [string, string | null])[];
 
   constructor(
-    file: ParquetFolderFile,
+    { path, partition }: ParquetFolderFile,
     columns: readonly ParquetField[],
     readers: ReadonlyMap<string, MemberReader>,
+    names: FieldNames,
     fingerprint: string,
   ) {
+    const places = new Map(columns.map(({ name }, place) => [name, place]));
     this.fingerprint = fingerprint;
-    this.#file = file;
-    this.#places = new Map(columns.map(({ name }, place) => [name, place]));
-    this.#readers = readers;
+    this.#path = path;
+    this.#cells = Array.from(readers, ([column, read]) => ({
+      column,
+      field: names.ofColumn(column),
+      place: places.get(column),
+      read,
+    }));
+    this.#partition = Array.from(partition, ([key, value]) => [
+      names.ofPartition(key),
+      value,
+    ]);
   }
 
   record(row: number, values: ParquetRow): Record<string, unknown> {
-    const { path, partition } = this.#file;
     return Object.fromEntries<unknown>([
-      ['file', path],
+      ['file', this.#path],
       ['row', row],
-      ...[...this.#readers].map(([column, read]): [string, unknown] => {
-        const place = this.#places.get(column);
+      ...this.#cells.map((cell): [string, unknown] => {
+        const { column, field, place, read } = cell;
         const value = place === undefined ? null : (values[place] ?? null);
         try {
-          return [column, read(value)];
+          return [field, read(value)];
         } catch (error) {
           if (!(error instanceof UnstorableValue)) throw error;
           throw new UnstorableParquetValueError(
-            path,
+            this.#path,
             row,
             column,
             error.message,
@@ -186,7 +226,7 @@ export class FileRows {
           );
         }
       }),
-      ...partition,
+      ...this.#partition,
     ]);
   }
 }

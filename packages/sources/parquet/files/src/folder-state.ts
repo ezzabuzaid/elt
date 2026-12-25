@@ -1,8 +1,9 @@
 import {
-  type ParquetFolder,
   ParquetFolderUnavailableError,
   type ParquetListing,
 } from '@eltjs/sdk-parquet-files';
+
+import type { ScannedFiles, TableFiles } from './parquet-table.ts';
 
 // A folder below the root that can go away without it, and had files.
 type LoadedFolder = {
@@ -23,11 +24,48 @@ type FolderState = {
   readonly attached: readonly LoadedFolder[];
 };
 
-export function folderState({
-  identity,
-  attachedFolders,
-  files,
-}: ParquetListing): FolderState {
+// What the STATE of this pass saves. `last` is what the last one saved, and null
+// before the first STATE. A manifest saves it too, since a scan can follow it under
+// the name of the stream. Throws when files of the last pass can be away with their
+// disk.
+export function nextFolderState(
+  stream: string,
+  last: unknown,
+  files: TableFiles,
+): FolderState {
+  const saved = parseFolderState(last);
+  switch (files.kind) {
+    case 'manifest':
+      return folderState(files.listing, files.listing.files);
+    case 'scan': {
+      const now = folderState(files.found, files.listing.files);
+      if (saved === null) refuseEmpty(stream, files);
+      else refuseReplaced(saved, files, now);
+      return now;
+    }
+  }
+}
+
+// Throws for a scan with no file, when no STATE says whether files were there
+// before: they can be away with their disk.
+export function refuseEmpty(
+  stream: string,
+  { listing, found, wanted: { what, values } }: ScannedFiles,
+): void {
+  if (listing.files.length === 0)
+    throw new ParquetFolderUnavailableError(
+      found.root,
+      `no file in it matched the ${what} ${JSON.stringify(values)} of the stream ${JSON.stringify(stream)}. Check the ${what}, and that the disk of the folder is mounted`,
+    );
+}
+
+function folderState(
+  {
+    identity,
+    attachedFolders,
+  }: Pick<ParquetListing, 'identity' | 'attachedFolders'>,
+  files: ParquetListing['files'],
+): FolderState {
   const attached = [...attachedFolders].map(([path, { by, identity: at }]) => ({
     path,
     by,
@@ -42,25 +80,12 @@ export function folderState({
   };
 }
 
-// Throws for a listing with no file, when no STATE says whether files were there
-// before: they can be away with their disk.
-export function refuseEmpty(
-  { root, globs }: ParquetFolder,
-  stream: string,
-  { files }: ParquetListing,
-): void {
-  if (files.length === 0)
-    throw new ParquetFolderUnavailableError(
-      root,
-      `no file in it matched the globs ${JSON.stringify(globs)} of the stream ${JSON.stringify(stream)}. Check the globs, and that the disk of the folder is mounted`,
-    );
-}
-
-// Throws when files of the last pass can be away with their disk.
-export function refuseReplaced(
-  { root }: ParquetFolder,
+function refuseReplaced(
   last: FolderState,
-  { identity, attachedFolders, files }: ParquetListing,
+  {
+    listing: { files },
+    found: { root, identity, attachedFolders },
+  }: ScannedFiles,
   now: FolderState,
 ): void {
   const unavailable = (folder: string) =>
@@ -95,8 +120,7 @@ function isBelow(path: string, folder: string): boolean {
   return path.startsWith(`${folder}/`);
 }
 
-// null before the first STATE.
-export function parseFolderState(state: unknown): FolderState | null {
+function parseFolderState(state: unknown): FolderState | null {
   if (state === null) return null;
   if (
     typeof state === 'object' &&

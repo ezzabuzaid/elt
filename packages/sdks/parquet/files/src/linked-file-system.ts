@@ -4,13 +4,16 @@ import { lstat, opendir, readdir, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { Future } from '@zukhruf/async';
 import {
   type DirEntry,
   DirFileSystem,
+  type FileSystem,
   isErrno,
   isPermissionError,
 } from '@zukhruf/fs';
 
+import { absoluteRoot } from './absolute-root.ts';
 import { folderIdentity } from './folder-identity.ts';
 import { ParquetFolderUnavailableError } from './parquet-folder-unavailable-error.ts';
 
@@ -25,7 +28,7 @@ export interface AttachedFolder {
 // The codes for a path with nothing at it. ELOOP is a link that leads to itself.
 const missing = ['ENOENT', 'ENOTDIR', 'ELOOP'];
 
-// A folder that the glob listed.
+// A folder that the listing went through.
 interface ListedFolder {
   readonly stat: BigIntStats;
   // The folder that holds it, by the path that led here. None for the root.
@@ -34,14 +37,59 @@ interface ListedFolder {
   readonly attached: AttachedFolder | undefined;
 }
 
-// One listing of a folder on the disk whose symbolic links are what they lead
-// to, as `find -L` has them. A folder that `hf download` makes holds only links,
-// and a glob of DirFileSystem goes through none.
-export class LinkedFileSystem extends DirFileSystem {
+// What `atOneMoment` gives to read through.
+export interface LinkedWalk extends FileSystem {
+  readonly root: string;
+  isFile(path: string): Promise<boolean>;
+}
+
+// A folder on the disk whose symbolic links are what they lead to, as `find -L`
+// has them. A folder that `hf download` makes holds only links, and a glob of
+// DirFileSystem goes through none.
+export class LinkedFileSystem {
+  readonly root: string;
   readonly #signal: AbortSignal | undefined;
-  readonly #folders = new Map<string, ListedFolder>();
+
+  // The root is an absolute path with no `..`.
+  constructor(root: string, signal: AbortSignal | undefined) {
+    this.root = absoluteRoot(root);
+    this.#signal = signal;
+  }
+
+  // What `read` finds in a walk of its own, and the folders that it was in. A walk
+  // keeps each answer of the disk, so each call makes another one.
+  //
+  // Throws a ParquetFolderUnavailableError when another folder took the place of
+  // the root or of an attached folder meanwhile: what `read` did not find can then
+  // be in the other one. It does not see that for a plain folder below the root.
+  async atOneMoment<T>(read: (walk: LinkedWalk) => Promise<T>): Promise<{
+    // Of the root.
+    readonly identity: string;
+    readonly attachedFolders: ReadonlyMap<string, AttachedFolder>;
+    readonly found: T;
+  }> {
+    const walk = new DiskWalk(this.root, this.#signal);
+    const identity = await walk.rootIdentity();
+    let found: T;
+    let attachedFolders: ReadonlyMap<string, AttachedFolder>;
+    try {
+      found = await read(walk);
+    } finally {
+      // Its error replaces that of `read`, which misses a file because the folder
+      // of the file went away, and would say that only the file is gone.
+      attachedFolders = await walk.attachedFolders(identity);
+    }
+    return { identity, attachedFolders, found };
+  }
+}
+
+class DiskWalk extends DirFileSystem implements LinkedWalk {
+  readonly #signal: AbortSignal | undefined;
+  // A folder is here from the first question about it, so that files that ask at
+  // once get one answer: between two answers a link can move to another folder.
+  readonly #folders = new Map<string, Future<ListedFolder | undefined>>();
   // Up to 1,000 globs come from one with braces, and share their folders.
-  readonly #entries = new Map<string, readonly DirEntry[]>();
+  readonly #entries = new Map<string, Future<readonly DirEntry[]>>();
   // The entries whose names are not UTF-8, by the path that the glob sees, with
   // U+FFFD in place of the bad bytes. No path of a listing can name one, so each
   // is an error once the glob goes into it, or takes it for a file.
@@ -65,31 +113,37 @@ export class LinkedFileSystem extends DirFileSystem {
   }
 
   // Each folder below the root that a link or another device attaches there, by
-  // its path, of those that the glob listed. Throws when one of them is not what
-  // it was then: a disk that went away takes its files with it, and the rest of
-  // the listing took them for no files.
-  async attachedFolders(): Promise<ReadonlyMap<string, AttachedFolder>> {
-    const folders = [...this.#folders].sort(([a], [b]) => (a < b ? -1 : 1));
-    await Promise.all(
-      folders.map(async ([path, { attached }]) => {
-        if (!isDeepStrictEqual(await this.#attached(path), attached))
-          throw this.#unavailable(
-            `another folder took the place of ${JSON.stringify(path)} in it while it was listed`,
-          );
-      }),
+  // its path, of those that the listing went through. Throws when the root has
+  // another identity now, or one of them is not what it was then: a disk that
+  // went away takes its files with it, and the listing took them for no files.
+  async attachedFolders(
+    rootIdentity: string,
+  ): Promise<ReadonlyMap<string, AttachedFolder>> {
+    if ((await this.rootIdentity()) !== rootIdentity)
+      throw this.#unavailable(
+        'another folder took its place while it was listed',
+      );
+    const attachedFolders = await Promise.all(
+      [...this.#folders.keys()]
+        .sort()
+        .map(async (path): Promise<[string, AttachedFolder][]> => {
+          const folder = await this.#folder(path);
+          if (folder === undefined) return [];
+          const { attached } = folder;
+          if (!isDeepStrictEqual(await this.#attached(path), attached))
+            throw this.#unavailable(
+              `another folder took the place of ${JSON.stringify(path)} in it while it was listed`,
+            );
+          return attached === undefined ? [] : [[path, attached]];
+        }),
     );
-    const byPath = new Map<string, AttachedFolder>();
-    for (const [path, { attached }] of folders)
-      if (attached !== undefined) byPath.set(path, attached);
-    return byPath;
+    return new Map(attachedFolders.flat());
   }
 
   override async readDir(path: string): Promise<readonly DirEntry[]> {
-    const known = this.#entries.get(path);
-    if (known !== undefined) return known;
-    const entries = await this.#read(path);
-    this.#entries.set(path, entries);
-    return entries;
+    return this.#entries
+      .getOrInsertComputed(path, () => Future.run(() => this.#read(path)))
+      .wait();
   }
 
   async #read(path: string): Promise<readonly DirEntry[]> {
@@ -133,6 +187,8 @@ export class LinkedFileSystem extends DirFileSystem {
 
   async isFile(path: string): Promise<boolean> {
     this.#refuseMisnamed(this.#misnamedFiles.get(path));
+    // The folders of a file that no glob led to are of the listing too.
+    if ((await this.#folder(posix.dirname(path))) === undefined) return false;
     return (await this.#target(path))?.isFile() ?? false;
   }
 
@@ -141,18 +197,21 @@ export class LinkedFileSystem extends DirFileSystem {
   }
 
   // undefined for a path with no folder at it.
-  async #folder(path: string): Promise<ListedFolder | undefined> {
-    const known = this.#folders.get(path);
-    if (known !== undefined) return known;
+  #folder(path: string): Promise<ListedFolder | undefined> {
+    return this.#folders
+      .getOrInsertComputed(path, () => Future.run(() => this.#folderAt(path)))
+      .wait();
+  }
+
+  async #folderAt(path: string): Promise<ListedFolder | undefined> {
     const above =
       path === '.' ? undefined : await this.#folder(posix.dirname(path));
     if (path !== '.' && above === undefined) return undefined;
     const attached = await this.#attached(path);
     const target = await this.#target(path);
-    if (!target?.isDirectory()) return undefined;
-    const folder = { stat: target, above, attached };
-    this.#folders.set(path, folder);
-    return folder;
+    return target?.isDirectory()
+      ? { stat: target, above, attached }
+      : undefined;
   }
 
   // A link counts also when it leads to a folder on the same disk: when the disk

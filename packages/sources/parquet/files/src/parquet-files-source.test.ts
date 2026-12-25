@@ -51,7 +51,6 @@ import {
 import {
   ParquetFilesChangedError,
   ParquetFilesSource,
-  TakenParquetNameError,
 } from './parquet-files-source.ts';
 
 const incremental = {
@@ -400,6 +399,32 @@ test('an empty folder in the place of one that a link leads to deletes nothing, 
   assert.deepEqual(kept, { 'a.parquet': [1], 'train/b.parquet': [2] });
   assert.deepEqual(back, { count: 0, deleted: 0, failures: [] });
   assert.deepEqual(unlinked, { count: 0, deleted: 1, failures: [] });
+});
+
+// Breaks when a folder below the root that is still the same one, and has no
+// file any more, counts as one that is away: its deleted files then keep their
+// rows, and each run fails.
+test('files that are deleted behind a link that stays lose their rows, and load again when they are back', async () => {
+  await using exports = await exported();
+  await exports.write('a.parquet', 'SELECT 1 AS id');
+  await exports.write('../disk/b.parquet', 'SELECT 2 AS id FROM range(3)');
+  await symlink('../disk', exports.at('train'));
+  const pipeline = exports.pipeline();
+  await load(pipeline);
+  await rm(exports.beside('disk/b.parquet'));
+
+  const deleted = await load(pipeline);
+  const left = exports.loaded();
+  await exports.write('../disk/b.parquet', 'SELECT 2 AS id FROM range(3)');
+  const back = await load(pipeline);
+
+  assert.deepEqual(deleted, { count: 0, deleted: 3, failures: [] });
+  assert.deepEqual(left, { 'a.parquet': [1] });
+  assert.deepEqual(back, { count: 3, deleted: 0, failures: [] });
+  assert.deepEqual(exports.loaded(), {
+    'a.parquet': [1],
+    'train/b.parquet': [2, 2, 2],
+  });
 });
 
 // Breaks when only the last STATE of a pass names the folders: the rows that a
@@ -760,6 +785,22 @@ test('a stream with no file fails by its name, its folder and its globs', async 
   assert.equal(failure.failureType, 'config');
 });
 
+// Breaks when a host that compares the root of an error with that of another one
+// gets the spelling of the options for this error only.
+test('a stream with no file fails by the resolved path of its folder', async (t) => {
+  await using exports = await exported();
+
+  const { failures } = await firstPass(
+    exports.pipeline({ root: `${exports.root}/` }),
+    t.signal,
+  );
+
+  const error = failures[0]?.error;
+  assert.ok(error instanceof ParquetFolderUnavailableError);
+  assert.equal(error.root, exports.root);
+  assert.match(error.message, /matched the globs/);
+});
+
 // Breaks when options that no compiler checked fail as a defect of the source, or
 // take a text for a list of its characters.
 void test.each(
@@ -799,38 +840,73 @@ void test.each(
     }),
 );
 
-// Breaks when one of two values for one name is dropped with no error, or when
-// the error does not say what the user can do.
-void test.each(
+// Breaks when a column or a folder with the name of another field is refused, is
+// lost, or takes the value of that field, and when it takes the name of a column
+// that the files have.
+void test.each<[string, string, string, Record<string, unknown>]>(
   [
     [
-      'a partition folder',
+      'a column with the name of a partition folder',
       'year=2024/a.parquet',
-      'year',
-      'The stream "orders" has two fields named "year": its files have a column of that name, and their folders are named "year=…". Rename the column or the folders',
+      'SELECT 1999 AS "year"',
+      { year: '2024', year_1: 1999 },
     ],
     [
-      'the key of a row',
+      'a column with the name of a field of the key',
       'a.parquet',
-      'row',
-      'The stream "orders" has two fields named "row": its files or their folders give one, and the key of a row has one. A column or a folder key named "row" cannot load into this stream: rename it, or select only files without it',
+      'SELECT 7 AS "row", 8 AS "row_1"',
+      { row: 0, row_1: 8, row_2: 7 },
     ],
-  ] as const,
-  ([name, file, column, message]) =>
-    test(`a column of the files with the name of ${name} is refused by name`, async (t) => {
+    [
+      'a partition folder with the name of a field of the key',
+      'file=x/a.parquet',
+      'SELECT 7 AS "id"',
+      { file: 'file=x/a.parquet', file_1: 'x', id: 7 },
+    ],
+    [
+      'a column and a partition folder with the name of a field of the key',
+      'file=x/a.parquet',
+      'SELECT 7 AS "file"',
+      { file: 'file=x/a.parquet', file_1: 'x', file_2: 7 },
+    ],
+  ],
+  ([name, file, query, row]) =>
+    test(`${name} loads under the next free name`, async () => {
       await using exports = await exported();
-      await exports.write(file, `SELECT 1999 AS "${column}"`);
+      await exports.write(file, query);
 
-      const { count, failures } = await firstPass(exports.pipeline(), t.signal);
+      const result = await load(exports.pipeline());
 
-      assert.equal(count, 0);
-      const [failure] = failures;
-      assert.ok(failure?.error instanceof TakenParquetNameError);
-      assert.equal(failure.error.field, column);
-      assert.equal(failure.error.message, message);
-      assert.equal(failure.failureType, 'config');
+      assert.deepEqual(result, { count: 1, deleted: 0, failures: [] });
+      const columns = Object.keys(row).map((column) => `"${column}"`);
+      assert.deepEqual(exports.rows(`SELECT ${columns.join()} FROM "orders"`), [
+        row,
+      ]);
     }),
 );
+
+// Breaks when the fingerprint of a file has no names of its fields: the rows of
+// a.parquet then keep their value in the column that b.parquet brings.
+test('a new file that has the free name of a column moves that column in every row', async () => {
+  await using exports = await exported();
+  await exports.write('a.parquet', 'SELECT 7 AS "row"');
+  const pipeline = exports.pipeline();
+  await load(pipeline);
+  await exports.write('b.parquet', 'SELECT 8 AS "row_1"');
+
+  const result = await load(pipeline);
+
+  assert.deepEqual(result, { count: 2, deleted: 0, failures: [] });
+  assert.deepEqual(
+    exports.rows(
+      'SELECT "file", "row_1", "row_2" FROM "orders" ORDER BY "file"',
+    ),
+    [
+      { file: 'a.parquet', row_1: null, row_2: 7 },
+      { file: 'b.parquet', row_1: 8, row_2: null },
+    ],
+  );
+});
 
 const minute = 60_000;
 

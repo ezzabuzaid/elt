@@ -1,45 +1,17 @@
-import { isErrno } from '@zukhruf/fs';
+import type { ExtractionCoverage, Stream } from '@eltjs/elt';
+import { ParquetFolderVersion } from '@eltjs/sdk-parquet-files';
 
-import {
-  DamagedParquetError,
-  EncryptedParquetError,
-  NotParquetError,
-  ParquetValueError,
-  UnfinishedParquetError,
-  UnsupportedParquetError,
-} from '@eltjs/codec-parquet';
-import {
-  Catalog,
-  type ChangeSignal,
-  type CopyConfiguration,
-  type ExtractionCoverage,
-  type FailureType,
-  type PartitionStates,
-  Source,
-  type SourceMessage,
-  type Stream,
-  fileSystemFailureType,
-} from '@eltjs/elt';
-import {
-  ParquetColumnConflictError,
-  type ParquetFolderOptions,
-  ParquetFolderUnavailableError,
-  RepeatedParquetColumnError,
-} from '@eltjs/sdk-parquet-files';
+import { GlobbedTable, type GlobbedTableOptions } from './globbed-table.ts';
+import { ParquetSource } from './parquet-source.ts';
 
-import {
-  ParquetFilesChangedError,
-  TakenParquetNameError,
-  UnstorableParquetValueError,
-} from './parquet-files-errors.ts';
-import type { ParquetFilesStream } from './parquet-files-stream.ts';
-import { SelectedFiles } from './selected-files.ts';
-
+export { GlobbedTable, type GlobbedTableOptions } from './globbed-table.ts';
+export { ListedTable, type ListedTableOptions } from './listed-table.ts';
 export {
   ParquetFilesChangedError,
-  TakenParquetNameError,
   UnstorableParquetValueError,
-};
+} from './parquet-files-errors.ts';
+export { ParquetSource } from './parquet-source.ts';
+export type { ParquetTable, TableFiles } from './parquet-table.ts';
 
 export interface ParquetFilesSourceOptions {
   // What the host calls the folder. The checkpoints are kept under it, so a
@@ -49,29 +21,15 @@ export interface ParquetFilesSourceOptions {
   readonly root: string;
   // The files of each stream, by its name.
   readonly streams: Readonly<
-    Record<string, Pick<ParquetFolderOptions, 'globs'>>
+    Record<string, Pick<GlobbedTableOptions, 'globs'>>
   >;
 }
 
 // A folder of Parquet files that another program wrote. It must hold the full
 // current set: the rows of a file that is not there any more are deleted.
-export class ParquetFilesSource extends Source {
+export class ParquetFilesSource extends ParquetSource {
   readonly identity: string;
-  protected catalog = new Catalog([]);
-  protected override readonly configErrors = [
-    ParquetFolderUnavailableError,
-    ParquetColumnConflictError,
-    RepeatedParquetColumnError,
-    TakenParquetNameError,
-    NotParquetError,
-    EncryptedParquetError,
-    UnsupportedParquetError,
-    DamagedParquetError,
-    ParquetValueError,
-    UnstorableParquetValueError,
-  ];
-  readonly #files: ReadonlyMap<string, SelectedFiles>;
-  #streams: ReadonlyMap<string, ParquetFilesStream> = new Map();
+  readonly #tables: ReadonlyMap<string, GlobbedTable>;
 
   constructor({ name, root, streams }: ParquetFilesSourceOptions) {
     super();
@@ -81,83 +39,56 @@ export class ParquetFilesSource extends Source {
         `The root of the source ${JSON.stringify(name)} is ${JSON.stringify(root)}, and has to be the absolute path of a folder, as a string`,
       );
     this.identity = `parquet:${name}`;
-    this.#files = new Map(
-      Object.entries(streams).map(([stream, { globs }]) => [
-        stream,
-        new SelectedFiles(stream, { root, globs }),
-      ]),
+    this.#tables = new Map(
+      Object.entries(streams).map(([stream, { globs }]) => {
+        if (!isListOfTexts(globs))
+          throw new TypeError(
+            `The globs of the stream ${JSON.stringify(stream)} are ${JSON.stringify(globs)}, and have to be a list of one or more strings, such as ["*.parquet"]`,
+          );
+        return [
+          stream,
+          new GlobbedTable({
+            description: `The rows of the Parquet files of ${stream}.`,
+            root,
+            globs,
+          }),
+        ];
+      }),
     );
-  }
-
-  override async discover({
-    signal,
-  }: {
-    readonly signal: AbortSignal;
-  }): Promise<Catalog> {
-    const streams = new Map<string, ParquetFilesStream>();
-    for (const [name, files] of this.#files)
-      streams.set(name, await files.discover(signal));
-    this.#streams = streams;
-    this.catalog = new Catalog(
-      [...streams.values()].map((each) => each.stream),
-    );
-    return this.catalog;
   }
 
   override coverage({ name }: Stream): ExtractionCoverage {
-    return named(this.#files, name).coverage();
+    const { root, globs } = this.#table(name);
+    return {
+      description:
+        'Every row of the Parquet files in the folder that the globs take, also through symbolic links.',
+      selection: { root, globs },
+    };
   }
 
-  override async currentAsOf() {
-    return null;
+  protected override async tables() {
+    return this.#tables;
   }
 
-  // A file that its writer has not finished or wrote again meanwhile, or that
-  // went away after the listing, is another one in a later listing.
-  override failureType(error: unknown): FailureType {
-    if (
-      error instanceof UnfinishedParquetError ||
-      error instanceof ParquetFilesChangedError ||
-      isErrno(error, 'ENOENT')
-    )
-      return 'transient';
-    // The user has to let this process read the file.
-    return fileSystemFailureType(error) ?? super.failureType(error);
+  protected override versions(streams: readonly Stream[]) {
+    return streams.map((stream) => ({
+      gauge: new ParquetFolderVersion(this.#table(stream.name).folder),
+      streams: [stream],
+    }));
   }
 
-  override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
-    return streams.map((stream) =>
-      named(this.#files, stream.name).changeSignal(stream),
-    );
-  }
-
-  protected override async open() {
-    return new AsyncDisposableStack();
-  }
-
-  protected override extract(
-    configuration: CopyConfiguration,
-    state: unknown,
-    _partition: unknown,
-    _context: AsyncDisposable,
-    signal: AbortSignal | undefined,
-    states: PartitionStates,
-  ): AsyncIterable<SourceMessage> {
-    return named(this.#streams, configuration.stream.name).extract(
-      configuration,
-      state,
-      states,
-      signal,
-    );
+  #table(stream: string): GlobbedTable {
+    const table = this.#tables.get(stream);
+    if (table === undefined)
+      throw new TypeError(`The source has no stream ${stream}`);
+    return table;
   }
 }
 
-function named<Value>(
-  streams: ReadonlyMap<string, Value>,
-  name: string,
-): Value {
-  const found = streams.get(name);
-  if (found === undefined)
-    throw new TypeError(`The source has no stream ${name}`);
-  return found;
+function isListOfTexts(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item) => typeof item === 'string')
+  );
 }
