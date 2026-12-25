@@ -1,5 +1,7 @@
 # Each stream is read completely on each run
 
+Superseded in part on 2026-12-25 (#10386) for how the copy replaces the table. Each stream commits one time, when it ends with no failure. In a SQL destination, a table that fits the stream stays, and the commit changes only the rows that differ, with no hidden table. Only when the table does not fit does the stream load into a hidden table, which then replaces the old table. A failed read still keeps the previous rows.
+
 A Mac keeps no Health store. macOS 27 has HealthKit, but `isHealthDataAvailable` is false, and the Health data in iCloud has end-to-end encryption. Thus Apple Health gets to the warehouse through the Google Health iPhone app, which relays it into Google Health (ad616615).
 
 Google Health keeps no change record that a source can read. `list` filters only on when a point occurred, most points have no id and no update time, and only a public webhook gets deletions. Thus each stream is Full Refresh | Overwrite: each run reads each stream completely, and the copy replaces the table (ad616615). Google answers a daily type for each date, also a date with no data. Thus a daily type starts at the `membershipStartDate` of the profile (ad616615).
