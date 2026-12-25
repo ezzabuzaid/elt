@@ -13,7 +13,7 @@ It is in two places:
 - `list` of `src/parquet-folder.ts`, `folderIdentity` of `src/folder-identity.ts`, and `rootIdentity`, `attachedFolders` and `#attached` of `src/linked-file-system.ts` in this package, a copy of the one in source-local-directory
 - `folderIdentity` of `src/folder-identity.ts`, `stat` of `src/folder.ts`, `#device` and `#assertSameFolder` of `src/listing.ts`, and `src/disks.ts` in `packages/sources/local/directory`
 
-The tests of both mount real disks in a user namespace: `openMounts` of `src/disks.test.ts` in this package is a copy of `openLinuxMounts` of the file of that name there.
+The tests of both mount real disks in a user namespace: `openMounts` of `src/disks.test.ts` in this package is a copy of `openLinuxMounts` of the file of that name there. There, `disk()` gives a promise, because the macOS side of that file tries `hdiutil create` again when the system holds the new device; this copy has no macOS side, so its `disk()` gives the disk at once.
 
 A third place extracts it (backlog #10232).
 

@@ -49,7 +49,7 @@ type Disk = { mount(at: string): void; unmount(at: string): Promise<void> };
 interface Mounts extends AsyncDisposable {
   // The directory, as this process sees it with the disks in it.
   readonly path: string;
-  disk(name: string): Disk;
+  disk(name: string): Promise<Disk>;
 }
 
 // Mounts of a user namespace, which needs no root and ends with its process.
@@ -65,7 +65,7 @@ class LinuxMounts implements Mounts {
     this.#holder = holder;
   }
 
-  disk(name: string): Disk {
+  async disk(name: string): Promise<Disk> {
     const storage = join(this.#directory, `storage-${name}`);
     mkdirSync(storage);
     this.#enter('mount', '-t', 'tmpfs', 'none', storage);
@@ -115,90 +115,112 @@ async function openLinuxMounts(
   return new LinuxMounts(directory, holder);
 }
 
-// An image that is attached. hdiutil ejects it by its disk; its nodes are that
-// disk, the partitions and the volume.
-type Attached = { readonly disk: string; readonly nodes: readonly string[] };
+// Tries again, since macOS itself can use a disk for a moment. It counts tries
+// and not time: the other tests of the file hold the event loop for seconds.
+function hdiutil(...args: string[]): Promise<string> {
+  return retryUntilReady(() => run('hdiutil', ...args), {
+    retries: 10,
+    maxRetryTime: Infinity,
+    minTimeout: 1000,
+  });
+}
 
-// hdiutil could not detach a disk that something uses (EBUSY).
-class BusyDiskError extends Error {}
-
+// macOS itself can hold the device of a disk, also one with no volume mounted.
+// So a disk goes away by the unmount of its volume, which only an open file on
+// it stops, and the eject of its device is cleanup that fails no test. There
+// is no -force, which would hide a file that the source leaves open.
 class MacMounts implements Mounts {
   readonly path: string;
-  readonly #mounted = new Map<string, Attached>();
+  readonly #mounted = new Set<string>();
 
   constructor(directory: string) {
     this.path = directory;
   }
 
-  disk(name: string): Disk {
+  async disk(name: string): Promise<Disk> {
     const image = join(this.path, `${name}.dmg`);
-    run(
-      'hdiutil',
+    // A failed try removes its image, and can leave its device attached.
+    await this.#hdiutil(
       ...['create', '-size', '50m', '-fs', 'APFS', '-volname', name, image],
     );
     return {
+      // An image whose device is still there is mounted from that device.
       mount: (at) => {
         const point = join(this.path, at);
-        const table = run(
-          'hdiutil',
-          ...['attach', '-nobrowse', '-mountpoint', point, image],
-        );
-        const nodes = table.match(/^\/dev\/\S+/gm) ?? [];
-        const [disk] = nodes;
-        if (disk === undefined)
-          throw new Error(`hdiutil attach names no disk: ${table}`);
-        this.#mounted.set(at, { disk, nodes });
+        run('hdiutil', 'attach', '-nobrowse', '-mountpoint', point, image);
+        this.#mounted.add(at);
       },
       unmount: async (at) => {
-        const attached = this.#mounted.get(at);
-        assert.ok(attached, `No disk is mounted at ${at}`);
-        await this.#detach(at, attached);
+        await this.#unmount(at);
+        // The disk then comes back as a new device. One that is still in use is
+        // left to the disposal.
+        for (const [device = ''] of this.#attached(image))
+          spawnSync('hdiutil', ['detach', device]);
       },
     };
   }
 
-  // macOS itself can use a disk for a moment, so a busy one is tried again.
-  // There is no -force, which would hide a file that the source leaves open.
-  async #detach(at: string, { disk, nodes }: Attached): Promise<void> {
-    try {
-      await retryUntilReady(() => detach(disk), {
-        maxRetryTime: 30_000,
-        minTimeout: 1000,
-        shouldRetry: ({ error }) => error instanceof BusyDiskError,
-      });
-    } catch (error) {
-      if (!(error instanceof BusyDiskError)) throw error;
-      throw new Error(`${at} stays busy, held by:\n${holders(nodes)}`, {
-        cause: error,
-      });
-    }
+  async #unmount(at: string): Promise<void> {
+    await this.#hdiutil('unmount', join(this.path, at));
     this.#mounted.delete(at);
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    for (const [at, attached] of [...this.#mounted].toReversed())
-      await this.#detach(at, attached);
+  async #hdiutil(...args: string[]): Promise<void> {
+    try {
+      await hdiutil(...args);
+    } catch (error) {
+      this.#report(error);
+      throw error;
+    }
   }
-}
 
-// Takes the disk and not its mount point: a busy try can have unmounted the
-// volume already, and the next one would end with 1, "No such file".
-function detach(disk: string): void {
-  const { status, stderr, error } = spawnSync('hdiutil', ['detach', disk], {
-    encoding: 'utf8',
-  });
-  if (status === 16) throw new BusyDiskError(stderr);
-  assert.equal(status, 0, `hdiutil detach: ${error?.message ?? stderr}`);
-}
+  // To the standard error, since the reporter cuts an error that the disposals
+  // after it suppress.
+  #report(error: unknown): void {
+    process.stderr.write(`${String(error)}\n${this.#holders()}\n`);
+  }
 
-// The processes that have a file of the volume or a node itself open, as a
-// block or a raw device.
-function holders(nodes: readonly string[]): string {
-  const raw = nodes.map((node) => node.replace('/dev/', '/dev/r'));
-  const { stdout } = spawnSync('lsof', ['-w', '--', ...nodes, ...raw], {
-    encoding: 'utf8',
-  });
-  return stdout || 'no process that lsof shows to this user';
+  // The nodes of each attached image at or below a path: its device, then the
+  // partitions and the volume.
+  #attached(path: string): string[][] {
+    return run('hdiutil', 'info')
+      .split(/^=+$/m)
+      .filter((image) => image.includes(path))
+      .map((image) => image.match(/^\/dev\/\S+/gm) ?? []);
+  }
+
+  // The processes that have a file of a volume or a node itself open, as a
+  // block or a raw device. Only root sees those of the system, so it asks as
+  // root where that needs no password, as on a runner of GitHub.
+  #holders(): string {
+    const nodes = this.#attached(`${this.path}/`).flat();
+    if (nodes.length === 0) return 'no device of the directory is attached';
+    const raw = nodes.map((node) => node.replace('/dev/', '/dev/r'));
+    const lsof = ['lsof', '-w', '--', ...nodes, ...raw];
+    return [
+      ['sudo', '-n', ...lsof],
+      lsof,
+      ...nodes.map((node) => ['diskutil', 'info', node]),
+    ]
+      .map(([command = '', ...args]) => {
+        const { stdout, stderr } = spawnSync(command, args, {
+          encoding: 'utf8',
+        });
+        return `${command} ${args.join(' ')}:\n${stdout || stderr || 'nothing'}`;
+      })
+      .join('\n');
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    for (const at of [...this.#mounted].toReversed()) await this.#unmount(at);
+    for (const [device = ''] of this.#attached(`${this.path}/`)) {
+      try {
+        await hdiutil('detach', device);
+      } catch (error) {
+        this.#report(error);
+      }
+    }
+  }
 }
 
 async function openMounts(directory: string): Promise<Mounts> {
@@ -306,7 +328,7 @@ void test.each(
         await using machine = await openMounts(scratch.path);
         const folder = join(machine.path, 'f');
         const usb = join(folder, 'usb');
-        const disk = machine.disk('usb');
+        const disk = await machine.disk('usb');
         mkdirSync(usb);
         disk.mount('f/usb');
         writeFileSync(join(usb, 'a.md'), 'a');
@@ -344,7 +366,7 @@ test(
       files: { 'f/home.md': 'home', 'f/usb/a.md': 'a' },
     });
     await using machine = await openMounts(scratch.path);
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     const host = new Host(scratch.path);
     const source = new DirectorySource({
       directories: [join(machine.path, 'f')],
@@ -375,7 +397,7 @@ test(
     });
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     mkdirSync(join(folder, 'usb'));
     disk.mount('f/usb');
     const host = new Host(scratch.path);
@@ -423,7 +445,7 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     disk.mount('f/usb');
     writeMany(join(folder, 'usb'));
     const host = new Host(scratch.path);
@@ -448,7 +470,7 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     disk.mount('f/usb');
     writeFileSync(join(folder, 'usb/a.md'), 'a');
     const host = new Host(scratch.path);
@@ -477,7 +499,7 @@ void test.each(['usb', 'usb/**'], (exclude) =>
       mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
       await using machine = await openMounts(scratch.path);
       const folder = join(machine.path, 'f');
-      const disk = machine.disk('usb');
+      const disk = await machine.disk('usb');
       disk.mount('f/usb');
       writeFileSync(join(folder, 'usb/a.md'), 'a');
       const host = new Host(scratch.path);
@@ -507,8 +529,8 @@ test(
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
     const cache = join(folder, 'data/cache');
-    const outer = machine.disk('outer');
-    const inner = machine.disk('inner');
+    const outer = await machine.disk('outer');
+    const inner = await machine.disk('inner');
     outer.mount('f/data');
     mkdirSync(cache);
     inner.mount('f/data/cache');
@@ -534,7 +556,7 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const usb = join(machine.path, 'f/usb');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     disk.mount('f/usb');
     writeFileSync(join(usb, 'a.md'), 'a');
     const host = new Host(scratch.path);
@@ -566,11 +588,13 @@ test(
     await using machine = await openMounts(scratch.path);
     const below = join(machine.path, 'f');
     const itself = join(machine.path, 'g');
-    const places = ['f/usb', 'g'].map((at) => ({
-      at,
-      full: machine.disk(`full-${at.length}`),
-      empty: machine.disk(`empty-${at.length}`),
-    }));
+    const places = [];
+    for (const at of ['f/usb', 'g'])
+      places.push({
+        at,
+        full: await machine.disk(`full-${at.length}`),
+        empty: await machine.disk(`empty-${at.length}`),
+      });
     for (const { at, full } of places) {
       full.mount(at);
       writeFileSync(join(machine.path, at, 'a.md'), at);
@@ -607,8 +631,8 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const usb = join(machine.path, 'f/usb');
-    const outer = machine.disk('outer');
-    const inner = machine.disk('inner');
+    const outer = await machine.disk('outer');
+    const inner = await machine.disk('inner');
     outer.mount('f/usb');
     mkdirSync(join(usb, 'card'));
     writeFileSync(join(usb, 'a.md'), 'a');
@@ -642,8 +666,8 @@ test(
     mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const cache = join(machine.path, 'f/data/cache');
-    const outer = machine.disk('outer');
-    const inner = machine.disk('inner');
+    const outer = await machine.disk('outer');
+    const inner = await machine.disk('inner');
     outer.mount('f/data');
     writeFileSync(join(machine.path, 'f/data/a.md'), 'a');
     const host = new Host(scratch.path);
@@ -682,8 +706,8 @@ test(
     mkdirSync(join(scratch.path, 'f'));
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    const itself = machine.disk('itself');
-    const inner = machine.disk('inner');
+    const itself = await machine.disk('itself');
+    const inner = await machine.disk('inner');
     itself.mount('f');
     writeFileSync(join(folder, 'a.md'), 'a');
     const host = new Host(scratch.path);
@@ -714,7 +738,7 @@ test(
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'media');
     const usb = join(folder, 'usb');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     disk.mount('media/usb');
     writeFileSync(join(usb, 'a.md'), 'a');
     const host = new Host(scratch.path);
@@ -746,8 +770,8 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const card = join(machine.path, 'f/usb/card');
-    const outer = machine.disk('outer');
-    const inner = machine.disk('inner');
+    const outer = await machine.disk('outer');
+    const inner = await machine.disk('inner');
     outer.mount('f/usb');
     mkdirSync(card);
     inner.mount('f/usb/card');
@@ -778,8 +802,8 @@ test(
     mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const cache = join(machine.path, 'f/data/cache');
-    const outer = machine.disk('outer');
-    const empty = machine.disk('empty');
+    const outer = await machine.disk('outer');
+    const empty = await machine.disk('empty');
     outer.mount('f/data');
     mkdirSync(cache);
     writeFileSync(join(cache, 'a.md'), 'a');
@@ -814,8 +838,8 @@ test(
       files: { 'f/data/cache/a.md': 'a' },
     });
     await using machine = await openMounts(scratch.path);
-    const outer = machine.disk('outer');
-    const inner = machine.disk('inner');
+    const outer = await machine.disk('outer');
+    const inner = await machine.disk('inner');
     const host = new Host(scratch.path);
     const source = new DirectorySource({
       directories: [join(machine.path, 'f')],
@@ -847,7 +871,7 @@ test(
     });
     await using machine = await openMounts(scratch.path);
     const refused = join(machine.path, 'f/usb/x');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     const host = new Host(scratch.path);
     const source = new DirectorySource({
       directories: [join(machine.path, 'f')],
@@ -876,7 +900,7 @@ test(
     });
     await using machine = await openMounts(scratch.path);
     const usb = join(machine.path, 'f/usb');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     // Mounts the disk once it reads the edited file, before the run lists the
     // folder x.
     class MountingParser extends TextDocumentParser {
@@ -913,7 +937,7 @@ test(
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const usb = join(machine.path, 'f/usb');
-    const disk = machine.disk('usb');
+    const disk = await machine.disk('usb');
     disk.mount('f/usb');
     mkdirSync(join(usb, 'x'));
     writeFileSync(join(usb, 'a.md'), 'a');
@@ -952,7 +976,8 @@ test(
     mkdirSync(join(scratch.path, 'f'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    machine.disk('far').mount('f');
+    const far = await machine.disk('far');
+    far.mount('f');
     for (const name of ['later.md', 'too-late.md'])
       writeFileSync(join(folder, name), name);
     const host = new Host(scratch.path);
