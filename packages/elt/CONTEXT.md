@@ -181,8 +181,16 @@ The text that `json(value, field)` of a shape gives for a value, as [RFC 8785](h
 _Avoid_: Serialized value, JSON string (a JSON string is one scalar of JSON)
 
 **Evolve**:
-The destination changes a stored target in place to the new fields of its stream, and keeps its rows.
+The destination changes a stored target in place to the new fields of its stream, and keeps its rows. In the SQL destinations, SQLite, Postgres and SQL Server, a column that the stream no longer has is not dropped: it stays in the target as a kept column ([SQLite test](../destinations/sqlite/src/kept-columns.test.ts), [Postgres test](../destinations/postgresql/src/kept-columns.test.ts), [SQL Server test](../destinations/sqlserver/src/kept-columns.test.ts), #10386).
 _Avoid_: Migrate, rebuild
+
+**Kept column**:
+A column that a target stores and its stream no longer has, other than the destination's own columns, such as `loaded_at`. `keptColumns` gives the kept columns by their stored names, in stored order ([test](./src/kept-columns.test.ts), #10386).
+_Avoid_: Dropped column (the target still stores it), internal column (the destination's own)
+
+**Returning column**:
+A column that the stream declares and the target stores, but that the stored reader view does not show, because the target kept it while the stream did not have it. `keptColumns` gives the returning columns by their declared names, and gives none when no reader view is stored ([test](./src/kept-columns.test.ts), #10386).
+_Avoid_: New column (the target does not store it yet), kept column (the stream does not have it)
 
 **Reload**:
 A stream starts again in a hidden target. The hidden target takes the place of the target when the stream ends with no failure.

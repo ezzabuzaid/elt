@@ -262,14 +262,16 @@ The shape of a stream is its fields and their types, and its declarations. The f
 
 - **Changed fields** (added, removed, a new type, nullable or required) keep the checkpoint and the rows of the copy. Before the copy reads, a SQL destination evolves the stored target to the new shape, in place, as the direct-load destinations of Airbyte [alter a table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/component/TableSchemaEvolutionClient.kt#L59-L111):
   - An added column is NULL on the rows that loaded before it.
-  - The destination drops a removed column.
+  - A column that the stream no longer has stays in the raw table with its values, as a **kept column**, and the reader view shows only the columns of the stream (#10386). A row that a record replaces gets NULL in it. Four destinations of Airbyte stopped this drop in July and August 2026: [Snowflake](https://github.com/airbytehq/airbyte/pull/82272), [Postgres](https://github.com/airbytehq/airbyte/pull/82273), [Redshift](https://github.com/airbytehq/airbyte/pull/82274) and [Databricks](https://github.com/airbytehq/airbyte/pull/82275). Three still drop the column: [ClickHouse](https://github.com/airbytehq/airbyte/blob/ab668d2438f7cbf1a170860bb70e6c143c0c05ff/docs/integrations/destinations/clickhouse.md#schema-evolution), [BigQuery](https://github.com/airbytehq/airbyte/blob/ab668d2438f7cbf1a170860bb70e6c143c0c05ff/airbyte-integrations/connectors/destination-bigquery/src/main/kotlin/io/airbyte/integrations/destination/bigquery/write/typing_deduping/direct_load_tables/BigqueryDirectLoadNativeTableOperations.kt#L337) and [SQL Server](https://github.com/airbytehq/airbyte/blob/ab668d2438f7cbf1a170860bb70e6c143c0c05ff/airbyte-integrations/connectors/destination-mssql/src/main/kotlin/io/airbyte/integrations/destination/mssql/v2/MSSQLQueryBuilder.kt#L288-L298).
+  - A **returning column** is a kept column that the stream declares again. With the same type and shape, readers see its stored values again, and it is NULL in the rows that a run wrote without it, until a run sends them again. With another type or shape, it is empty in each stored row: the destination converts none of its old values, and none of them fails the copy. The tests are in `kept-columns.test.ts` of [SQLite](../destinations/sqlite/src/kept-columns.test.ts), [Postgres](../destinations/postgresql/src/kept-columns.test.ts) and [SQL Server](../destinations/sqlserver/src/kept-columns.test.ts).
+  - The destination knows a returning column by its stored [name](#names), not by its field. For example, the field `unit price` leaves the stream, and later a new field `unit-price` arrives. Both have the stored name `unit_price`. When the type and shape are the same, the new field shows the values of the old field in each row that no run sends again.
   - The destination converts a scalar column with a new scalar type.
   - A stored value that the new type cannot hold fails the copy with a `StoredRowsRefusedError` whose `refusal` is `'type'`. The error names the column. The table and the checkpoint stay as they were. Clear the copy to load it again, or change the stream so that the value fits. The exception is a stream that declares `listsEveryRow`, in a mode other than `append`: its upstream holds every row that the copy keeps, so the destination loads the stream again into a [hidden target](#resets) of the new shape. The checkpoint starts over, and the hidden target takes the place of the target when the stream ends ([ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)).
   - A SQL destination never converts a list, a struct or an open object whose shape changed, or a scalar that became one of them, or the reverse. Examples are a list whose items become text, a struct that gains a field, and a list whose items may now be null. When a stored row holds a value of that column, the copy fails with the same `StoredRowsRefusedError`, whose `refusal` is `'type'`, also when the value would fit the new shape. The message gives both sides, for example `column parts is integer[] in the table, and is text[] in the stream`. A stream that declares `listsEveryRow` loads again as above, in a mode other than `append`.
   - A column that is NULL in every stored row takes any new shape, and the rows and the checkpoint stay. The tests are in `nested-values.test.ts` of [SQLite](../destinations/sqlite/src/nested-values.test.ts), [Postgres](../destinations/postgresql/src/nested-values.test.ts) and [SQL Server](../destinations/sqlserver/src/nested-values.test.ts).
   - The Parquet destination changes no file that it wrote. An added or a removed column shows only in the files after it, and an `append` takes only some changes of the type of a column, such as `integer` to `int64`: [its README](../destinations/parquet/README.md#errors) lists them, and any other change fails with the same error ([its ADR 0005](../destinations/parquet/docs/adr/0005-each-file-keeps-the-columns-it-was-written-with.md)).
   - Rows that the upstream does not hold now stay. Examples are notifications that the upstream forgot, or activity that expired.
-- **An overwrite** (`overwrite` or `overwrite_dedup`) replaces all rows in all cases. The Parquet destination writes a new file and renames it over the old one. In a SQL destination the stored target thus reloads into a [hidden target](#resets) of the new shape. The hidden target takes the place of the target when the stream ends. The truncate syncs of Airbyte also [load a new table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/table/directload/DirectLoadTableStreamLoader.kt#L222-L246), and they do not alter a table that holds the rows of an earlier sync.
+- **An overwrite** (`overwrite` or `overwrite_dedup`) replaces all rows in all cases. The Parquet destination writes a new file and renames it over the old one. In a SQL destination the stored target thus reloads into a [hidden target](#resets) of the new shape. The hidden target takes the place of the target when the stream ends. It has only the columns of the stream, so no kept column stays. The truncate syncs of Airbyte also [load a new table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/table/directload/DirectLoadTableStreamLoader.kt#L222-L246), and they do not alter a table that holds the rows of an earlier sync.
 - **A new field gets values from the source**, because the copy resumes from its checkpoint:
   - A snapshot diff emits again each record whose fields changed, because its fingerprint changed.
   - A cursor source whose cursor does not see a new column must record in its state the fields that it read. When a field is added, it reads all rows again, as the [SQL Server source](../sources/microsoft/sql-server/README.md) does. Airbyte leaves this to a [backfill](https://github.com/airbytehq/airbyte-platform/blob/090c5e993543735758a60184546fe87354af3d32/airbyte-commons-worker/src/main/kotlin/io/airbyte/workers/helper/BackfillHelper.kt#L100) setting that clears the state.
@@ -331,7 +333,7 @@ The greatest cursor wins:
 - Each value of a `date`, `date-time`, `date-time-local` or `time-local` field has the same width, so its byte order is its time order.
 - The destination validates each observation, also a version that loses.
 
-Each property of a stream has one of four kinds of field schema, which nest in each other at any depth (#10098):
+Each property of a stream has one of four kinds of field schema, which nest in each other at any depth (#10098, [ADR 0057](./docs/adr/0057-a-field-schema-is-recursive-a-struct-has-exactly-its-declared-keys-and-a-changed-inner-shape-refuses-the-stored-rows.md)):
 
 | Kind        | Field schema                                                                | Value                                                |
 | ----------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
@@ -924,10 +926,10 @@ protected override async *extract(configuration, state, partition) {
 }
 ```
 
-`Source.read` calls `extract` one time for each partition, in the listed order, and keeps the state of each partition apart. The checkpoint is `{ partitions: [{ partition, state }] }`, and the library owns it. Each time that a partition saves a checkpoint, the library emits the full envelope: the new state of that partition and the latest state of each other listed partition. Thus each partition commits when it is complete.
+`Source.read` calls `extract` one time for each partition, in the listed order, and keeps the state of each partition apart. Each partition has a [checkpoint](#checkpoints) of its own, whose key holds the scope of the partition. A `STATE` that `extract` yields for a partition commits the checkpoint of that partition only. Thus a partition that is not read yet, or that fails, keeps the checkpoint that it had ([test](./src/index.test.ts)).
 
 - **New partition:** it gets `null` and starts from the normal start of the source, for example a backfill of the full history. The other partitions resume.
-- **Removed partition:** it leaves the next checkpoint. Its rows stay. When a later read lists it again, it starts from `null`.
+- **Removed partition:** it loses its checkpoint and its map states after the first checkpoint that the stream commits. Its rows stay. When a later read lists it again, it starts from `null`.
 - **Identity:** the list of partitions is not part of the source identity or of the checkpoint stream. Thus a partition that you add or remove never invalidates the checkpoints of the others: each partition has its own.
 - **Rows:** each record and each `DELETE` key must hold the values of its partition. A row that names a different partition, or no partition, fails that partition. The `partitionKey` fields are members of the `primaryKey` of the stream, so the key of a deduplicating copy always has them.
 - **Failures:** as in Airbyte, a partition that fails does not stop the others in an incremental read. The rows of that partition after its last checkpoint are discarded, and it keeps its saved state. Thus the next run tries it again from there. The other partitions commit and move forward. The copy then reports the failed partitions, and the run fails and names each one. elt never skips a failed partition without a report.
@@ -1763,12 +1765,14 @@ class Chunks extends UniformRule<
 
 A column with no value is `NULL`. SQLite keeps a vector as the bytes of `toSql` of `@zukhruf/vectors/sqlite`: float32 values, little-endian. Postgres keeps it as a `vector(n)` of pgvector, and sends it as the text of `toSql` of the npm package `pgvector` (55bb5503). SQL Server keeps it as a `VECTOR(n)` of float32 values, of at most 1,998 dimensions, and sends it as the JSON text of `toSql` of `@zukhruf/vectors/sqlserver`. A value that does not fit its column is a rule failure of its input, with an error that names the column: an integer that is not a safe integer, or a vector of other dimensions than its column, with both counts. A `Vector` holds only finite values, so a vector with `NaN` or `Infinity` fails in the rule, where the rule makes it.
 
-Two rules exist:
+Two rules that give one output for each input exist:
 
 | Rule                                            | Package            | Input                                                      | Output                                                                                                                                               |
 | ----------------------------------------------- | ------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DocumentText({ parser, files, column })`       | `@eltjs/elt`       | the ref in `column`, which the `FileStorage` `files` opens | `content`, the text that a `DocumentParser` reads. The rule identity is the parser of the format of the file                                         |
 | `Embedding({ model, dimensions, key, fields })` | `@eltjs/embedding` | the text of `fields`, with a line break between them       | `vector`, a vector column of `dimensions`, from an AI SDK embedding model. The rule identity is the provider, the id of the model and the dimensions |
+
+One [table rule](#write-a-table-rule) exists: `Chunking({ tokenizer, maxTokens, overlapTokens, key, fields })` of [`@eltjs/chunking`](../chunking/README.md). Its input is the text of `fields`, with a line break between them. Its parts are the chunks of that text, each with its `text`, `tokens`, `start` and `end`.
 
 `rowText(row, fields)` gives the text of `fields` of a loaded row, with a line break between them, as `Embedding` and `Chunking` read it. A field that has no text, or only white space, is not in it. A row with no text in any field gives `null`. A rule of your own can read its input with it.
 
@@ -1949,6 +1953,10 @@ The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, 
 | agent-backlog, its search (`packages/search`)                                                               | `BacklogSearch` builds a `Pipeline` over an `IterableSource` whose `items` stream gives `changes`, with a `Vectorizer` in `derived` (`src/backlog-search.ts`)                                                                                                                                                                                                                                         | agent-backlog commit `3c5e6be` (#7994), which gave the pipeline its `admission`                                                                                                                               |
 | agent-backlog, its coding agent sessions (`packages/coding-agent-sessions`)                                 | `CodingAgentSessionsSource` extends `Source`, and copies the sessions, the steps and the tool calls of a trajectory store (`src/coding-agent-sessions-source.ts`)                                                                                                                                                                                                                                     | agent-backlog commit `765e15c` (#9067)                                                                                                                                                                        |
 | agent-backlog, its evaluation datasets (`apps/eval/dataset-builder`)                                        | `Pipeline`, `Connection` and `Copy` over a `SQLiteSource` and the sessions source, and `ComputedDataset`s with a `RowRule` (`src/gold/duplicate-judge/tickets.ts`) and a `UniformTableRule` (`src/silver/backlog-searches.ts`)                                                                                                                                                                        | agent-backlog commits `c9a0b6a` (#9779), its first `RowRule`s, and `060a420`, which added the one in `tickets.ts`                                                                                             |
+| google-tasks (agent-plugin `apps/personal/cli/google-tasks`)                                                | `TaskSearch` builds a `Pipeline` over an `IterableSource` whose `tasks` stream gives a `snapshot`, with a `Vectorizer` in `derived` (`src/search/task-search.ts`)                                                                                                                                                                                                                                     | agent-plugin commit `90b4253` (#6873), which brought google-tasks into that repository                                                                                                                        |
+| memory-curator (agent-plugin `apps/personal/skills/memory-curator`)                                         | `MemoryIndex` builds a `Pipeline` over an `IterableSource` whose `memories` stream gives a `snapshot`, with a `Vectorizer` in `derived` (`memory/retrieval/memory-index.ts`)                                                                                                                                                                                                                          | agent-plugin commit `97c17ed` (#7497), which replaced its hand-written retriever                                                                                                                              |
+| agent-backlog, its search evaluation (`apps/eval/search`)                                                   | `CollectionIndexes` builds a `Pipeline` over an `IterableSource` whose `documents` stream gives a `snapshot`, with a `Vectorizer` in `derived` (`src/indexing/collection-index.ts`)                                                                                                                                                                                                                   | agent-backlog commit `8eee3fe` (#8172), which replaced its promptfoo eval                                                                                                                                     |
+| april (`packages/bridge`)                                                                                   | `TaskSearch` builds a `Pipeline` over an `IterableSource` whose `tasks` stream gives a `snapshot`, with a `Vectorizer` in `derived` (`src/task-search.ts`). It uses an older version from npm (`@eltjs/elt` `^0.13.39`), and gives its pipeline no `admission`                                                                                                                                        | april commit `69e0be6` (#5407)                                                                                                                                                                                |
 
 ## The same concepts in other systems
 
@@ -2840,6 +2848,11 @@ type DatasetIndex<Ordinary extends string, Build extends object> =
     } & Build);
 type VectorMetric = 'cosine' | 'euclidean' | 'dot';
 type ReloadMode = 'load' | 'create' | 'evolve' | 'reload' | 'continue';
+// A target fits when it stores each declared column as declared, each other column
+// that is not the destination's own is nullable, and its reader view, if one is
+// stored, shows exactly the stream's columns and loaded_at. So a kept column makes a
+// target stale only until the reader view is made again without it. A hidden target
+// fits only with exactly the declared columns.
 type StoredFit = 'missing' | 'stale' | 'fits';
 function reloadMode(options: {
   readonly reloading: boolean;
@@ -2864,6 +2877,7 @@ abstract class Identifiers {
   protected abstract readonly maxBytes: number;
   protected abstract readonly ownColumns: readonly string[];
   abstract key(name: string): string;
+  owns(name: string): boolean; // a column of the destination itself: one of ownColumns, or a name that starts with _elt_
   columns<Column extends { readonly field: string }>(
     columns: readonly Column[],
   ): readonly (readonly [Column, string])[];
@@ -2938,6 +2952,19 @@ function changedShapes(
   stored: Iterable<StoredColumnShape>,
   identifiers: Identifiers,
 ): ReadonlyMap<string, string>;
+type KeptColumns = {
+  readonly kept: readonly string[]; // stored names, in stored order, without the destination's own
+  readonly returning: ReadonlySet<string>; // declared names
+};
+// The kept columns of a table, and its returning columns: the declared columns that the
+// table stores and its reader view does not show. shown is the columns of the stored
+// reader view, or null when none is stored: then no column is returning.
+function keptColumns(
+  declared: readonly { readonly name: string }[],
+  stored: Iterable<{ readonly name: string }>,
+  shown: readonly string[] | null,
+  identifiers: Identifiers,
+): KeptColumns;
 // targetFileReads, requireDescribed, deduplicationColumns and describeTarget,
 //   with DeduplicationColumns, DescribedColumn and TargetDescription.
 ```
@@ -3009,6 +3036,7 @@ One use case each, with a full program that you can run:
 - [ADR 0054](./docs/adr/0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md): a clear empties the target in the transaction that resets its checkpoint.
 - [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md): the status of a connection regards only the streams that it copies now.
 - [ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md): each pass that starts ends once, also when its history cannot record it.
+- [ADR 0057](./docs/adr/0057-a-field-schema-is-recursive-a-struct-has-exactly-its-declared-keys-and-a-changed-inner-shape-refuses-the-stored-rows.md): a field schema is recursive, a struct has exactly its declared keys, and a changed inner shape refuses the stored rows.
 
 ## Development
 
@@ -3053,6 +3081,7 @@ src/core/
   destination.ts        Destination and Load: the port of each destination
   writer.ts             Writer and Stage: how a destination loads one stream; TargetOwnedError
   reload-mode.ts        reloadMode: load, make, evolve or reload a target; afterRefusal: reload or fail after an evolve refuses the stored rows
+  kept-columns.ts       keptColumns: the kept columns of a table, and its returning columns
   reloads.ts            Reloads: what an open reload reloads, the whole stream or some partitions
   snapshot.ts           diffSnapshot and diffGroupedSnapshot
   snapshot-indexes.ts   the snapshot indexes that a connection keeps from one pass to the next
@@ -3060,7 +3089,7 @@ src/core/
   partition.ts          Partition, and the checks of the partitions of a stream
   copy-position.ts      what a checkpoint holds for one partition
   lossless-json.ts      lossless and wellFormed: the checks of a value that is stored as JSON
-  identifiers.ts        Identifiers: the naming rule, and the name of a reader view
+  identifiers.ts        Identifiers: the naming rule, the name of a reader view, and which columns are the destination's own
   target.ts             Target, and targetFileReads: the checks of the columns a host declares
   schema-columns.ts     schemaColumns and requireDescribed: the columns of a stream's JSON Schema
   target-description.ts  describeTarget: the comments of a target and its columns
