@@ -49,8 +49,8 @@ class PassTables implements AsyncDisposable {
 // Tables whose rows are in Parquet files on this disk. A variant says which
 // tables there are, and which files each one has. What is the same for each
 // table format over Parquet is here: the fields come from the footers, a pass
-// reads only the files that changed, and the rows of a file that a table does not
-// have any more are deleted.
+// reads only the files that changed or whose fields change because of another
+// file, and the rows of a file that a table does not have any more are deleted.
 export abstract class ParquetSource extends Source<PassTables> {
   protected catalog = new Catalog([]);
   // A variant that waits for its files calls a MissingListedFileError transient
