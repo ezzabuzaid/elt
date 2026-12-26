@@ -274,7 +274,7 @@ The reverse also occurs. When the last root had files of its own, and another fo
 
 ## Extend the source with tables of your own
 
-A **table** is a set of Parquet files whose rows are one stream. `ParquetSource` is the abstract base class for a source over such tables. It finds the fields in the footers. In an incremental copy, it reads only the rows of the files that changed. It deletes the rows of the files that a table does not have any more. Your class says which tables there are. `ParquetFilesSource` is such a class, with one table for each list of globs.
+A **table** is a set of Parquet files whose rows are one stream. `ParquetSource` is the abstract base class for a source over such tables. It finds the fields in the footers. In an incremental copy, it reads the rows of only the files that changed and of the files [whose fields change because of another file](#load-only-what-changed). It deletes the rows of the files that a table does not have any more. Your class says which tables there are. `ParquetFilesSource` is such a class, with one table for each list of globs.
 
 In this example, a file `splits.json` names the Parquet files and gives each one a split. One file is in two splits, so the split is a key partition. The program uses the folder `exports` of [Use it](#use-it). It loads the files, takes one file out of the list, and loads again. It also imports from the SDK (`npm install @eltjs/sdk-parquet-files`):
 
