@@ -1604,7 +1604,8 @@ A source also tells how current the upstream of each stream is, with `currentAsO
 
 Each source tells its answer in its README. Most sources answer `null`. These answer with a time:
 
-- [Notes](../sources/apple/notes/README.md#watch), [WhatsApp](../sources/whatsapp/desktop/README.md#watching) and [Safari](../sources/apple/safari/README.md#how-current-the-streams-are): the last write of the store while the app is closed, because only the app syncs it.
+- [Notes](../sources/apple/notes/README.md#watch): the last write of the store while the app is closed, because only the app syncs it.
+- [WhatsApp](../sources/whatsapp/desktop/README.md#watching), [Safari](../sources/apple/safari/README.md#how-current-the-streams-are), the [Chromium browsers](../sources/chromium/browser/README.md#watch-and-currency), [Arc](../sources/arc/desktop/README.md#sync) and [Dia](../sources/dia/desktop/README.md#how-current-a-stream-is): the last write of the app to any of the stores that only it writes, while the app is closed. While the app runs, they answer `null`.
 - [Slack](../sources/slack/desktop/README.md#watching), [Teams](../sources/microsoft/teams/README.md#watching) and [Mail](../sources/apple/mail/README.md#watching): always the last write of the store.
 - [Wallet](../sources/apple/wallet/README.md#changes-and-deletions): the last iCloud fetch of passd.
 

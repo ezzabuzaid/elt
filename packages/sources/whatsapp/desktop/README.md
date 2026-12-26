@@ -198,7 +198,7 @@ Statuses expire by `timestamp` (see expiring upstreams in [elt](../../../elt/REA
 
 - A watch polls the `data_version` of each store every second. `data_version` changes with each commit that WhatsApp makes. A change wakes only the streams of the store that changed.
 - A store that WhatsApp makes while the watch runs reads as missing until it appears. When it appears, it wakes its streams.
-- While WhatsApp runs, the source gives no `currentAsOf`: the stores are current when the source reads them. While WhatsApp is closed, each stream is current only as of the last write of its store.
+- While WhatsApp runs, the source gives no `currentAsOf`: the stores are current when the source reads them. While WhatsApp is closed, each stream is current only as of the last write of WhatsApp to any store that only the app writes. `LocalKeyValue.sqlite` does not count, because the notification extension of WhatsApp writes it while the app is closed.
 
 ## Limitations
 

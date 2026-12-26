@@ -68,6 +68,10 @@ _Avoid_: Error alone (an error is what a run hands out), retry
 A visit that answered 404 or 410, or the third failed visit since the last visit that succeeded and each failed visit after it. The crawl asks the URL again one day later, and half again as long after each later gone visit, to at most 90 days. A gone URL is never dropped ([ADR 0008](./docs/adr/0008-a-failure-has-a-lifecycle.md)).
 _Avoid_: Dead, deleted, removed
 
+**Reason**:
+Why the crawl could not read the URL of an error, told by the last request for the URL: the site answered and the crawl could not use the answer (`http-status`, `too-many-redirects`, `incomplete-response`, `parse-failed`), a connection opened and no response came (`no-response`), no connection opened (`connection-failed`), or the crawl cannot tell (`unknown`) ([ADR 0015](./docs/adr/0015-an-error-of-the-crawl-says-why-the-url-was-not-read.md)).
+_Avoid_: Cause (the cause is the error that was thrown), status (only an answer has one), unreachable (the word of a host, which decides it for a site)
+
 **Body digest**:
 The SHA-256 of the last body that a download of a URL got. A failed visit, a gone visit and a 304 keep it, so the next download compares with it. A redirect keeps none.
 _Avoid_: Hash, fingerprint (a fingerprint is the web source's), signature

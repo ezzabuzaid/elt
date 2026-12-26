@@ -14,6 +14,7 @@ export {
   OriginBlocked,
   crawlChannels,
 } from './crawl-channels.ts';
+export { type CrawlErrorReason } from './crawl-error-reason.ts';
 export { FixedRevisit } from './fixed-revisit.ts';
 export { HintRevisit } from './hint-revisit.ts';
 export { IntervalRevisit } from './interval-revisit.ts';

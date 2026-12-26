@@ -13,6 +13,10 @@ import {
   type Errored,
   crawlChannels,
 } from './crawl-channels.ts';
+import {
+  type CrawlErrorReason,
+  requestErrorReason,
+} from './crawl-error-reason.ts';
 import { OriginLane } from './origin-lane.ts';
 import type {
   CrawlClock,
@@ -56,14 +60,22 @@ export class CrawlError extends Error {
   readonly url: string;
   /** The URL is a page the crawl would have handed back, not a starting URL or a document such as a sitemap. */
   readonly page: boolean;
+  /** Why the crawl could not read the URL. */
+  readonly reason: CrawlErrorReason;
 
-  constructor(url: string, cause: unknown, page: boolean) {
+  constructor(
+    url: string,
+    cause: unknown,
+    page: boolean,
+    reason: CrawlErrorReason,
+  ) {
     super(
       `Crawl could not read ${url}: ${Error.isError(cause) ? cause.message : String(cause)}`,
       { cause },
     );
     this.url = url;
     this.page = page;
+    this.reason = reason;
   }
 }
 
@@ -895,6 +907,7 @@ class CrawlRun implements Crawl {
                   page,
                   errorResponse?.url ?? entry.url,
                   cause,
+                  requestErrorReason(cause),
                 );
           continue;
         }
@@ -930,6 +943,7 @@ class CrawlRun implements Crawl {
             `${origin} answered ${statusCode}, so the crawl requests nothing there until ${new Date(until).toISOString()}`,
             { cause: new HTTPError(response) },
           ),
+          { kind: 'http-status', status: statusCode },
         );
         continue;
       }
@@ -1000,7 +1014,10 @@ class CrawlRun implements Crawl {
       if (failed && !tolerated) {
         yield gone
           ? this.#goneEntry(entry, [])
-          : this.#failure(entry, page, response.url, new HTTPError(response));
+          : this.#failure(entry, page, response.url, new HTTPError(response), {
+              kind: 'http-status',
+              status: statusCode,
+            });
         continue;
       }
       const type =
@@ -1065,7 +1082,10 @@ class CrawlRun implements Crawl {
         } catch (cause) {
           signal.throwIfAborted();
           named.push(null);
-          yield this.#failure(entry, false, entry.url, cause);
+          yield this.#failure(entry, false, entry.url, cause, {
+            kind: 'parse-failed',
+            status: statusCode,
+          });
         }
       }
       signal.throwIfAborted();
@@ -1125,6 +1145,7 @@ class CrawlRun implements Crawl {
         new Error(`More than ${maxRedirects} redirects`, {
           cause: new HTTPError(response),
         }),
+        { kind: 'too-many-redirects', status: response.statusCode },
       );
     }
     // A redirect is its own outcome, as Nutch's STATUS_FETCH_REDIR_TEMP and
@@ -1445,6 +1466,7 @@ class CrawlRun implements Crawl {
           `${origin} could not give its robots.txt (${Error.isError(rules.cause) ? rules.cause.message : String(rules.cause)}), so the crawl requests nothing there until ${new Date(rules.until).toISOString()}`,
           { cause: rules.cause },
         ),
+        requestErrorReason(rules.cause),
       ),
     };
   }
@@ -1586,10 +1608,11 @@ class CrawlRun implements Crawl {
     page: boolean,
     url: string,
     cause: unknown,
+    reason: CrawlErrorReason,
   ): CrawlFailure {
     return {
       ...this.#location(entry),
-      error: new CrawlError(url, cause, page),
+      error: new CrawlError(url, cause, page, reason),
     };
   }
 
