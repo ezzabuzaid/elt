@@ -14,7 +14,7 @@ const { models, problems } = await new SpeechModels({
   clock: globalThis,
   env: process.env,
 }).list(AbortSignal.timeout(60_000));
-// models: [{ id, title, configuration }, ...]
+// models: [{ id, title, source, configuration }, ...]
 // problems: [{ kind: 'spotlight-off', discoverer: 'spotlight', volume }, ...]
 ```
 
@@ -34,6 +34,7 @@ Spotlight does not index `~/.cache`, and a Mac can turn its indexing off. A file
 - A whisper.cpp model counts (the `ggml` format, read from the file's first bytes).
 - A model is one file, known by its device and inode. Two copies of one model are two models.
 - The id of a model is the first name that the inventory gives it, its store and its id in that store: `Hugging Face:handy-computer/cohere-transcribe-03-2026-gguf:Q8_0`, `Hugging Face:ggerganov/whisper.cpp:small.en`, `Hex:ggml-large-v3-turbo`, `Spotlight:ggml-base.en`. The configuration's `name` is the id.
+- The source of a model is the source of that first name: the store that keeps the model, such as `Hugging Face` or `Hex`, or `Spotlight` when only Spotlight found the file. Read it from `source`, not from the id: a source can have a colon in its name.
 - The title is the name in the catalog, else the name in the GGUF, else the file name.
 - Only Cohere Transcribe Arabic gets a language: Arabic. Told Arabic, it also writes English as spoken.
 - The models are sorted by title.
