@@ -182,21 +182,22 @@ export class HTMLExtraction extends Extraction {
       (post) => !posts.some((other) => other !== post && other.contains(post)),
     );
     const markedPost = outermostPosts.length === 1;
+    // Declared content boundaries can contain editorial asides, embedded posts
+    // and short sections, which these cleanups take for clutter.
+    const unmarked =
+      !markedPost &&
+      !dom.window.document.querySelector(
+        'article, main, [role="article"], [role="main"]',
+      );
     const extracted = await Defuddle(
       dom.serialize(),
       dom.window.document.baseURI,
       {
         contentSelector: markedPost ? postSelector : undefined,
-        // Declared content boundaries can contain editorial asides.
-        removeExactSelectors:
-          !markedPost &&
-          !dom.window.document.querySelector(
-            'article, main, [role="article"], [role="main"]',
-          ),
+        removeExactSelectors: unmarked,
+        removeLowScoring: unmarked,
         // Class-name substrings such as "frontMatter" can contain article prose.
         removePartialSelectors: false,
-        // Keep linked title rows within a post; score clutter on unmarked pages.
-        removeLowScoring: !markedPost,
         // Preserve the publisher's inline punctuation and code formatting.
         standardize: false,
         useAsync: false,

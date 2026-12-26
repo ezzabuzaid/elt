@@ -50,6 +50,56 @@ test('editorial asides retain explanations and contributor lists inside an artic
   assert.doesNotMatch(article.textContent, /exclusive offers/);
 });
 
+test('an article keeps the posts embedded in it, with their links', async (t) => {
+  // highagency.com's markup, trimmed: X's own embed code under a heading of the article.
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<html><head><title>High Agency in 30 Minutes</title></head><body><article>
+      <h1>High Agency in 30 Minutes</h1>
+      <p>High agency is one of those ideas that you know when you see it. Before the definition, this essay shows it in a question, in a photograph and in the lives of the people who had the most of it.</p>
+      <p>The two brothers ran a bicycle shop far away from any wind. They wrote to the weather bureau, picked the place with the strongest steady wind in the country, and moved their experiments to that beach for every season until the machine flew.</p>
+      <h3><strong>4. The Most High Agency Person You've Never Heard Of</strong></h3>
+      <div class="w-embed w-script"><div style="display: flex; justify-content: center; width: 100%;"><blockquote class="twitter-tweet"><p lang="en" dir="ltr">Who is the most high-agency person you&#39;ve never heard of?<br><br>Rudolf Vrba.<br><br>Meet the man who saved 200,000 lives from the Nazis: <a href="https://t.co/jciFu8s7OE">pic.twitter.com/jciFu8s7OE</a></p>&mdash; George Mack (@george__mack) <a href="https://twitter.com/george__mack/status/1661426260327759902?ref_src=twsrc%5Etfw">May 24, 2023</a></blockquote><script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script></div></div>
+    </article></body></html>`);
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+    upstream.origin,
+    t.signal,
+  );
+  assert.ok(article);
+  assert.match(article.textContent, /Rudolf Vrba/);
+  assert.ok(
+    article.content.includes(
+      'href="https://twitter.com/george__mack/status/1661426260327759902',
+    ),
+  );
+});
+
+test('a legal page keeps the short sections that name its terms and its contact address', async (t) => {
+  // limerence.sh's markup, trimmed.
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<html><head><title>Terms of Service</title></head><body><main>
+      <h1>Terms of Service</h1>
+      <section><h2>Acceptance of Terms</h2><p>By accessing or using the service, you agree to be bound by these Terms of Service. If you do not agree to these terms, do not use our services.</p></section>
+      <section><h2>Use of Service</h2><p>The self-hosted version runs on your own infrastructure. You are responsible for its operation, its security and the backups of its data. You must follow the law that applies to you when you run it.</p>
+        <p>The hosted version runs on our infrastructure. We keep it available and secure with reasonable effort, but we cannot promise that it runs without interruption, and planned maintenance is announced a week before it starts.</p></section>
+      <section><h2>Changes to Terms</h2><p>We may update these terms from time to time.</p></section>
+      <section><h2>Contact</h2><p>For questions about these terms, contact us at <a href="mailto:legal@example.com">legal@example.com</a></p></section>
+    </main></body></html>`);
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+    upstream.origin,
+    t.signal,
+  );
+  assert.ok(article);
+  assert.match(article.textContent, /you agree to be bound by these Terms/);
+  assert.match(article.textContent, /We may update these terms/);
+  assert.match(article.textContent, /contact us at legal@example\.com/);
+});
+
 test('unmarked pages still exclude class-based navigation and advertising', async (t) => {
   await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
