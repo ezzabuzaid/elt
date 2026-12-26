@@ -6,6 +6,7 @@ import {
   type FailureType,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   refreshView,
 } from '@eltjs/elt';
 
@@ -149,12 +150,16 @@ export class View extends DerivedDataset<SQLiteTable> {
     earlier,
     clock,
     signal,
+    trigger,
   }: {
     readonly copies: readonly ConnectionCopy<SQLiteTable>[];
     readonly earlier: readonly DerivedDataset<SQLiteTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
+    // A view holds no rows, so it has none to remove after a clear.
+    if (trigger.kind === 'clear') return;
     using database = open(this.into.path, { timeout: busyTimeout });
     await refreshView({
       publish: async () => {

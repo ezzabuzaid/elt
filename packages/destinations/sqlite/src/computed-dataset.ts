@@ -36,7 +36,7 @@ import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, rawTable } from './sqlite-identifiers.ts';
-import { SQLiteLoad } from './sqlite-loads.ts';
+import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
 import {
   ruleColumnTypes,
@@ -335,6 +335,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       trigger,
       signal,
       log,
+      forget: async (inputs: ReadonlyMap<string, string>) =>
+        this.#forget(load, inputs),
     };
     const compute = this.#compute;
     if ('parts' in compute) {
@@ -369,6 +371,79 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       this.#history.name,
       ...('parts' in this.#compute ? this.#compute.parts.relations : []),
     ];
+  }
+
+  // Removes, for a clear, each row that was not made of an input of inputs,
+  // with its parts, in one commit that the history keeps nothing of, and each
+  // row that the history of the dataset still keeps. It expires each position
+  // before that commit, as the clear of a copy does.
+  #forget(
+    load: SQLiteLoad,
+    inputs: ReadonlyMap<string, string>,
+  ): ReadonlyMap<string, number> | null {
+    const { database } = load;
+    const key = quoteIdentifier(this.#compute.rule.key.name);
+    const stored = (name: string) =>
+      database
+        .prepare(
+          `SELECT "sql" FROM sqlite_schema WHERE "type" = 'table' AND lower("name") = lower(?)`,
+        )
+        .get(name)?.sql;
+    const holds = (name: string) =>
+      stored(name) !== undefined &&
+      database
+        .prepare(`SELECT 1 FROM ${quoteIdentifier(name)} LIMIT 1`)
+        .get() !== undefined;
+    return transaction(
+      database,
+      () => {
+        const made = this.#tables.filter(
+          ({ name }) => stored(name) !== undefined,
+        );
+        if (made.length === 0) return null;
+        // Tables of another declaration, which the next refresh makes again.
+        const fits = this.#tables.every(
+          ({ name, statement }) => stored(name) === statement,
+        );
+        const left = new Map<string, number>();
+        const gone: string[] = [];
+        if (fits)
+          for (const row of database
+            .prepare(
+              `SELECT ${key} AS "key", "input_hash", "status" FROM ${quoteIdentifier(this.#table)}`,
+            )
+            .iterate()) {
+            const status = String(row.status);
+            if (inputs.get(String(row.key)) === row.input_hash)
+              left.set(status, (left.get(status) ?? 0) + 1);
+            else gone.push(String(row.key));
+          }
+        const histories = [
+          this.#history.name,
+          ...('parts' in this.#compute ? [this.#compute.parts.history] : []),
+        ];
+        if (
+          fits
+            ? gone.length === 0 && !histories.some(holds)
+            : ![...made.map(({ name }) => name), ...histories].some(holds)
+        )
+          return left;
+        for (const { name } of made) {
+          const table = quoteIdentifier(name);
+          if (!fits) {
+            database.exec(`DELETE FROM ${table}`);
+            continue;
+          }
+          const remove = database.prepare(
+            `DELETE FROM ${table} WHERE ${key} = ?`,
+          );
+          for (const id of gone) remove.run(id);
+        }
+        expire(database, load.commit(), 'clear');
+        return left;
+      },
+      { mode: 'immediate' },
+    );
   }
 
   // Brings the table to its declaration, in the commit that keeps each row a

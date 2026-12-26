@@ -11,7 +11,7 @@ import {
   type InputLog,
   fromPosition,
 } from './computed-position.ts';
-import type { RefreshTrigger } from './derived-dataset.ts';
+import type { MakingTrigger, RefreshTrigger } from './derived-dataset.ts';
 import type { DerivedStatus } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import type { Rule, RuleColumns, RuleValues } from './rule.ts';
@@ -237,10 +237,23 @@ type PrepareOutputs<Row> = (
   reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
 ) => Promise<PreparedOutputs<Row>>;
 
+// Removes, for a clear, each stored row but those that were made of an input of
+// inputs, which has the hash of each input by its key. One commit removes the
+// rows and their parts, and forgets them: the history of the dataset keeps none
+// of its rows, and each position before that commit expires, as for the rows of
+// a copy that a clear empties (ADR 0023). It also forgets the rows that a
+// refresh before the clear moved into the history. Tables of another
+// declaration keep no row. Gives how many rows of each status stay, or null
+// when no refresh made the dataset yet; then it makes nothing.
+type ForgetOutputs = (
+  inputs: ReadonlyMap<string, string>,
+) => Promise<ReadonlyMap<string, number> | null>;
+
 type Refresh<Compute, Row, Logged extends InputLog, E extends Engine> = {
   readonly rule: Compute;
   readonly rows: InputRows;
   readonly prepare: PrepareOutputs<Row>;
+  readonly forget: ForgetOutputs;
   readonly status: DerivedStatus;
   readonly trigger: RefreshTrigger;
   readonly signal: AbortSignal | undefined;
@@ -293,6 +306,9 @@ type TableRuleRefresh<
 // takes that row, also when that key's input is gone or changes in the same
 // refresh, and the rule makes each other input once for all its keys (ADR
 // 0039).
+// For a clear it only removes the rows whose input is gone or changed. It asks
+// the rule for no output and no identity, so a model that cannot be reached
+// does not keep the rows (ADR 0063).
 export async function refreshComputed<
   Input,
   Logged extends InputLog,
@@ -300,28 +316,75 @@ export async function refreshComputed<
 >(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
-  const { log, rule, status, signal } = refresh;
+  const { log, rule, status, trigger, signal } = refresh;
   await status.record(
     async () => {
+      if (trigger.kind === 'clear') {
+        await forgetCleared(refresh);
+        return;
+      }
+      const making = { ...refresh, trigger };
       // With no change log, no position says that the rule is still the same.
       if (log === null)
-        await compare(refresh, {
+        await compare(making, {
           fingerprint: await rule.fingerprint(),
           same: false,
         });
       else
-        await fromPosition({ ...refresh, log }, (identified) =>
-          compare(refresh, identified),
+        await fromPosition({ ...making, log }, (identified) =>
+          compare(making, identified),
         );
     },
     { signal },
   );
 }
 
+// Removes each output whose input a clear took or changed. While a relation
+// that the dataset reads is gone, nothing tells what an output was made of, so
+// none stays.
+async function forgetCleared<Input, Logged extends InputLog, E extends Engine>({
+  rule,
+  rows,
+  forget,
+  status,
+}:
+  | RuleRefresh<Input, Logged, E>
+  | TableRuleRefresh<Input, Logged, E>): Promise<void> {
+  using inputs = new ReadInputs<Input>(rule);
+  const read = await inputs.fill(rows);
+  const hashes = new Map(
+    inputs.entries().map(({ key, input }) => [key, hashed(input)]),
+  );
+  const left = await forget(hashes);
+  if (left === null) return;
+  if (!read) {
+    await status.waiting();
+    return;
+  }
+  const kept = left.values().reduce((sum, count) => sum + count, 0);
+  await status.cleared({
+    ...counts(left, hashes.size),
+    pending: hashes.size - kept,
+  });
+}
+
+// The hash of an input, by which a refresh tells whether the stored row of its
+// key was made of it.
+function hashed(input: unknown): string {
+  return hash('sha256', JSON.stringify(input));
+}
+
+// A refresh that makes outputs, so one that no clear asked for.
+type Making<Of extends { readonly trigger: RefreshTrigger }> = Of & {
+  readonly trigger: MakingTrigger;
+};
+
 // Compares the outputs with every input. Gives whether it read the inputs,
 // which it does not while a relation that the dataset reads is gone.
 async function compare<Input, Logged extends InputLog, E extends Engine>(
-  refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
+  refresh:
+    | Making<RuleRefresh<Input, Logged, E>>
+    | Making<TableRuleRefresh<Input, Logged, E>>,
   identified: IdentifiedRule,
 ): Promise<boolean> {
   using inputs = new ReadInputs<Input>(refresh.rule);
@@ -350,8 +413,10 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
 // A TableRule is no Rule, so the kind of the rule gives the kind of the rows
 // that prepare takes.
 function ofTableRule<Input, Logged extends InputLog, E extends Engine>(
-  refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
-): refresh is TableRuleRefresh<Input, Logged, E> {
+  refresh:
+    | Making<RuleRefresh<Input, Logged, E>>
+    | Making<TableRuleRefresh<Input, Logged, E>>,
+): refresh is Making<TableRuleRefresh<Input, Logged, E>> {
   return refresh.rule instanceof TableRule;
 }
 
@@ -385,7 +450,7 @@ async function update<Input, Result, Row extends OutputHead>(
     readonly rule: Computes<Input, Result>;
     readonly prepare: PrepareOutputs<Row>;
     readonly status: DerivedStatus;
-    readonly trigger: RefreshTrigger;
+    readonly trigger: MakingTrigger;
     readonly signal: AbortSignal | undefined;
     readonly identified: IdentifiedRule;
   },
@@ -413,7 +478,7 @@ async function update<Input, Result, Row extends OutputHead>(
         await reads.go(async () => {
           // The caller's stop can come while the read waits for a place.
           if (signal?.aborted === true) return;
-          const inputHash = hash('sha256', JSON.stringify(input));
+          const inputHash = hashed(input);
           const answer = await rule.identity(input);
           addressed[index] = { key, inputHash, answer };
         });

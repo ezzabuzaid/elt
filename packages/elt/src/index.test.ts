@@ -4665,6 +4665,34 @@ class NotedTogether extends CompositeDataset<NamedTarget> {
   }
 }
 
+test('a clear asks each derived dataset once, in the order they read each other, to remove what it made, skips none below one that fails, and rejects with that one', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', { events, outcomes: ['transient'] });
+  const top = new Noted('top', { events, reads: () => [base] });
+  const connection = leftOnly('noted', new ContextSource());
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [connection],
+    derived: [top, base],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await pipeline.clear([]);
+  await assert.rejects(
+    pipeline.clear(connection.steps),
+    (error) => error instanceof DerivedDatasetError && error.dataset === 'base',
+  );
+  await pipeline.clear(connection.steps);
+
+  assert.deepEqual(events, [
+    'base failed',
+    'top clear',
+    'base clear',
+    'top clear',
+  ]);
+});
+
 // A clock that is at the time of a retry as soon as something waits for it, so a
 // run goes through its retries with no wait.
 function leapingClock() {

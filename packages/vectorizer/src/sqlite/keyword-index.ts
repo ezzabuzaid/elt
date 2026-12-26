@@ -10,6 +10,7 @@ import {
   type FailureType,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   knownReads,
 } from '@eltjs/elt';
 import {
@@ -160,9 +161,11 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
   override async refresh({
     clock,
     signal,
+    trigger,
   }: {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
     using database = open(this.into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
@@ -172,6 +175,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       clock,
     );
     const table = quoteIdentifier(this.name);
+    const index = quoteIdentifier(this.index);
     const parts = quoteIdentifier(this.#parts);
     await status.record(
       async () => {
@@ -193,6 +197,12 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
                   `DELETE FROM ${table} WHERE NOT EXISTS (SELECT 1 FROM ${parts} AS p WHERE p."source" = ${table}."source" AND p."seq" = ${table}."seq")`,
                 )
                 .run();
+              // FTS5 keeps the words of a deleted passage in its blocks until a
+              // merge drops them, and a clear leaves none.
+              if (trigger.kind === 'clear')
+                database.exec(
+                  `INSERT INTO ${index} (${index}) VALUES ('optimize')`,
+                );
               const row = database
                 .prepare(
                   `SELECT (SELECT count(*) FROM ${parts}) AS "inputs", (SELECT count(*) FROM ${table}) AS "computed"`,

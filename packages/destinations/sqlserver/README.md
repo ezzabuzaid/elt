@@ -465,6 +465,7 @@ A reading as of a position:
 - The position is a read-only key of the session context, so the reader cannot change it: a change fails with error 15664. Below the newest commit that the snapshot sees, the key holds the number of the position. At the newest commit, it holds the largest `bigint`, which reads each table as it is now, because a key with no value cannot be read-only ([ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)).
 - A reading fails with error 3961, which ends its transaction, when it reads an object whose metadata changed after the reading began, such as a view that a changed declaration made again. A start of a pipeline whose declarations did not change changes no object of the database, so it fails no reading ([ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md)).
 - A position of another epoch, past the newest commit, or before `min_valid` gives `{ expired }` with the reason, such as a clear that forgot the rows. A commit inside a pass, or a text that is not a position, is a `TypeError`.
+- After the copies, a clear removes the rows and parts of a `ComputedDataset` whose input is gone or changed, in one commit that expires each position before it, so its history keeps none of them. It asks the rule for nothing ([ADR 0063 of `@eltjs/elt`](../../elt/docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md)).
 
 ## Checkpoints
 

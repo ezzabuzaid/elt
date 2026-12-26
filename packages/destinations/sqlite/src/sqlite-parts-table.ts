@@ -93,6 +93,10 @@ export class SQLitePartsTable {
     };
   }
 
+  get history(): string {
+    return this.#history.name;
+  }
+
   // Makes the history with the table.
   create(database: DatabaseSync): void {
     this.#history.create(database, this.#written);

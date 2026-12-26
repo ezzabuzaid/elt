@@ -7,16 +7,23 @@ import type { Destinations } from './destination.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
-// Why the pipeline refreshes: a copy committed while its pass reads, or the
-// passes ended. A commit refresh catches up with new and changed inputs; a
-// pass refresh also tries again what failed, as a refresh after a pass did
-// before commits asked for refreshes, so a failing input is tried at most
-// once a pass. tried holds, for this dataset and only until the passes
-// ended, the keys that commit refreshes of these passes tried: a commit
+// Why the pipeline refreshes: a copy committed while its pass reads, the
+// passes ended, or a clear emptied copies. A commit refresh catches up with new
+// and changed inputs; a pass refresh also tries again what failed, as a refresh
+// after a pass did before commits asked for refreshes, so a failing input is
+// tried at most once a pass. tried holds, for this dataset and only until the
+// passes ended, the keys that commit refreshes of these passes tried: a commit
 // refresh adds to it, and the pass refresh leaves them for the next pass.
+// A clear refresh only removes: the dataset keeps nothing that it made of what
+// the copies held, nor does its history, and it calls no model. The next run
+// makes what an input that stays still needs (ADR 0063).
 export type RefreshTrigger =
   | { readonly kind: 'commit'; readonly tried: Set<string> }
-  | { readonly kind: 'pass'; readonly tried: ReadonlySet<string> };
+  | { readonly kind: 'pass'; readonly tried: ReadonlySet<string> }
+  | { readonly kind: 'clear' };
+
+// Why a refresh makes data: every reason but a clear, which only removes.
+export type MakingTrigger = Exclude<RefreshTrigger, { readonly kind: 'clear' }>;
 
 // A dataset failure that a watch gives beside its passes: the derived dataset
 // that started to fail, and its own error, such as SQL its store refuses.

@@ -11,7 +11,7 @@ import {
   type Json,
 } from '@zukhruf/checkpoint';
 
-import type { RefreshTrigger } from './derived-dataset.ts';
+import type { MakingTrigger } from './derived-dataset.ts';
 import type { DerivedStatus } from './derived-status.ts';
 import { jsonObject } from './lossless-json.ts';
 import type { Numbering } from './position.ts';
@@ -149,7 +149,7 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     readonly log: ChangeLog<Input, E>;
     readonly rule: { fingerprint(): Promise<string> };
     readonly status: DerivedStatus;
-    readonly trigger: RefreshTrigger;
+    readonly trigger: MakingTrigger;
     readonly signal: AbortSignal | undefined;
   },
   compare: (rule: IdentifiedRule) => Promise<boolean>,
@@ -259,7 +259,7 @@ async function marks(
 async function changed<Input extends InputLog, E extends Engine>(
   log: ChangeLog<Input, E>,
   marked: readonly InputMark<Input>[],
-  trigger: RefreshTrigger,
+  trigger: MakingTrigger,
 ): Promise<boolean> {
   const answers = await Promise.all([
     log.changedSince(marked),

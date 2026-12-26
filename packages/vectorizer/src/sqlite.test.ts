@@ -1899,3 +1899,39 @@ test('while the parser reads a file, the status view counts it in pending_files'
     await running.catch(() => {});
   }
 });
+
+test('a clear of the copy leaves its text in no table of the vectorizer, nor in the blocks of its keyword index, and calls no model', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-clear-');
+  const model = new LetterModel();
+  const { path, pipeline } = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'zebrafish', 'quagmire')],
+    model,
+  });
+  const holding = () =>
+    rowsOf(path, `SELECT "name" FROM sqlite_schema WHERE "type" = 'table'`)
+      .map(({ name }) => String(name))
+      .filter((name) =>
+        rowsOf(path, `SELECT * FROM "${name}"`).some((row) =>
+          Object.values(row).some((value) =>
+            /zebrafish|quagmire/.test(
+              value instanceof Uint8Array
+                ? Buffer.from(value).toString('latin1')
+                : String(value),
+            ),
+          ),
+        ),
+      );
+  await pipeline.run();
+  const before = holding();
+  model.embedded.length = 0;
+
+  await pipeline.clear();
+
+  assert.ok(before.includes('docs_passages_fts_data'), before.join());
+  assert.deepEqual(
+    { left: holding(), embedded: model.embedded },
+    { left: [], embedded: [] },
+  );
+  integrityCheck(path);
+});

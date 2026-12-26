@@ -6,6 +6,7 @@ import {
   type FailureType,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   knownReads,
   refreshView,
 } from '@eltjs/elt';
@@ -165,12 +166,16 @@ export class View extends DerivedDataset<PostgresTable> {
     earlier,
     clock,
     signal,
+    trigger,
   }: {
     readonly copies: readonly ConnectionCopy<PostgresTable>[];
     readonly earlier: readonly DerivedDataset<PostgresTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
+    // A view holds no rows, so it has none to remove after a clear.
+    if (trigger.kind === 'clear') return;
     // Each statement of the refresh stops with its signal, as a pass's stops
     // with the pass's (elt ADR 0050). The ROLLBACK that postgres.js sends
     // after a stop, and the end of the session, run without it, so the

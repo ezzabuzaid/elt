@@ -40,6 +40,7 @@ import {
 import {
   type DatasetFailure,
   type DerivedDataset,
+  DerivedDatasetError,
   DerivedDatasetsError,
 } from './derived-dataset.ts';
 import { DerivedGraph } from './derived-graph.ts';
@@ -216,6 +217,19 @@ export class WatchError extends AggregateError {
   override name = 'WatchError';
 }
 
+// Throws the failure of one derived dataset as itself, and those of more
+// together.
+function rejectFailing([
+  first,
+  second,
+  ...rest
+]: readonly DerivedDatasetError[]): void {
+  if (first === undefined) return;
+  throw second === undefined
+    ? first
+    : new DerivedDatasetsError([first, second, ...rest]);
+}
+
 // The orchestrator. Connections are independent: each pass reads one
 // connection's source into its destination, and passes of different
 // connections run side by side, so a slow source never holds back another.
@@ -293,7 +307,11 @@ export class Pipeline<Target extends DestinationTarget> {
   // Airbyte's Clear for these copies: empties each target in the transaction
   // that resets its checkpoint, so both go or both stay (ADR 0054). The reset
   // fences a live run of a copy, so nothing that run commits lands in the
-  // emptied target.
+  // emptied target. Then each derived dataset removes what it made of the rows
+  // that went, and makes nothing, so a clear calls no model (ADR 0063). A
+  // dataset that could not remove its rows stops no other one, and the clear
+  // rejects with it as run() does: with its DerivedDatasetError, or with a
+  // DerivedDatasetsError. The same clear again is safe, and removes the rest.
   async clear(
     steps: readonly Copy<Target>[] = this.connections.flatMap(
       (connection) => connection.steps,
@@ -301,6 +319,30 @@ export class Pipeline<Target extends DestinationTarget> {
   ): Promise<void> {
     for (const copy of await this.#configured(steps, 'cleared'))
       await clearCopy(copy, this.#clock);
+    if (steps.length > 0) await this.#forgetDerived();
+  }
+
+  // No dataset is skipped for one that failed (ADR 0061), as each compares its
+  // own rows with its inputs and makes none of old ones.
+  async #forgetDerived(): Promise<void> {
+    const failing: DerivedDatasetError[] = [];
+    const earlier: DerivedDataset<Target>[] = [];
+    for await (const { members, circle } of this.#graph.order(undefined))
+      for (const { member } of members) {
+        try {
+          await member.refresh({
+            copies: this.#copies,
+            clock: this.#clock,
+            earlier: [...earlier],
+            trigger: { kind: 'clear' },
+          });
+        } catch (error) {
+          if (error instanceof EscalatedFailure) throw error;
+          failing.push(new DerivedDatasetError(member.name, error, circle));
+        }
+        earlier.push(member);
+      }
+    rejectFailing(failing);
   }
 
   // Before its first pass, each connection's source discovers its streams
@@ -386,11 +428,7 @@ export class Pipeline<Target extends DestinationTarget> {
       throw signal.reason;
     await refreshes.refresh();
     escalation.signal.throwIfAborted();
-    const [first, second, ...rest] = refreshes.failing;
-    if (first !== undefined)
-      throw second === undefined
-        ? first
-        : new DerivedDatasetsError([first, second, ...rest]);
+    rejectFailing(refreshes.failing);
     if (results.some(({ failures }) => failures.length > 0))
       throw new PipelineError(results);
     return results.map(({ failures: _, cancelled: __, ...result }) => result);

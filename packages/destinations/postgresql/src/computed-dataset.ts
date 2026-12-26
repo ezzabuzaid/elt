@@ -41,6 +41,7 @@ import { TargetHistory, rowHash } from './postgres-history.ts';
 import { identifiers, rawTable } from './postgres-identifiers.ts';
 import { type PostgresIndex, TableIndexes } from './postgres-indexes.ts';
 import { PostgresLoad, type Transaction } from './postgres-load.ts';
+import { expiring } from './postgres-numbering.ts';
 import { PostgresPartsTable } from './postgres-parts-table.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
 import { relations } from './postgres-relations.ts';
@@ -421,6 +422,8 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       trigger,
       signal,
       log,
+      forget: (inputs: ReadonlyMap<string, string>) =>
+        this.#forget(load, inputs),
     };
     const compute = this.#compute;
     if ('parts' in compute) {
@@ -442,6 +445,97 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             this.#reusedValues(sql, stored, ids),
           ),
       });
+  }
+
+  // Removes, for a clear, each row that was not made of an input of inputs,
+  // with its parts, in one commit that the history keeps nothing of, and each
+  // row that the history of the dataset still keeps. It expires each position
+  // before that commit, as the clear of a copy does.
+  async #forget(
+    load: PostgresLoad,
+    inputs: ReadonlyMap<string, string>,
+  ): Promise<ReadonlyMap<string, number> | null> {
+    const key = quoteIdentifier(this.#compute.rule.key.name);
+    const { table } = this.#output;
+    return load.transaction(async (sql) => {
+      const stored = await this.#storedTables(sql);
+      const made = this.#tables.filter(
+        (_, index) => stored[index]?.length !== 0,
+      );
+      if (made.length === 0) return null;
+      // Tables of another declaration, which the next refresh makes again.
+      const fits = this.#fits(stored);
+      const left = new Map<string, number>();
+      const gone: string[] = [];
+      if (fits) {
+        // A failed row has the key of its input as rowKey stores it.
+        const failed = new Map(
+          inputs.entries().map(([id, hashed]) => [storedText(id), hashed]),
+        );
+        for await (const batch of boundedCursor(
+          sql.unsafe<{ key: string; input_hash: string; status: string }[]>(
+            `SELECT ${key} AS "key", "input_hash", "status" FROM ${table}`,
+          ),
+          { url: this.into.url, clock: load.clock, signal: load.signal },
+        ))
+          for (const row of batch)
+            if (
+              (row.status === 'failed' ? failed : inputs).get(row.key) ===
+              row.input_hash
+            )
+              left.set(row.status, (left.get(row.status) ?? 0) + 1);
+            else gone.push(row.key);
+      }
+      // What only an expired position reads goes first, so a history that then
+      // holds a row holds one that a position still reads.
+      for (const { history } of this.#tables) await history.expire(sql);
+      const holding = [
+        ...(fits ? [] : made.map((declared) => declared.table)),
+        ...this.#tables.map(({ history }) => history.qualifiedName),
+      ];
+      const found = await relations(sql, holding);
+      let holds = gone.length > 0;
+      for (const name of holding) {
+        const oid = found.get(name)?.oid;
+        if (holds || oid === undefined || oid === null) continue;
+        const [row] = await sql.unsafe(`SELECT 1 FROM ${name} LIMIT 1`);
+        holds = row !== undefined;
+      }
+      if (!holds) return left;
+      const number = await load.number(sql);
+      for (const declared of made)
+        if (fits)
+          await sql.unsafe(
+            `DELETE FROM ${declared.table} WHERE ${key} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
+            [JSON.stringify(gone)],
+          );
+        else await sql.unsafe(`DELETE FROM ${declared.table}`);
+      await sql.unsafe(expiring(String(Math.trunc(number)), 'clear'));
+      for (const { history } of this.#tables) await history.expire(sql);
+      return left;
+    });
+  }
+
+  // The stored columns of each table, none for one that is not there.
+  async #storedTables(
+    sql: Transaction,
+  ): Promise<{ name: string; type: string }[][]> {
+    const stored: { name: string; type: string }[][] = [];
+    for (const { table } of this.#tables)
+      stored.push(await storedColumns(sql, table));
+    return stored;
+  }
+
+  // Whether stored has the columns that each table declares.
+  #fits(stored: readonly { name: string; type: string }[][]): boolean {
+    return this.#tables.every(
+      ({ declared }, index) =>
+        stored[index]?.length === declared.length &&
+        stored[index].every(
+          ({ name, type }, column) =>
+            declared[column]?.name === name && declared[column].type === type,
+        ),
+    );
   }
 
   // The relations that the declaration makes: each table, its history and
@@ -695,19 +789,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     commit: () => Promise<number>,
   ): Promise<void> {
     const tables = this.#tables;
-    const stored: { name: string; type: string }[][] = [];
-    for (const { table } of tables)
-      stored.push(await storedColumns(sql, table));
+    const stored = await this.#storedTables(sql);
     const missing = stored.every((columns) => columns.length === 0);
-    const fits = tables.every(
-      ({ declared }, index) =>
-        stored[index]?.length === declared.length &&
-        stored[index].every(
-          ({ name, type }, column) =>
-            declared[column]?.name === name && declared[column].type === type,
-        ),
-    );
-    if (missing || fits) {
+    if (missing || this.#fits(stored)) {
       for (const { table, statement, history, view } of tables) {
         if (missing) await this.#make(sql, statement);
         await history.create(sql, table, commit);

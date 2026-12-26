@@ -1357,3 +1357,39 @@ test('a vectorizer below a view that fails is skipped by it with no call to the 
     embedded: ['fix git history', 'fix git branches'],
   });
 });
+
+test('a clear of the copy leaves its text in no table of the vectorizer and calls no model', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using sql = postgres(url, { max: 1, onnotice: () => {} });
+  const model = new LetterModel();
+  const { pipeline } = tasksPipeline({
+    url,
+    rows: () => [task('a', 'zebrafish', 'quagmire')],
+    model,
+  });
+  const holding = async () => {
+    const held: string[] = [];
+    for (const { name } of await sql<{ name: string }[]>`
+      SELECT format('%I.%I', table_schema, table_name) AS name
+      FROM information_schema.tables
+      WHERE table_type = 'BASE TABLE' AND table_schema IN ('_warehouse', 'marts')`) {
+      const [row] = await sql.unsafe(
+        `SELECT 1 FROM ${name} AS t WHERE t::text ~ 'zebrafish|quagmire' LIMIT 1`,
+      );
+      if (row !== undefined) held.push(name);
+    }
+    return held;
+  };
+  await pipeline.run();
+  const before = await holding();
+  model.embedded.length = 0;
+
+  await pipeline.clear();
+
+  assert.notDeepEqual(before, []);
+  assert.deepEqual(
+    { left: await holding(), embedded: model.embedded },
+    { left: [], embedded: [] },
+  );
+});

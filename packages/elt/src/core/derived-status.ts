@@ -61,6 +61,21 @@ export abstract class DerivedStatus {
     });
   }
 
+  // A clear removed each row whose input is gone or changed, and made none:
+  // pending counts the inputs without a row, which the next run makes. The
+  // stored rule stays, as the clear did not ask the rule (ADR 0063).
+  cleared(counts: DerivedCounts): Promise<void> {
+    return this.write({
+      state: 'current',
+      as_of: this.#since,
+      refreshed_at: this.#now(),
+      refreshing_since: null,
+      error: null,
+      skipped_by: null,
+      ...counts,
+    });
+  }
+
   // The pipeline did not refresh the dataset, since by, the name of a dataset,
   // failed and the dataset reads it, also through others (ADR 0061). It keeps
   // its data, so as_of, the counts and the rule stay.

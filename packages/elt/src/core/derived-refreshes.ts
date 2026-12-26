@@ -7,7 +7,7 @@ import {
   type DatasetFailure,
   type DerivedDataset,
   DerivedDatasetError,
-  type RefreshTrigger,
+  type MakingTrigger,
 } from './derived-dataset.ts';
 import type { DerivedGraph } from './derived-graph.ts';
 import { warnUnrecorded } from './derived-status.ts';
@@ -30,7 +30,8 @@ class Running {
 // suspended (ADR 0037).
 class Escalated {}
 
-type Kind = RefreshTrigger['kind'];
+// A clear refreshes the datasets itself (Pipeline.clear).
+type Kind = MakingTrigger['kind'];
 
 // A refresh runs and a copy asked for one more while it ran: one follows, of
 // the strongest kind asked, since a pass refresh does what a commit refresh

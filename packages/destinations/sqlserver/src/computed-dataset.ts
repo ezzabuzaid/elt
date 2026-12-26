@@ -423,6 +423,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       trigger,
       signal,
       log,
+      forget: (inputs: ReadonlyMap<string, string>) =>
+        this.#forget(load, inputs, signal),
     };
     const compute = this.#compute;
     if ('parts' in compute) {
@@ -456,6 +458,85 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
               this.#reusedValues(connection, stored, ids),
           ),
       });
+  }
+
+  // Removes, for a clear, each row that was not made of an input of inputs,
+  // with its parts, in one commit that the history keeps nothing of, and each
+  // row that the history of the dataset still keeps. It expires each position
+  // before that commit, as the clear of a copy does.
+  async #forget(
+    load: SqlServerLoad,
+    inputs: ReadonlyMap<string, string>,
+    signal: AbortSignal | undefined,
+  ): Promise<ReadonlyMap<string, number> | null> {
+    return load.dataSource.transaction(async (connection) => {
+      const stored = await this.#storedTables(connection);
+      const made = this.#tables.filter(
+        (_, index) => stored[index]?.length !== 0,
+      );
+      if (made.length === 0) return null;
+      // Tables of another declaration, which the next refresh makes again.
+      const fits = this.#fits(stored);
+      const left = new Map<string, number>();
+      const gone: string[] = [];
+      if (fits)
+        for await (const row of connection.stream(
+          `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [status] FROM ${this.#output.table}`,
+          {},
+          { signal },
+        )) {
+          const status = String(row.status);
+          if (inputs.get(String(row.key)) === row.input_hash)
+            left.set(status, (left.get(status) ?? 0) + 1);
+          else gone.push(keyHash(String(row.key)));
+        }
+      // What only an expired position reads goes first, so a history that then
+      // holds a row holds one that a position still reads.
+      for (const { history } of this.#tables) await history.expire(connection);
+      let holds = gone.length > 0;
+      for (const name of [
+        ...(fits ? [] : made.map(({ table }) => table)),
+        ...this.#tables.map(({ history }) => history.qualifiedName),
+      ]) {
+        if (holds) break;
+        if ((await storedColumns(connection, name)).length === 0) continue;
+        const [row] = await connection.query(
+          `SELECT TOP (1) 1 AS [held] FROM ${name}`,
+          {},
+        );
+        holds = row !== undefined;
+      }
+      if (!holds) return left;
+      const number = await load.number(connection);
+      for (const { table } of made)
+        if (fits)
+          await connection.query(
+            `DELETE FROM ${table} WHERE [_elt_key_hash] IN (SELECT CONVERT(binary(32), [value], 2) FROM OPENJSON(@gone))`,
+            { gone: JSON.stringify(gone) },
+          );
+        else await connection.query(`DELETE FROM ${table}`, {});
+      await expireBefore(connection, number, 'clear');
+      for (const { history } of this.#tables) await history.expire(connection);
+      return left;
+    });
+  }
+
+  // The stored columns of each table, none for one that is not there.
+  async #storedTables(
+    connection: SqlServerQueryable,
+  ): Promise<(readonly Declared[])[]> {
+    const stored: (readonly Declared[])[] = [];
+    for (const { table } of this.#tables)
+      stored.push(await storedColumns(connection, table));
+    return stored;
+  }
+
+  // Whether stored has the columns that each table declares.
+  #fits(stored: readonly (readonly Declared[])[]): boolean {
+    return this.#tables.every(
+      ({ declared }, index) =>
+        stored[index]?.map(shape).join('\0') === declared.map(shape).join('\0'),
+    );
   }
 
   // The relations that the declaration makes: each table, its history and
@@ -739,15 +820,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     commit: () => Promise<number>,
   ): Promise<void> {
     const tables = this.#tables;
-    const stored: (readonly Declared[])[] = [];
-    for (const { table } of tables)
-      stored.push(await storedColumns(connection, table));
+    const stored = await this.#storedTables(connection);
     const missing = stored.every((columns) => columns.length === 0);
-    const fits = tables.every(
-      ({ declared }, index) =>
-        stored[index]?.map(shape).join('\0') === declared.map(shape).join('\0'),
-    );
-    if (missing || fits) {
+    if (missing || this.#fits(stored)) {
       for (const declaredTable of tables) {
         const { table, history, view } = declaredTable;
         if (missing) await this.#make(connection, declaredTable);

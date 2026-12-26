@@ -324,6 +324,7 @@ new SQLiteDestination({
 - The same commit deletes each row of `_elt_commits` with a number less than W, and each closed load of `_elt_loads` that has no commit left. W is a position, so each load with a commit before W ends at or before W. The row of W stays, because a reading as of W gives its `committed_at`. A `committed_in` of a row is only compared with numbers, so it needs no row in `_elt_commits`. An open load stays, also when it has no commit yet.
 - A retention that is less than zero throws a `RangeError`. A retention in months or years throws a `RangeError` of `Temporal`, because their length depends on the date.
 - A clear forgets the rows that it removes. Its commit C sets min valid to C, and `expired_by` to `clear`: each history row with `replaced_in ≤ C` goes, so the history of the cleared table keeps none of its rows. The clear deletes rows, not columns, so a [kept column](#kept-columns) stays in the raw table (a run). A position before C gives `{ expired }` with a reason that names the clear. The same commit deletes the rows of `_elt_commits` and `_elt_loads` that the retention deletes.
+- After the copies, a clear removes the rows and parts of a [computed dataset](#declare-a-computed-dataset) whose input is gone or changed, in one commit that expires each position before it, so its history keeps none of them. It asks the rule for nothing ([ADR 0063 of `@eltjs/elt`](../../elt/docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md)).
 
 ## Checkpoints
 
