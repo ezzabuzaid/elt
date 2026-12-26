@@ -189,6 +189,8 @@ test('a refused config stops only a selection that has it', async () => {
     config: 'bad',
     split: 'train',
     pattern: 'gone.parquet',
+    message:
+      'The split "train" of the config "bad" names "gone.parquet", which matches no data file',
   };
 
   const revision = await new DatasetFolder(folder.path).read();
@@ -370,6 +372,8 @@ test('a hidden data_dir is refused only for the file that its search leaves out'
           kind: 'unplaced-files',
           config: 'old',
           files: ['.old/other.parquet'],
+          message:
+            'The config "old" names no data_files, and the search of datasets leaves out .old/other.parquet',
         },
       ],
     },
@@ -407,7 +411,13 @@ test('a dataset with no card is refused for the Parquet file and not for the tex
   assertRefused(
     () => revision.select(),
     folder.path,
-    { kind: 'unplaced-files', config: 'default', files: ['other.parquet'] },
+    {
+      kind: 'unplaced-files',
+      config: 'default',
+      files: ['other.parquet'],
+      message:
+        'The config "default" names no data_files, and the search of datasets leaves out other.parquet',
+    },
     '"other.parquet"',
   );
 });
@@ -632,7 +642,13 @@ void test.each([['.en'], ['.e*']] as const, ([dataDir]) =>
     assertRefused(
       () => revision.select(new ConfigSelection(['en'])),
       folder.path,
-      { kind: 'unplaced-files', config: 'en', files: ['.en/other.parquet'] },
+      {
+        kind: 'unplaced-files',
+        config: 'en',
+        files: ['.en/other.parquet'],
+        message:
+          'The config "en" names no data_files, and the search of datasets leaves out .en/other.parquet',
+      },
       '".en/other.parquet"',
     );
   }),
@@ -759,6 +775,8 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
         config: 'a',
         split: 'train',
         pattern: '[!a].parquet',
+        message:
+          'The split "train" of the config "a" names the glob "[!a].parquet", which holds [^x], [!x], [[:class:]], a backslash or a ** inside a part, and is not supported',
       },
       '[!a].parquet',
       {
@@ -770,12 +788,38 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
       },
     ],
     [
-      { kind: 'unplaced-files', config: 'default', files: ['other.parquet'] },
+      {
+        kind: 'unsupported-data-dir',
+        config: 'a',
+        dataDir: '[!a]',
+        message:
+          'The config "a" has the data_dir "[!a]", which holds [^x], [!x], [[:class:]], a backslash or a ** inside a part, and is not supported',
+      },
+      'the data_dir "[!a]"',
+      {
+        'README.md': card('  - config_name: a', '    data_dir: "[!a]"'),
+        'b/train.parquet': '',
+      },
+    ],
+    [
+      {
+        kind: 'unplaced-files',
+        config: 'default',
+        files: ['other.parquet'],
+        message:
+          'The config "default" names no data_files, and the search of datasets leaves out other.parquet',
+      },
       'other.parquet',
       { 'other.parquet': '', 'train.parquet': '' },
     ],
     [
-      { kind: 'unsupported-files', config: 'default', files: ['log.eval'] },
+      {
+        kind: 'unsupported-files',
+        config: 'default',
+        files: ['log.eval'],
+        message:
+          'The config "default" names no data_files, and the search of datasets finds logs or agent tasks, which are no tables: log.eval',
+      },
       'log.eval',
       { 'log.eval': '' },
     ],
@@ -785,12 +829,19 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
         config: 'default',
         file: 'data/my-split-00000-of-00001.parquet',
         split: 'my-split',
+        message:
+          'The config "default" names no data_files, and the name of data/my-split-00000-of-00001.parquet gives the split "my-split", which datasets does not take as the name of a split',
       },
       'my-split-00000-of-00001.parquet',
       { 'data/my-split-00000-of-00001.parquet': '' },
     ],
     [
-      { kind: 'no-data-files', config: 'default' },
+      {
+        kind: 'no-data-files',
+        config: 'default',
+        message:
+          'The config "default" names no data_files, and the search of datasets finds no data file',
+      },
       'no data file',
       { 'notes.md': '' },
     ],

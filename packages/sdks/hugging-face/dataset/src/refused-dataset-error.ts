@@ -88,6 +88,8 @@ function describeConfigProblem(problem: ConfigProblem): string {
       return `has the path ${JSON.stringify(problem.pattern)} for the split ${JSON.stringify(problem.split)}, and no data file is there`;
     case 'unsupported-pattern':
       return `has the glob ${JSON.stringify(problem.pattern)} for the split ${JSON.stringify(problem.split)}, which readers do not agree on`;
+    case 'unsupported-data-dir':
+      return `has the data_dir ${JSON.stringify(problem.dataDir)}, which readers do not agree on`;
     case 'unplaced-files':
       return `has no data_files, and a search by the names that \`datasets\` knows gives no split to ${shownNames(problem.files)}`;
     case 'unsupported-files':
