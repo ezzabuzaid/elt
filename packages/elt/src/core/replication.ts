@@ -301,6 +301,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   const reading: Replicated<Target, E>[] = [];
   for (const replication of replications)
     try {
+      signal.throwIfAborted();
       if (incremental(replication))
         await claimCheckpoints(
           replication,
@@ -323,6 +324,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   const prepared: Replicated<Target, E>[] = [];
   for (const replication of reading)
     try {
+      signal.throwIfAborted();
       replication.stage = await load.prepare(
         replication.configured.configuration,
         replication.configured.copy.to,

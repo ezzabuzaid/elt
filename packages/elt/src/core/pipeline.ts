@@ -300,10 +300,11 @@ export class Pipeline<Target extends DestinationTarget> {
   // type, a transient one is tried again with a new discovery, and the run
   // rejects with a PipelineError. A copy whose stream the source does not
   // have fails alone, as config; the other copies read.
-  // Once signal aborts, each pass stops at its next message and is recorded as
-  // cancelled, and the run rejects with the signal's reason, as fetch does. A
-  // stop that comes after the passes ended only stops the derived data
-  // catching up: the run ends as its passes did, and the next refresh goes on.
+  // Once signal aborts, each pass stops before it claims or prepares its next
+  // copy, or at its next message, and is recorded as cancelled, and the run
+  // rejects with the signal's reason, as fetch does. A stop that comes after
+  // the passes ended only stops the derived data catching up: the run ends as
+  // its passes did, and the next refresh goes on.
   // While the passes read, each commit asks for a refresh in the background,
   // so derived data follows a long pass. After the passes, the run refreshes
   // every dataset once more, also when copies or datasets failed. A copy or
