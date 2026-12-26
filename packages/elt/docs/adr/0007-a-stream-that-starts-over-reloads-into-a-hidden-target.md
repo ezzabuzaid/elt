@@ -1,5 +1,7 @@
 # A stream that starts over reloads into a hidden target
 
+Superseded in part on 2026-12-26 (#10386) for what `complete()` does with the hidden target. `complete()` compares the stored target with the stream. After a reload of the whole stream, a target that fits stays and takes the rows of the hidden target by difference. The hidden target takes the place of the target only when the target does not fit or is missing. A reload of some partitions never swaps: it replaces the rows of those partitions by difference, and fails when the target does not fit ([ADR 0024](./0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md)).
+
 Superseded in part on 2026-11-28 (#6281) for the saved `{ state, reloading }`. Each partition's position carries `reloading`, and the completion of the reload commits it `false`, the first partition in the transaction of the swap ([ADR 0038](./0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
 
 Superseded in part on 2026-11-22 (#5170): `blob().from(file)` and the chunk tables of the destinations are gone, so no file chunk stays while a reload is open. A file storage in the database, the next step of #5170, keeps the bytes of files in the destination.
