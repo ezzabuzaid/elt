@@ -58,8 +58,8 @@
     "@eltjs/sdk-web-crawler": "^0.12.0",
     "@types/html-to-text": "9.0.4",
     "@types/http-link-header": "1.0.7",
-    "@zukhruf/net": "^0.8.804",
-    "@zukhruf/parameterized-test": "^0.8.804",
-    "@zukhruf/process": "^0.8.804"
+    "@zukhruf/net": "^0.8.805",
+    "@zukhruf/parameterized-test": "^0.8.805",
+    "@zukhruf/process": "^0.8.805"
   }
 }
