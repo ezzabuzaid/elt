@@ -232,6 +232,12 @@ const passedOver = [
 void test.each(passedOver, ([path]) =>
   test(`${path} beside train.parquet refuses a dataset with no card`, async () => {
     await using folder = await written({ 'train.parquet': '', [path]: '' });
+    const problem = {
+      kind: 'unplaced-files',
+      config: 'default',
+      files: [path],
+      message: `The config "default" names no data_files, and the search of datasets leaves out ${path}`,
+    } as const;
 
     const revision = await new DatasetFolder(folder.path).read();
 
@@ -239,7 +245,7 @@ void test.each(passedOver, ([path]) =>
     assertRefused(
       () => revision.select(),
       folder.path,
-      { kind: 'unplaced-files', config: 'default', files: [path] },
+      problem,
       JSON.stringify(path),
     );
   }),
@@ -296,6 +302,8 @@ test('a folder whose only Parquet file is in capitals is refused with its name',
           kind: 'unplaced-files',
           config: 'default',
           files: ['train.PARQUET'],
+          message:
+            'The config "default" names no data_files, and the search of datasets leaves out train.PARQUET',
         },
       ],
     },
@@ -317,6 +325,13 @@ test('a config with a data_dir and no data_files is refused for the Parquet file
     'fr/other.parquet': '',
     'fr/__old/train.parquet': '',
   });
+  const problem = {
+    kind: 'unplaced-files',
+    config: 'fr',
+    files: ['fr/__old/train.parquet', 'fr/other.parquet'],
+    message:
+      'The config "fr" names no data_files, and the search of datasets leaves out fr/__old/train.parquet, fr/other.parquet',
+  } as const;
 
   const revision = await new DatasetFolder(folder.path).read();
 
@@ -326,11 +341,7 @@ test('a config with a data_dir and no data_files is refused for the Parquet file
   assertRefused(
     () => revision.select(),
     folder.path,
-    {
-      kind: 'unplaced-files',
-      config: 'fr',
-      files: ['fr/__old/train.parquet', 'fr/other.parquet'],
-    },
+    problem,
     '"fr/__old/train.parquet", "fr/other.parquet"',
   );
   assert.deepEqual(revision.undeclared, [
@@ -638,16 +649,19 @@ void test.each([['en'], ['e*']] as const, ([dataDir]) =>
       'en/train.parquet': '',
       'fr/.h/a.parquet': '',
     });
+    const problem = {
+      kind: 'unplaced-files',
+      config: 'en',
+      files: ['en/.h/a.parquet', 'en/test.PARQUET'],
+      message:
+        'The config "en" names no data_files, and the search of datasets leaves out en/.h/a.parquet, en/test.PARQUET',
+    } as const;
     const revision = await new DatasetFolder(folder.path).read();
 
     assertRefused(
       () => revision.select(),
       folder.path,
-      {
-        kind: 'unplaced-files',
-        config: 'en',
-        files: ['en/.h/a.parquet', 'en/test.PARQUET'],
-      },
+      problem,
       '"en/.h/a.parquet", "en/test.PARQUET"',
     );
     assert.deepEqual(revision.undeclared, [

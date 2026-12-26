@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import type { BigIntStats } from 'node:fs';
+import type { BigIntStats, Dirent } from 'node:fs';
 import { lstat, opendir, readdir, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -164,23 +164,21 @@ class DiskWalk extends DirFileSystem implements LinkedWalk {
     return Promise.all(
       entries.map(async (entry) => {
         const name = entry.name.toString();
-        const isDirectory =
-          (entry.isDirectory() || entry.isSymbolicLink()) &&
-          (await this.#canBeEntered(
-            Buffer.concat([
-              Buffer.from(join(this.root, path, '/')),
-              entry.name,
-            ]),
-            folder,
-          ));
+        const type = await this.#classify(
+          entry,
+          Buffer.concat([Buffer.from(join(this.root, path, '/')), entry.name]),
+          folder,
+        );
         if (!isUtf8(entry.name)) {
           const reason = `the folder ${JSON.stringify(path)} in it has the entry ${shownName(entry.name)}, whose name is not UTF-8`;
           const at = posix.join(path, name);
-          if (isDirectory) this.#misnamedFolders.set(at, reason);
+          if (type === 'folder') this.#misnamedFolders.set(at, reason);
           // A link can lead to a file, also one that leads to nothing now.
           if (!entry.isDirectory()) this.#misnamedFiles.set(at, reason);
         }
-        return { name, isDirectory };
+        return type === 'folder'
+          ? { name, isDirectory: true }
+          : { name, isDirectory: false, type };
       }),
     );
   }
@@ -229,18 +227,29 @@ class DiskWalk extends DirFileSystem implements LinkedWalk {
     return target.dev === above?.dev ? undefined : { by: 'device', identity };
   }
 
-  // Whether the glob may go into the folder or the link at the path on the disk,
-  // which is in folder. True for one that leads to nothing or that the system
-  // refuses, so that it is an error once the glob reaches it.
-  async #canBeEntered(path: Buffer, folder: ListedFolder): Promise<boolean> {
+  // What the entry at the path on the disk, which is in folder, is. A link is what
+  // it leads to. A folder is one that the glob may go into. A link that leads to
+  // nothing, or an entry that the system refuses, counts as one, so that it is an
+  // error once the glob reaches it. A link back to a folder that holds it stays a
+  // link, and a bind mount of one is `other`.
+  async #classify(
+    entry: Dirent<Buffer>,
+    path: Buffer,
+    folder: ListedFolder,
+  ): Promise<'folder' | 'file' | 'symlink' | 'other'> {
+    if (!entry.isDirectory() && !entry.isSymbolicLink())
+      return entry.isFile() ? 'file' : 'other';
     let target: BigIntStats;
     try {
       target = await stat(path, { bigint: true });
     } catch (error) {
-      if (isMissingOrDenied(error)) return true;
+      if (isMissingOrDenied(error)) return 'folder';
       throw error;
     }
-    return target.isDirectory() && !isAbove(target, folder);
+    if (target.isFile()) return 'file';
+    if (!target.isDirectory()) return 'other';
+    if (!isAbove(target, folder)) return 'folder';
+    return entry.isSymbolicLink() ? 'symlink' : 'other';
   }
 
   // What is at the path. A link that leads to nothing is an error, since to

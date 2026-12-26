@@ -78,6 +78,7 @@ function refusedFor(
     kind: 'unplaced-files' as const,
     config: config.name,
     files: [file, ...files] as const,
+    message: `The config "${config.name}" names no data_files, and the search of datasets leaves out ${[file, ...files].join(', ')}`,
   };
   const others =
     config.kind === 'resolved'

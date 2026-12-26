@@ -118,12 +118,14 @@ export class DatasetRevision {
     const [file, ...otherFiles] = Array.from(splits, ([split, paths]) =>
       Array.from(new Set(paths), (path) => ({ path, partition: { split } })),
     ).flat();
-    if (file === undefined)
-      return {
-        kind: 'refused',
-        name,
-        problems: [{ kind: 'no-data-files', config: name }],
+    if (file === undefined) {
+      const none = {
+        kind: 'no-data-files' as const,
+        config: name,
+        message: `The config "${name}" names no data_files, and the search of datasets finds no data file`,
       };
+      return { kind: 'refused', name, problems: [none] };
+    }
     return { kind: 'resolved', name, files: [file, ...otherFiles] };
   }
 

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -50,6 +52,31 @@ test('each listing of one object sees the folder as it is then', async () => {
   assert.deepEqual(before.found, ['a.parquet']);
   assert.deepEqual(after.found, ['b.parquet']);
   assert.equal(after.identity, before.identity);
+});
+
+// Breaks when a caller that reads only files leaves out a linked one, or opens a
+// link that leads back to the folder it is in, a socket or a device.
+test('each entry that is no folder tells its type, a link to a file as a file', async () => {
+  await using folder = await directory({ 'a.parquet': 'x' });
+  await symlink('a.parquet', join(folder.path, 'b.parquet'));
+  await symlink('.', join(folder.path, 'loop'));
+  await symlink('/dev/null', join(folder.path, 'null'));
+  await using server = createServer();
+  server.listen(join(folder.path, 'socket'));
+  await once(server, 'listening');
+
+  const { found } = await new LinkedFileSystem(
+    folder.path,
+    undefined,
+  ).atOneMoment((walk) => walk.readDir('.'));
+
+  assert.deepEqual(found, [
+    { name: 'a.parquet', isDirectory: false, type: 'file' },
+    { name: 'b.parquet', isDirectory: false, type: 'file' },
+    { name: 'loop', isDirectory: false, type: 'symlink' },
+    { name: 'null', isDirectory: false, type: 'other' },
+    { name: 'socket', isDirectory: false, type: 'other' },
+  ]);
 });
 
 // Breaks when a root that ParquetFolder refuses can be listed without it.
