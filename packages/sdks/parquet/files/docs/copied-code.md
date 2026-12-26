@@ -10,8 +10,8 @@ A disk below the folder can go away without it. Each folder below that is on ano
 
 It is in two places:
 
-- `folderIdentity` of `src/folder-identity.ts`, and `atOneMoment` of `LinkedFileSystem` and `rootIdentity`, `attachedFolders` and `#attached` of `DiskWalk` in `src/linked-file-system.ts` in this package, a copy of the one in source-local-directory
-- `folderIdentity` of `src/folder-identity.ts`, `stat` of `src/folder.ts`, `#device` and `#assertSameFolder` of `src/listing.ts`, and `src/disks.ts` in `packages/sources/local/directory`
+- `folderIdentity` of `src/folder-identity.ts`, and `atOneMoment` of `LinkedFileSystem` and `rootIdentity`, `attachedFolders` and `#attached` of `DiskWalk` in `src/linked-file-system.ts` in this package, and `src/folder-state.ts` in `packages/sources/parquet/files`, which has the other half, the compare with the last pass (`docs/copied-code.md` there): together one copy of the one in source-local-directory
+- `folderIdentity` of `src/folder-identity.ts`, `stat` of `src/folder.ts`, `#device` and `#assertSameFolder` of `src/listing.ts`, `src/folder-state.ts`, and `src/disks.ts` in `packages/sources/local/directory`
 
 The tests of both mount real disks in a user namespace: `openMounts` of `src/disks.test.ts` in this package is a copy of `openLinuxMounts` of the file of that name there. There, `disk()` gives a promise, because the macOS side of that file tries `hdiutil create` again when the system holds the new device; this copy has no macOS side, so its `disk()` gives the disk at once.
 
@@ -20,7 +20,7 @@ A third place extracts it (backlog #10232).
 What differs here:
 
 - Only the codes `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES` and `EPERM` are an unavailable folder, and every other error passes unchanged. There, each error of the open is one.
-- The identities are a part of the listing. The source that reads them compares them with those of the last pass, since an SDK keeps no state. There, the listing has the state of the last pass and compares them itself, and `src/disks.ts` decides which vanished files a disk hides.
+- The identities are a part of the listing. The source that reads them compares them with those of the last pass, in `src/folder-state.ts` in `packages/sources/parquet/files`, since an SDK keeps no state. There, the listing has the state of the last pass and compares them itself, and `src/disks.ts` decides which vanished files a disk hides.
 - A folder that a link leads to has an identity too, also on the same device: this package follows links, and the empty mount point of a disk that is away is on the device of its parent. Each entry says whether a link or another device attaches the folder: a link that is gone was deleted, and a folder on another device that is gone can be a disk that is not mounted. There, a listing follows no link, so each of its entries is a device.
 - A folder that was on a disk at the start of the listing and is not at its end fails the listing, and so does the reverse. There, the pass goes on and `src/disks.ts` asks again for each vanished file.
 - A folder below the root that the system refuses fails the listing, since it has no way to say that a part was not read. There, it is an unread entry.
