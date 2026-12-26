@@ -36,14 +36,14 @@ import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import {
   SqlServerDestination,
-  database,
+  openDatasetLoad,
   sameDatabase,
 } from './sql-server-destination.ts';
 import { storedColumns } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { identifiers, quote, rawTable } from './sql-server-identifiers.ts';
 import { type SqlServerIndex, TableIndexes } from './sql-server-indexes.ts';
-import { type SqlServerLoad, openSqlServerLoad } from './sql-server-load.ts';
+import type { SqlServerLoad } from './sql-server-load.ts';
 import { expireBefore } from './sql-server-numbering.ts';
 import { SqlServerPartsTable } from './sql-server-parts-table.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
@@ -334,11 +334,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   }): Promise<void> {
     // Open from the start, so it closes a refresh that a process ended; with
     // no commit it is no span, and leaves the positions as they are.
-    await using load = await openSqlServerLoad(
-      this.into[database],
-      { dataset: this.name },
-      { clock, retention: this.into.retention },
-    );
+    await using load = await openDatasetLoad(this.into, {
+      dataset: this.name,
+      clock,
+    });
     const status = new SqlServerDerivedStatus(
       load.dataSource,
       this.qualifiedName,

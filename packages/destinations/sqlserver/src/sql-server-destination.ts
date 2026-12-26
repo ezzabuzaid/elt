@@ -24,7 +24,7 @@ import { SqlServerDeduplicatingWriter } from './sql-server-deduplicating-writer.
 import { failureType } from './sql-server-failure-type.ts';
 import { SqlServerFiles } from './sql-server-files.ts';
 import { identifiers } from './sql-server-identifiers.ts';
-import { openSqlServerLoad } from './sql-server-load.ts';
+import { type SqlServerLoad, openSqlServerLoad } from './sql-server-load.ts';
 import { readNumbering, sqlServerDatabase } from './sql-server-numbering.ts';
 import { SqlServerOverwriteDeduplicatingWriter } from './sql-server-overwrite-deduplicating-writer.ts';
 import { SqlServerOverwriteWriter } from './sql-server-overwrite-writer.ts';
@@ -33,12 +33,17 @@ import { SqlServerTable } from './sql-server-table.ts';
 import { warehouse } from './sql-server-warehouse.ts';
 import type { SqlServerWriter } from './sql-server-writer.ts';
 
-// The key of a destination's database, for the views and computed datasets
-// of this package, which live in it. The index does not export it, so only
-// this package connects through a destination.
-export const database = Symbol('database');
-// The key of the login of a destination, which sameDatabase compares.
-const login = Symbol('login');
+// The private fields of a SqlServerDestination that the functions of this
+// module read. The class gives them in its static block, so its type shows no
+// member of this package's own.
+type Bridge = {
+  database: (destination: SqlServerDestination) => SqlServerDatabase;
+  login: (destination: SqlServerDestination) => SqlServerLogin;
+};
+const unloaded = (): never => {
+  throw new Error('The SqlServerDestination class has not loaded');
+};
+const bridge: Bridge = { database: unloaded, login: unloaded };
 
 // Loads into the database of a login: each target is a reader view in marts
 // over a raw table in _warehouse, as in elt-postgresql (ADR 0001). The login
@@ -61,11 +66,16 @@ export class SqlServerDestination extends Destination<
   // destinations of one database share one numbering, so the shortest
   // retention among them decides.
   readonly retention: Temporal.Duration;
-  readonly [database]: SqlServerDatabase;
-  readonly [login]: SqlServerLogin;
+  readonly #database: SqlServerDatabase;
+  readonly #login: SqlServerLogin;
+
+  static {
+    bridge.database = (destination) => destination.#database;
+    bridge.login = (destination) => destination.#login;
+  }
 
   constructor({
-    login: named,
+    login,
     retention = Temporal.Duration.from({ days: 30 }),
   }: {
     login: SqlServerLogin;
@@ -76,8 +86,8 @@ export class SqlServerDestination extends Destination<
       throw new RangeError(
         `Retention ${retention.toString()} must not be negative`,
       );
-    this[database] = new SqlServerDatabase(named);
-    this[login] = named;
+    this.#database = new SqlServerDatabase(login);
+    this.#login = login;
     this.retention = retention;
     Object.freeze(this);
   }
@@ -95,7 +105,7 @@ export class SqlServerDestination extends Destination<
     connection: string;
   }): Promise<Load<SqlServerTable, 'sqlserver'>> {
     const load = await openSqlServerLoad(
-      this[database],
+      this.#database,
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
     );
@@ -112,7 +122,7 @@ export class SqlServerDestination extends Destination<
   override async checkpoints(): Promise<
     AsyncDisposable & { readonly store: CheckpointStore<'sqlserver'> }
   > {
-    const dataSource = this[database].dataSource();
+    const dataSource = this.#database.dataSource();
     try {
       await warehouse.check(dataSource);
       return {
@@ -140,7 +150,7 @@ export class SqlServerDestination extends Destination<
   ): Promise<readonly string[] | { readonly expired: string }> {
     const since =
       after === undefined ? undefined : parsePosition(after, sqlServerDatabase);
-    await using dataSource = this[database].dataSource();
+    await using dataSource = this.#database.dataSource();
     return positionsAfter(
       await readNumbering(dataSource),
       since,
@@ -155,13 +165,13 @@ export class SqlServerDestination extends Destination<
   reading(
     position?: string,
   ): Promise<SqlServerReading | { readonly expired: string }> {
-    return readAsOf(this[database], position);
+    return readAsOf(this.#database, position);
   }
 
   // A file storage in the database of this destination, which a copy gives
   // to .store() and a DocumentText reads.
   files(): FileStorage {
-    return new SqlServerFiles(this[database]);
+    return new SqlServerFiles(this.#database);
   }
 
   table(
@@ -183,28 +193,28 @@ export class SqlServerDestination extends Destination<
       case 'append':
         return new SqlServerAppendWriter(
           configuration,
-          this[database],
+          this.#database,
           table,
           this.retention,
         );
       case 'overwrite':
         return new SqlServerOverwriteWriter(
           configuration,
-          this[database],
+          this.#database,
           table,
           this.retention,
         );
       case 'append_dedup':
         return new SqlServerDeduplicatingWriter(
           configuration,
-          this[database],
+          this.#database,
           table,
           this.retention,
         );
       case 'overwrite_dedup':
         return new SqlServerOverwriteDeduplicatingWriter(
           configuration,
-          this[database],
+          this.#database,
           table,
           this.retention,
         );
@@ -221,14 +231,28 @@ export function sameDatabase(
 ): boolean {
   return (
     destination instanceof SqlServerDestination &&
-    JSON.stringify(destination[login]) === JSON.stringify(into[login])
+    JSON.stringify(bridge.login(destination)) ===
+      JSON.stringify(bridge.login(into))
+  );
+}
+
+// Opens the load of a computed dataset into the database of destination. The
+// index does not export it, so another package gets a data source only.
+export function openDatasetLoad(
+  destination: SqlServerDestination,
+  { dataset, clock }: { dataset: string; clock: PipelineClock },
+): Promise<SqlServerLoad> {
+  return openSqlServerLoad(
+    bridge.database(destination),
+    { dataset },
+    { clock, retention: destination.retention },
   );
 }
 
 // A data source of the database of destination, with XACT_ABORT ON, for a
-// derived dataset that another package declares. The owner disposes it.
+// derived dataset. The owner disposes it.
 export function connectDestination(
   destination: SqlServerDestination,
 ): MssqlDataSource {
-  return destination[database].dataSource();
+  return bridge.database(destination).dataSource();
 }

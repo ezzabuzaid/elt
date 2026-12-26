@@ -11,7 +11,7 @@ import {
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import {
   SqlServerDestination,
-  database,
+  connectDestination,
   sameDatabase,
 } from './sql-server-destination.ts';
 import { identifiers } from './sql-server-identifiers.ts';
@@ -91,7 +91,7 @@ export class View extends DerivedDataset<SqlServerTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    await using dataSource = this.into[database].dataSource();
+    await using dataSource = connectDestination(this.into);
     await declaration.check(dataSource);
     await refreshView({
       publish: () =>
