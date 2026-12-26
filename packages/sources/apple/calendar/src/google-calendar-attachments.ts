@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 
 import {
+  GoogleGrantRevokedError,
   type GoogleRequester,
   download,
   messageOf,
@@ -45,17 +46,19 @@ type GoogleAttachment =
  *
  * `session` opens the Google session at the first attachment in Google, since
  * opening one can ask the user for consent. The open session serves every
- * attachment after it; a session that fails to open fails that download, and
- * the next attachment in Google opens it again.
+ * attachment after it until Google refuses it. A session that is refused or
+ * fails to open fails that download, and the next attachment in Google opens
+ * another.
  */
 export function googleCalendarAttachments(
   session: () => Promise<GoogleRequester>,
 ): CalendarAttachmentFetcher {
-  let requester: GoogleRequester | undefined;
+  let open = openedOnce(session);
   return async ({ uri }, path, signal) => {
     const attachment = parseGoogleAttachment(uri);
     if (attachment === undefined) return false;
-    requester ??= await session();
+    const opened = open;
+    const requester = await opened();
     try {
       if (attachment.kind === 'drive') {
         await driveFile(requester, attachment, path, signal);
@@ -71,6 +74,17 @@ export function googleCalendarAttachments(
       await writeFile(path, bytes);
       return true;
     } catch (error) {
+      // Google refuses the session itself in two answers, and only another one
+      // can pass: a 401, from an API that no longer takes the access token or
+      // from a refresh whose OAuth client is gone, and `invalid_grant`, a 400,
+      // from a refresh of a revoked grant. Every other refusal is about the
+      // request (a 404, a rate limit, a 403) and keeps the session. A session
+      // that another attachment opened since stays.
+      if (
+        open === opened &&
+        (statusOf(error) === 401 || GoogleGrantRevokedError.matches(error))
+      )
+        open = openedOnce(session);
       // The error of a stopped read is the reason of the signal, whatever the
       // requester gave: Google can refuse just before the abort, and a write of
       // the file can fail after it.
@@ -89,6 +103,14 @@ export function googleCalendarAttachments(
       );
     }
   };
+}
+
+/** Opens the session at the first call, and gives that one to each call after it. */
+function openedOnce(
+  session: () => Promise<GoogleRequester>,
+): () => Promise<GoogleRequester> {
+  let requester: GoogleRequester | undefined;
+  return async () => (requester ??= await session());
 }
 
 function parseGoogleAttachment(uri: string): GoogleAttachment | undefined {

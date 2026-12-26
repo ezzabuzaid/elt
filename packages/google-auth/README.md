@@ -21,6 +21,27 @@ const { data } = await requester.request({
 
 `googleSession` opens the browser for consent only when no stored grant covers the scopes, or when Google no longer accepts the stored one.
 
+## Ask whether a sign-in is stored
+
+```ts
+import { storedGoogleGrant } from '@eltjs/google-auth';
+
+const grant = await storedGoogleGrant({ clientId, scopes, directory });
+```
+
+| `kind`         | What the files hold                                                                  | What `googleSession` then does                                              |
+| -------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `stored`       | A grant of this client that covers the scopes. `account` is the account of the user. | Sends it to Google. It asks for consent only when Google refuses the grant. |
+| `fewer-scopes` | A grant of this client that does not cover all of the scopes.                        | Asks for consent.                                                           |
+| `other-client` | A grant that a different OAuth client got.                                           | Asks for consent.                                                           |
+| `none`         | No grant.                                                                            | Asks for consent.                                                           |
+
+`storedGoogleGrant` looks at the files only: it sends Google nothing and opens no browser. Thus `stored` does not say that Google still accepts the grant: the user can have revoked it, or the client can be gone. Only `googleSession` finds that. When a file holds something that is not a grant, `storedGoogleGrant` rejects. When the selected grant file is gone, it removes the selection, as `googleSession` does, and gives `none`.
+
+## Stop a sign-in
+
+Give `googleSession` a `signal`. When it aborts, the session rejects at once with the reason of the signal, and the wait for the browser ends, so the process can end. It does not stop a request that Google already has. Thus, when the user gave the consent just before the stop, the grant is stored after the session rejected, unless the process ended first. The next `googleSession` then uses it.
+
 ## Errors
 
 | Error                       | When                                                                                                                                                                                                                              | What the caller does                                                                             |
@@ -33,7 +54,7 @@ const { data } = await requester.request({
 | `OAuthCallbackTimeoutError` | The user did not complete the consent in time.                                                                                                                                                                                    | Start the sign-in again.                                                                         |
 | `Error`                     | The user or Google refused the consent (`Google authorization failed: access_denied`), or the user did not allow every permission.                                                                                                | Ask the user to consent again.                                                                   |
 
-A request that the caller stops rejects with the reason of its `signal`. This is also true for a wait of `googleRetry` and for a `download` whose body arrives. When the store fails to write a new refresh token, the request that got the token rejects with the error of the store. `GoogleGrantOpener.open` does this too, also when the answer with the new refresh token has no access token that can be used.
+A request that the caller stops rejects with the reason of its `signal`. This is also true for `googleSession`, for a wait of `googleRetry` and for a `download` whose body arrives. When the store fails to write a new refresh token, the request that got the token rejects with the error of the store. `GoogleGrantOpener.open` does this too, also when the answer with the new refresh token has no access token that can be used.
 
 `The request to oauth2.googleapis.com failed: ERR_INVALID_URL` says that the address of the proxy is not a URL. Examine `HTTPS_PROXY` and `HTTP_PROXY`: a sign such as `#` in the password must be escaped (`%23`).
 
@@ -76,6 +97,8 @@ These calls of google-auth-library fail with an error of the library, because th
 - `client.verifyIdToken`, with an empty ID token: `The verifyIdToken method requires an ID Token`.
 
 `client.refreshAccessToken` always rejects with a `GoogleClientError`. The client gets its access token with only the scopes of the session, and the library's own refresh cannot ask for them. Use `client.getAccessToken`. It does not call a callback; the other methods give their callback the same error as the promise.
+
+Some failures of a sign-in show only in the browser. When the OAuth client was deleted, Google shows `deleted_client` on its own page and does not call back, because a server must not redirect for a client that it does not know ([RFC 6749, section 4.1.2.1](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2.1)). The package cannot see this page. The same is true when the user closes the tab. `googleSession` then waits until its `signal` aborts or `timeoutMs` ends (5 minutes when you do not give it). When a grant of the deleted client is stored, the refresh fails with a `GoogleRefusalError`, and no browser opens.
 
 ### The log of google-auth-library is off
 
