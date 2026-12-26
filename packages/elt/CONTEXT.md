@@ -112,6 +112,10 @@ _Avoid_: View (a view is a derived dataset), raw table (the reader view is over 
 The copy that owns a target: its `id`, or the source identity and the stream name for a copy with no `id`. A target has one writer.
 _Avoid_: Owner claim, producer
 
+**Retired copy**:
+A copy that a connection loaded and that no copy of the pipeline declares, because its source dropped the stream or the host removed the copy. `pipeline.retired` lists them, and `pipeline.drop` removes what they left ([ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md)).
+_Avoid_: Orphan, stale table, removed stream (the host can remove a copy whose stream stays)
+
 **Stage**:
 The open load of one stream into its target in a pass, of the type `Stage`. What the copy applies between two commits becomes durable and visible together at `commit()`, or not at all. `discard()` drops what the copy applied after the last commit.
 _Avoid_: Transaction (a stage has many commits), buffer, batch

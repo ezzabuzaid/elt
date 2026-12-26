@@ -326,6 +326,7 @@ The descriptions of the source become `MS_Description` extended properties of ea
 - An overwrite replaces the rows by difference with `DELETE`, not `TRUNCATE`: `TRUNCATE` takes a schema modification lock, and readers wait for it. The rows of the table and the records of the commit match as multisets of row hashes: the k-th row with a hash matches the k-th record with that hash, by the order of `_elt_row` and of the stage. A row with no match goes, and the same statement keeps it in the history (`INSERT INTO <history> SELECT … FROM (DELETE … OUTPUT deleted.*)`). A row with a match stays with its `committed_in` and its `loaded_at`. A record with no match enters. An `overwrite_dedup` matches only the record of each key that its reduced stage keeps. A reset deletes its scope in the same way.
 - A row is told apart by `_elt_row`, its identity number, where Postgres uses `ctid` and SQLite uses `_rowid_` ([ADR 0003](./docs/adr/0003-a-raw-table-numbers-its-rows-with-an-identity-column.md)).
 - The writer of each table is in `_warehouse._elt_writers`, by the [target ownership](../../elt/README.md#target-ownership) rule.
+- The copy of each table, with its connection, is in `_warehouse._elt_copies`, so a host can drop the [retired copies](../../elt/README.md#target-ownership) of a connection.
 
 Shape changes:
 
@@ -490,7 +491,7 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 }
 ```
 
-- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_shapes`, which keeps the [recorded shape](./CONTEXT.md) of each nested column; `_elt_files`; and the tables of the sync history and `derived_status`.
+- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers`, `_elt_copies` and `_elt_reloads`; `_elt_shapes`, which keeps the [recorded shape](./CONTEXT.md) of each nested column; `_elt_files`; and the tables of the sync history and `derived_status`.
 - A load, a clear, `install()`, the file storage, the refresh of a `View` or a `ComputedDataset`, and `checkpoints()` only check it, and throw `SchemaDriftError`, of the failure type `config`, which names each missing or stale object. The destination runs no DDL on these objects.
 - With `rows: 'keep'`, the apply makes a table of an older shape again and keeps its rows.
 - Thus, in a warehouse that lacks a declared table, such as `_warehouse._elt_shapes`, each load fails with a `SchemaDriftError` that names the table, until the host applies `warehouse`. That apply, with `rows: 'keep'`, keeps the rows of each stream and the sync history (`src/index.test.ts`).

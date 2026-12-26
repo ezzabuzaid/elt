@@ -8,6 +8,7 @@ import {
 
 import type { PipelineClock } from './clock.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
+import type { CopyRecord } from './retired-copy.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 import type { Clearing, FieldValues, Stage, Writer } from './writer.ts';
@@ -134,6 +135,42 @@ export abstract class Destination<
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await this.createWriter(configuration, target).clear(clearing, committed);
+  }
+
+  // What the connection loaded here, by the record that the first commit of
+  // each load writes with the owner of its target, each with the count of the
+  // rows that readers see. It needs no source, so it answers for a connection
+  // that no host can build any more (ADR 0064). A destination that keeps no
+  // such record rejects, as an empty answer would say that nothing is left.
+  async recordedCopies(
+    _connection: string,
+  ): Promise<
+    readonly { readonly record: CopyRecord; readonly rows: number }[]
+  > {
+    throw new TypeError(
+      `${this.constructor.name} does not record which connection loaded a target, so it cannot tell its retired copies`,
+    );
+  }
+
+  // Drops the target of a recorded copy, with its history, its open reload and
+  // its reader relation, in the write of reset, and forgets the rows, as a
+  // clear does. A target that a relation of the host still reads is emptied in
+  // place of dropped. Gives false, and changes nothing, when another copy took
+  // the target over. The record stays until forgetCopy.
+  async dropCopy(
+    record: CopyRecord,
+    _dropping: Pick<Clearing<E>, 'clock' | 'reset'>,
+  ): Promise<boolean> {
+    throw new TypeError(
+      `${this.constructor.name} cannot drop the target ${record.relation}`,
+    );
+  }
+
+  // Forgets the record of a copy, unless another copy took its target over.
+  async forgetCopy(record: CopyRecord): Promise<void> {
+    throw new TypeError(
+      `${this.constructor.name} keeps no record of ${record.relation}`,
+    );
   }
 }
 

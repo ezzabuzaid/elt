@@ -178,6 +178,19 @@ test('an overwrite replaces the rows of the last run with the rows of this one',
   assert.deepEqual(await lake.query('SELECT id FROM products'), [{ id: '3' }]);
 });
 
+test('a lake says that it cannot tell its retired copies, in place of an empty list', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(join(scratch.path, 'lake'));
+  const pipeline = lake.pipeline(new Products(id, [{ id: 1 }]));
+  const [connection] = pipeline.connections;
+  assert.ok(connection);
+
+  await assert.rejects(
+    pipeline.retired(connection.name, connection.destination),
+    /ParquetDestination does not record which connection loaded a target/,
+  );
+});
+
 test('a run that fails halfway through an overwrite leaves the old rows, and no draft', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);

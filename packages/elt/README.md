@@ -307,6 +307,21 @@ To reset or reassign a target, clear it with the copy that owns it, as the Clear
 - A clear refuses a target that a different writer owns, and then the checkpoint of the copy stays.
 - A target that a person dropped by hand also releases its writer. Its copy loads it again from no checkpoint, because a resume would load only what changed since the checkpoint.
 
+A clear reaches only the copies that the pipeline declares. To remove what a connection loaded with a copy that is declared no longer, because the source dropped the stream or the host removed the copy, drop its retired copies ([ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md)):
+
+```ts
+const retired = await pipeline.retired('notes', destination);
+const rows = retired.reduce((sum, copy) => sum + copy.rows, 0); // ask first
+await pipeline.drop(retired, { files: [destination.files()] });
+```
+
+- `retired(connection, destination)` changes nothing. The connection is a name, so it also works when no source can be built any more; then each copy that the name loaded is retired.
+- `drop(copies, { files })` drops each table with its history, its reader view and its checkpoints, then its stored files, and then what the derived datasets made of the rows. `files` holds each storage that the copies stored files in; when one is missing, the drop is refused before anything goes. Give `[]` when they stored none.
+- A table that an object of the host reads, such as a view that a person made, is emptied in place of dropped.
+- A target that another copy took over stays as it is. A copy that the pipeline declares is refused with a `TypeError`: clear it.
+- The same drop again is safe. After a stop or a failure, `retired` still gives the copies, and the drop removes the rest.
+- SQLite, Postgres and SQL Server record the copy of each target in `_elt_copies`. A destination that keeps no such record, such as a Parquet lake, rejects `retired` with a `TypeError`.
+
 Several properties or accounts share tables through one [partitioned stream](#partitioned-streams), which is one writer.
 
 ## Keys, cursors and schemas
@@ -2042,7 +2057,30 @@ class Pipeline<Target extends DestinationTarget> {
   watch(options: { signal: AbortSignal }): AsyncGenerator<WatchEvent<Target>>;
   reset(steps?: readonly Copy<Target>[]): Promise<void>; // keeps the rows, and forgets the checkpoints
   clear(steps?: readonly Copy<Target>[]): Promise<void>; // empties the targets too
+  retired(
+    connection: string,
+    destination: Destinations<Target>[Engine],
+  ): Promise<readonly RetiredCopy<Target>[]>;
+  drop(
+    copies: readonly RetiredCopy<Target>[],
+    options: { readonly files: readonly FileStorage[] },
+  ): Promise<void>;
 }
+class RetiredCopy<Target> {
+  readonly record: CopyRecord;
+  readonly rows: number;
+}
+type CopyRecord = {
+  readonly connection: string;
+  readonly stream: string;
+  readonly writer: string;
+  readonly location: string;
+  readonly relation: string; // what readers query
+  readonly files: readonly {
+    readonly field: string;
+    readonly storage: string; // the identity of its FileStorage
+  }[];
+};
 type Pass<Target> = {
   readonly kind: 'pass';
   readonly connection: Connection<Target>;
@@ -2477,6 +2515,15 @@ abstract class Destination<Target extends DestinationTarget, E extends Engine> {
     clearing: Clearing<E>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void>;
+  // A destination that records no copies rejects each of the three.
+  recordedCopies(
+    connection: string,
+  ): Promise<readonly { readonly record: CopyRecord; readonly rows: number }[]>;
+  dropCopy(
+    record: CopyRecord,
+    dropping: Pick<Clearing<E>, 'clock' | 'reset'>,
+  ): Promise<boolean>;
+  forgetCopy(record: CopyRecord): Promise<void>;
 }
 abstract class Target {
   constructor(fileReads?: readonly FileRead[]);

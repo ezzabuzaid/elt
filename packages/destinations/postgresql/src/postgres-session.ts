@@ -124,3 +124,9 @@ export async function lockSchema(sql: Queries, schema: string): Promise<void> {
     fixedText,
   );
 }
+
+// How long swapping in a rebuilt target, changing a target's shape in place,
+// or dropping a retired target waits for its readers before it fails with
+// lock_not_available (55P03), a system failure: the change waits for the next
+// run, and no reader queues behind its wait for longer than this.
+export const swapTimeout = '3s';

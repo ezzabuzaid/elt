@@ -1,3 +1,5 @@
+import { hash } from 'node:crypto';
+
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 
 import type { Stream } from '@eltjs/elt';
@@ -65,6 +67,11 @@ export class SQLiteTable extends Target {
   // table has one location.
   get location(): string {
     return identifiers.key(this.raw);
+  }
+
+  // A reload's hidden target, beside the target and invisible to readers.
+  get hiddenName(): string {
+    return `_elt_next_${hash('sha256', this.location)}`;
   }
 
   get quotedRaw(): string {

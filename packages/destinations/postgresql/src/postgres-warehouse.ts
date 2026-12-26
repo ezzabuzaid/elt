@@ -30,6 +30,9 @@ import type { PostgresView } from './postgres-views.ts';
 // jsonb, so its own catalog cannot tell one shape from another.
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
+// Which copy of which connection loaded each target last, so that a host finds
+// the copies that it declares no longer (elt ADR 0064).
+export const copiesTable = inWarehouse('_elt_copies');
 export const shapesTable = inWarehouse('_elt_shapes');
 // The chunks of the files of the copies (ADR 0010).
 export const filesTable = inWarehouse('_elt_files');
@@ -163,6 +166,7 @@ export const warehouse = new PostgresDeclaration(
     `CREATE TABLE ${commits} ("number" integer PRIMARY KEY, "load" bigint NOT NULL REFERENCES ${loads} ("id"), "committed_at" timestamptz NOT NULL)`,
     `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL)`,
+    `CREATE TABLE ${copiesTable} ("target" TEXT PRIMARY KEY, "connection" TEXT NOT NULL, "stream" TEXT NOT NULL, "writer" TEXT NOT NULL, "relation" TEXT NOT NULL, "files" JSONB NOT NULL)`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL)`,
     `CREATE TABLE ${shapesTable} ("table" TEXT NOT NULL, "column" TEXT NOT NULL, "shape" TEXT NOT NULL, PRIMARY KEY ("table", "column"))`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" BIGINT NOT NULL, "bytes" BYTEA NOT NULL, PRIMARY KEY ("scope", "name", "n"))`,

@@ -1,3 +1,5 @@
+import { hash } from 'node:crypto';
+
 import { Identifiers } from '@eltjs/elt';
 
 // Postgres keeps 63 bytes of a name and silently drops the rest, and refuses
@@ -39,3 +41,8 @@ export const rawTable = (name: string) => identifiers.relation(`raw_${name}`);
 
 // How the name of the history of a target begins.
 export const historyPrefix = '_elt_history_';
+
+// The hidden target of a reload, beside the target and invisible to readers,
+// by the target's qualified name.
+export const hiddenTable = (target: string) =>
+  `_elt_next_${hash('sha256', target).slice(0, 40)}`;

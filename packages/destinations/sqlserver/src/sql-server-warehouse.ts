@@ -22,6 +22,9 @@ export const commits = inWarehouse('_elt_commits');
 // sys.columns is that of any text.
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
+// Which copy of which connection loaded each target last, so that a host finds
+// the copies that it declares no longer (elt ADR 0064).
+export const copiesTable = inWarehouse('_elt_copies');
 export const shapesTable = inWarehouse('_elt_shapes');
 // The chunks of the files of the copies (ADR 0015).
 export const filesTable = inWarehouse('_elt_files');
@@ -72,6 +75,7 @@ export const warehouse = new SqlServerDeclaration(
     `CREATE TABLE ${commits} ([number] rowversion NOT NULL PRIMARY KEY, [load] bigint NOT NULL REFERENCES ${loads} ([id]), [committed_at] datetimeoffset(3) NOT NULL)`,
     `CREATE INDEX [_elt_commits_load] ON ${commits} ([load], [number])`,
     `CREATE TABLE ${writersTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [writer] nvarchar(max) NOT NULL)`,
+    `CREATE TABLE ${copiesTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [connection] ${name} NOT NULL, [stream] ${name} NOT NULL, [writer] ${name} NOT NULL, [relation] nvarchar(128) NOT NULL, [files] nvarchar(max) NOT NULL)`,
     `CREATE TABLE ${reloadsTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [partitions] nvarchar(max) NOT NULL)`,
     `CREATE TABLE ${shapesTable} ([table] nvarchar(128) NOT NULL, [column] nvarchar(128) NOT NULL, [shape] nvarchar(max) NOT NULL, PRIMARY KEY ([table], [column]))`,
     // A scope and a name compare by their bytes, as in SQLite and Postgres:

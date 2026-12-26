@@ -29,12 +29,14 @@ import {
   keptColumns,
   readPartitions,
   reloadMode,
+  storedFileFields,
   wholeStream,
 } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
 import { waitingAtMost } from './sql-server-connection.ts';
+import { recordCopy } from './sql-server-copies.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import {
@@ -45,7 +47,7 @@ import {
   targetFit,
 } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
-import { identifiers, quote } from './sql-server-identifiers.ts';
+import { hiddenTable, identifiers, quote } from './sql-server-identifiers.ts';
 import {
   type SqlServerLoad,
   reloadStagePrefix,
@@ -128,6 +130,12 @@ const columnsByKey = async (
     ]),
   );
 
+// Who claims a target: the copy, and the connection that loads it.
+export type Claimant = {
+  readonly writer: string;
+  readonly connection: string;
+};
+
 // Loads a stream into its raw table: what each mode shares, the claim of the
 // target, the stage of each commit, and the clear. Each mode merges the stage
 // into the table in its own way. Each row is told apart by _elt_row, its
@@ -189,7 +197,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   }
 
   get #hiddenName(): string {
-    return `_elt_next_${this.#hash}`;
+    return hiddenTable(this.qualifiedName);
   }
 
   // The name that the target takes in the swap of a reload, before it goes.
@@ -354,7 +362,10 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // that inserts it, so two commits at once would both insert and the second
   // would fail on the primary key; UPDLOCK, HOLDLOCK makes the second wait for
   // the first and then find its owner.
-  async #own(connection: SqlServerQueryable, writer: string): Promise<void> {
+  async #own(
+    connection: SqlServerQueryable,
+    { writer, connection: connector }: Claimant,
+  ): Promise<void> {
     await connection.query(
       `DELETE FROM ${writersTable} WHERE OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME([target]), N'U') IS NULL;
        IF NOT EXISTS (SELECT 1 FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK) WHERE [target] = @target)
@@ -367,12 +378,22 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     );
     if (row?.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
+    await recordCopy(connection, this.table.raw, {
+      connection: connector,
+      stream: this.stream.name,
+      writer,
+      relation: this.table.name,
+      files: storedFileFields(this.configuration),
+    });
   }
 
   // The target as its first commit makes it: its owner, the table, its
   // shapes, its history and its descriptions, and the reader view.
-  async #create(connection: SqlServerQueryable, writer: string): Promise<void> {
-    await this.#own(connection, writer);
+  async #create(
+    connection: SqlServerQueryable,
+    claimant: Claimant,
+  ): Promise<void> {
+    await this.#own(connection, claimant);
     await connection.query(
       `IF OBJECT_ID(@table, N'U') IS NULL
        BEGIN
@@ -1046,7 +1067,11 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // table, or the hidden target of a new reload.
   async prepare(
     load: SqlServerLoad,
-    { writer, reloading }: { writer: string; reloading: boolean },
+    {
+      writer,
+      connection: connector,
+      reloading,
+    }: Claimant & { reloading: boolean },
   ): Promise<Stage<'sqlserver'>> {
     const connection = load.dataSource;
     const stage = inWarehouse(`${stagePrefix}${load.id}_${this.#hash}`);
@@ -1199,24 +1224,30 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     };
     // The first commit claims the target: it owns the hidden target of a
     // reload, or makes the table and the reader view, and the made table is a
-    // change even with no row; or it finds the table made, and makes a reader
-    // view that a host dropped again. A commit of a made target that no reader
+    // change even with no row; or it finds the table made, which a clear may
+    // have released, owns it, and makes a reader view that a host dropped
+    // again. A commit of a made target that no reader
     // sees change takes back its commit row.
     const unclaimed = (): Claim => {
       if (open())
         return {
-          claim: (connection) => this.#own(connection, writer),
+          claim: (connection) =>
+            this.#own(connection, { writer, connection: connector }),
           changedNone: forgetCommit,
           replaces: false,
         };
       if (mode === 'create')
         return {
-          claim: (connection) => this.#create(connection, writer),
+          claim: (connection) =>
+            this.#create(connection, { writer, connection: connector }),
           changedNone: async () => {},
           replaces: this.replaces,
         };
       return {
-        claim: (connection) => this.#view.describe(connection),
+        claim: async (connection) => {
+          await this.#own(connection, { writer, connection: connector });
+          await this.#view.describe(connection);
+        },
         changedNone: forgetCommit,
         replaces: this.replaces,
       };

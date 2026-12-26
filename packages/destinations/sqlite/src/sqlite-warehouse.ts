@@ -37,6 +37,9 @@ export const numberingTables = new SqliteDeclaration(
 // of each open reload.
 export const writersTable = '"_elt_writers"';
 export const reloadsTable = '"_elt_reloads"';
+// Which copy of which connection loaded each target last, so that a host finds
+// the copies that it declares no longer (elt ADR 0064).
+export const copiesTable = '"_elt_copies"';
 // The spelling of the shape of each list and object column of each table that
 // a writer made.
 export const shapesTable = '"_elt_shapes"';
@@ -227,6 +230,7 @@ export const warehouse = new SqliteDeclaration(
   [
     ...numberingTables.statements,
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE ${copiesTable} ("target" TEXT PRIMARY KEY, "connection" TEXT NOT NULL, "stream" TEXT NOT NULL, "writer" TEXT NOT NULL, "relation" TEXT NOT NULL, "files" TEXT NOT NULL) STRICT`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT`,
     `CREATE TABLE ${shapesTable} ("table" TEXT NOT NULL COLLATE NOCASE, "column" TEXT NOT NULL COLLATE NOCASE, "shape" TEXT NOT NULL, PRIMARY KEY ("table", "column")) STRICT`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" INTEGER NOT NULL, "bytes" BLOB NOT NULL, PRIMARY KEY ("scope", "name", "n")) STRICT`,

@@ -25,12 +25,14 @@ import {
   keptColumns,
   readPartitions,
   reloadMode,
+  storedFileFields,
   wholeStream,
 } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
+import { recordingCopy } from './postgres-copies.ts';
 import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import {
@@ -49,7 +51,7 @@ import {
   rowHash,
   version,
 } from './postgres-history.ts';
-import { identifiers } from './postgres-identifiers.ts';
+import { hiddenTable, identifiers } from './postgres-identifiers.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { commitOnce, expireBefore, takenNumber } from './postgres-numbering.ts';
 import { TargetReaderView, type ViewReading } from './postgres-reader-view.ts';
@@ -59,6 +61,7 @@ import {
   type Queries,
   type Statement,
   fixedText,
+  swapTimeout,
 } from './postgres-session.ts';
 import { forgetShapes, recordShapes, renameShapes } from './postgres-shapes.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -80,12 +83,6 @@ export const op = '"_elt_op"';
 
 // Forgets the open reload of a target.
 const endReload = `DELETE FROM ${reloadsTable} WHERE "target" = $1`;
-
-// How long swapping in a rebuilt target, or changing a target's shape in
-// place, waits for its readers before the copy fails with lock_not_available
-// (55P03), a system failure: the swap or the change waits for the next run,
-// and no reader queues behind its wait for longer than this.
-const swapTimeout = '3s';
 
 // The SQLSTATEs that a cast of a stored value raises, in the check of
 // #refuseInexactCast or in the ALTER of a column's type: text that does not
@@ -127,6 +124,12 @@ const refusalOf = (cause: unknown): 'type' | 'conflict' =>
   cause instanceof postgres.PostgresError && typeRefusals.has(cause.code)
     ? 'type'
     : conflictOf(cause);
+
+// Who claims a target: the copy, and the connection that loads it.
+export type Claimant = {
+  readonly writer: string;
+  readonly connection: string;
+};
 
 // One side of a difference: a table, what tells its rows apart, and which
 // of its rows count, all of them when rows is undefined.
@@ -352,10 +355,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
-  // The three statements go out together, when this is called, and run in
+  // The four statements go out together, when this is called, and run in
   // order in the commit's transaction, which fails with the first of them
   // that fails; the refusal sends nothing after them.
-  async #own(sql: Transaction, writer: string): Promise<void> {
+  async #own(
+    sql: Transaction,
+    { writer, connection }: Claimant,
+  ): Promise<void> {
     const [, , [row]] = await Promise.all([
       sql.unsafe(
         `DELETE FROM ${writersTable} WHERE to_regclass(format('%I.%I', $1::text, "target")) IS NULL`,
@@ -370,6 +376,18 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       sql.unsafe(
         `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
         [this.table.raw],
+        fixedText,
+      ),
+      sql.unsafe(
+        recordingCopy,
+        [
+          this.table.raw,
+          connection,
+          this.stream.name,
+          writer,
+          this.table.name,
+          JSON.stringify(storedFileFields(this.configuration)),
+        ],
         fixedText,
       ),
     ]);
@@ -545,9 +563,8 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     );
   }
 
-  // A reload's hidden target, beside the target and invisible to readers.
   get #hiddenName(): string {
-    return `_elt_next_${this.#hash}`;
+    return hiddenTable(this.qualifiedName);
   }
 
   get #hidden(): string {
@@ -1010,7 +1027,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // reload.
   async prepare(
     load: PostgresLoad,
-    { writer, reloading }: { writer: string; reloading: boolean },
+    { writer, connection, reloading }: Claimant & { reloading: boolean },
   ): Promise<Stage<'postgres'>> {
     const { sql } = load;
     const stage = quoteIdentifier(`_elt_stage_${this.#hash}`);
@@ -1169,13 +1186,16 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     const unclaimed = async (sql: Transaction): Promise<Following | null> => {
       if (open()) {
         const [, followed] = await Promise.all([
-          this.#own(sql, writer),
+          this.#own(sql, { writer, connection }),
           following(sql),
         ]);
         return followed;
       }
       const [claim, history] = this.#claim(found, this.replaces);
-      await Promise.all([this.#own(sql, writer), sql.unsafe(claim)]);
+      await Promise.all([
+        this.#own(sql, { writer, connection }),
+        sql.unsafe(claim),
+      ]);
       return [[], history];
     };
     let claiming = unclaimed;
