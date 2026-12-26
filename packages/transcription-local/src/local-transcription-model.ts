@@ -7,7 +7,7 @@ import type {
   TranscriptionModelV4Result,
 } from '@ai-sdk/provider';
 import { TemporaryFiles } from '@zukhruf/fs';
-import type { Pool } from '@zukhruf/pool';
+import { JobFailedError, type Pool } from '@zukhruf/pool';
 import { Command, ExitError } from '@zukhruf/process';
 import { z } from 'zod';
 
@@ -82,15 +82,23 @@ export class LocalTranscriptionModel implements TranscriptionModelV4 {
       { name: 'afconvert', env: {}, clock: globalThis },
     ).run({ signal });
     if (run.exitCode !== 0) throw new ExitError('afconvert', run);
-    const { text } = await this.#engines.run({ path: wav }, { signal });
-    // Cohere marks no timings, so the transcript has no segments.
-    return {
-      text,
-      segments: [],
-      language: undefined,
-      durationInSeconds: undefined,
-      warnings: [],
-      response: { timestamp, modelId: this.modelId },
-    };
+    try {
+      const { text } = await this.#engines.run({ path: wav }, { signal });
+      // Cohere marks no timings, so the transcript has no segments.
+      return {
+        text,
+        segments: [],
+        language: undefined,
+        durationInSeconds: undefined,
+        warnings: [],
+        response: { timestamp, modelId: this.modelId },
+      };
+    } catch (error) {
+      // A reader of the failure needs the reason of the job, not its id, so
+      // the reason is the message.
+      throw error instanceof JobFailedError
+        ? new Error(error.cause.message, { cause: error })
+        : error;
+    }
   }
 }

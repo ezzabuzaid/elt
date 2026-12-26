@@ -8,6 +8,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import {
   DisposedError,
   Fixed,
+  JobFailedError,
   NoEviction,
   OnDemand,
   Parallel,
@@ -77,6 +78,57 @@ test('real decoding and native model failures reject, and disposing the engines 
     model.doGenerate({ audio, mediaType: 'audio/aiff' }),
     DisposedError,
   );
+});
+
+// The engine is a stand-in, so the test knows the reason word for word. The
+// call converts the audio before it sends the job, so the test needs the
+// afconvert of a Mac.
+test('a failed transcription says why in its message, and names the job only in its cause', async () => {
+  await using directory = await new TemporaryFiles().directory('local-model-');
+  const path = join(directory.path, 'silence.aiff');
+  const say = await new Command('/usr/bin/say', ['-o', path, '[[slnc 100]]'], {
+    env: process.env,
+    clock: globalThis,
+  }).run();
+  if (say.exitCode !== 0) throw new ExitError('say', say);
+  const configuration = {
+    name: 'cohere-transcribe-arabic-07-2026',
+    path: '/nonexistent.gguf',
+    language: 'ar',
+  };
+  const kind = transcriptionKind(configuration);
+  const store = join(directory.path, 'store.sqlite');
+  await using _workers = new PoolWorkers({
+    kind,
+    store,
+    clock: globalThis,
+    size: new Fixed(1),
+    startup: new Parallel(),
+    eviction: new NoEviction(),
+    create: () => {
+      const exited = Promise.withResolvers<{ exitCode: number }>();
+      return {
+        run: () => Promise.reject(new Error('Cannot decode the speech')),
+        exited: () => exited.promise,
+        kill: () => exited.resolve({ exitCode: 0 }),
+        close: async () => exited.resolve({ exitCode: 0 }),
+      };
+    },
+  });
+  await using engines = new Pool({ kind, store, clock: globalThis });
+  const model = new LocalTranscriptionModel(configuration, engines, globalThis);
+
+  const transcription = model.doGenerate({
+    audio: await readFile(path),
+    mediaType: 'audio/aiff',
+  });
+
+  await assert.rejects(transcription, (error) => {
+    assert.ok(Error.isError(error));
+    assert.equal(error.message, 'Cannot decode the speech');
+    assert.ok(error.cause instanceof JobFailedError);
+    return true;
+  });
 });
 
 test('a cancelled call never borrows an engine and invalid configuration is refused', async () => {

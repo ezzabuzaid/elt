@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 
-import type { Pool } from '@zukhruf/pool';
+import { JobFailedError, type Pool } from '@zukhruf/pool';
 
 import type { VisionRead, VisionText } from '../vision-kind.ts';
 import { DocumentFormat } from './document-format.ts';
@@ -55,12 +55,19 @@ export class ImageFormat extends DocumentFormat {
   }
 
   // The owner of the pool may run in another program, so the path it reads
-  // is absolute.
+  // is absolute. A failed job throws its reason as the message, because a
+  // reader of the failure needs the reason, not the id of the job.
   override async text(
     path: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const { text } = await this.#ocr.run({ path: resolve(path) }, { signal });
-    return text;
+    try {
+      const { text } = await this.#ocr.run({ path: resolve(path) }, { signal });
+      return text;
+    } catch (error) {
+      throw error instanceof JobFailedError
+        ? new Error(error.cause.message, { cause: error })
+        : error;
+    }
   }
 }
