@@ -831,7 +831,7 @@ test('a watch loads each write of the sidebar, and fails as config when it goes 
   assert.equal(read('select count(*) n from sidebarItems')[0]?.n, 11);
 });
 
-test('a watch over a sidebar that holds still runs no pass and records it current as of its last write', async (t) => {
+test('while Arc is closed, a watch over a sidebar that holds still runs no pass and records it current as of its last write', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-current-');
   const file = await writeSidebar(dir.path, sidebar());
   const lastWrite = new Date('2026-01-01T17:35:02.253Z');

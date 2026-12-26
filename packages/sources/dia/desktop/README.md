@@ -55,7 +55,7 @@ Dia writes the keys of a supertab variant in a different order from one write to
 
 ## How current a stream is
 
-Dia writes the archive only while it runs. Thus `currentAsOf` is the time of the last write of the archive. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
+Dia writes the archive only while it runs. While Dia runs, `currentAsOf` is `null`: the archive is current as of the pass. While Dia is closed, it is the later of the last write of the archive and the last write of Dia to the stores of its profiles (`dia.lastWrite` of `@eltjs/sdk-chromium-browser`). When those stores are missing or denied, it is the last write of the archive. The `SingletonLock` of Dia tells if it runs, as for its history in [source-chromium-browser](../../chromium/browser/docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md). See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
 
 ## Errors
 

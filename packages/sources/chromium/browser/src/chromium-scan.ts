@@ -55,7 +55,7 @@ export type ChromiumProfileEntry = {
 };
 
 // The profile folders that hold a store the import selects, by folder name.
-export function selectedProfiles(
+function selectedProfiles(
   browser: ChromiumBrowser,
   home: string,
   file: string,

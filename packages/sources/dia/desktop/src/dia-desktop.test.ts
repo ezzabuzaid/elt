@@ -573,7 +573,7 @@ void test.each(importScopes, ([scope, expected]) =>
   }),
 );
 
-test('a pass is current as of Dia’s last write of its archive', async (t) => {
+test('while Dia is closed, a pass is current as of Dia’s last write of its archive', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page] });
   // Dia quit after this write; a reader read the file later.

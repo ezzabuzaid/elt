@@ -1,15 +1,29 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+
+import { isPermissionError } from '@zukhruf/fs';
+
+import {
+  type Store,
+  StoreUnavailableError,
+} from '@eltjs/sdk-macos-app-database';
 
 import type { ChromiumProfile } from './chromium-browser.ts';
 
-// A profile folder with the files it holds of those that were asked for.
+// A profile folder with the files it holds of those that were asked for: all
+// of them for a folder that this process may not enter, since each can be
+// there, and the read of one says that it is denied.
 export type ChromiumProfileFolder = ChromiumProfile & {
   readonly files: readonly string[];
 };
 
-// What a read saw of one folder: its stamp, and the files it held.
-type Seen = { readonly stamp: string; readonly files: readonly string[] };
+// What a read saw of one folder: its stamp, and the files it held. A look
+// that was refused has no stamp, since a grant of access need not change the
+// stamp of the folder: the next read looks again.
+type Seen = {
+  readonly stamp: string | undefined;
+  readonly files: readonly string[];
+};
 
 // What a read saw of the data folder: its stamp, undefined when it was not
 // there, and what it saw of each folder in it.
@@ -26,21 +40,34 @@ type Listing = {
 // in it. So a read lists the data folder again only when its stamp changed,
 // and looks into a folder again only when the stamp of that folder changed: a
 // read that finds no change stats the data folder and each folder in it, and
-// lists none. A data folder that is not there has no profiles.
+// lists none. A data folder that is not there has no profiles, and one that
+// this process may not list or enter fails the read.
 export class ChromiumProfileFolders {
   readonly #root: string;
   readonly #files: readonly string[];
+  readonly #store: Store;
   // What the last read saw. Before the first read, the data folder counts as
   // one that is not there, so the first read that finds it lists it.
   #listed: Listing = { stamp: undefined, folders: new Map() };
 
-  constructor(root: string, files: readonly string[]) {
+  // store names the data folder in the error of a read that is refused.
+  constructor(root: string, files: readonly string[], store: Store) {
     this.#root = root;
     this.#files = files;
+    this.#store = store;
   }
 
   // Each folder that holds one of the files now, in the order of the listing.
   read(): ChromiumProfileFolder[] {
+    try {
+      return this.#read();
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      throw new StoreUnavailableError(this.#store, this.#root, error);
+    }
+  }
+
+  #read(): ChromiumProfileFolder[] {
     // The stamp comes before the listing, so a change that the listing
     // misses changes the stamp that the next read compares.
     const stamp = folderStamp(this.#root);
@@ -74,10 +101,18 @@ export class ChromiumProfileFolders {
     const stamp = folderStamp(path);
     if (stamp === undefined) return undefined;
     if (before?.stamp === stamp) return before;
-    return {
-      stamp,
-      files: this.#files.filter((file) => existsSync(join(path, file))),
-    };
+    try {
+      return {
+        stamp,
+        files: this.#files.filter(
+          (file) =>
+            statSync(join(path, file), { throwIfNoEntry: false }) !== undefined,
+        ),
+      };
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      return { stamp: undefined, files: this.#files };
+    }
   }
 }
 

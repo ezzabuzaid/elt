@@ -96,7 +96,11 @@ The description of each field in the schema tells readers what the field holds. 
 - **Bookmarks** is JSON that the browser replaces whole. The SDK `@eltjs/sdk-chromium-bookmarks` reads it into flat nodes. A time of `"0"` is no time.
 - **Local State** names the profiles. A profile folder that Local State does not list loads with a `null` name.
 
-`open` opens only the stores that the selected streams read. A store that cannot be read fails only its streams, and their rows stay loaded. A History or a Bookmarks file that is missing or denied is a `config` failure. A file that is not in the format of the browser is a `system` failure.
+`open` opens only the stores that the selected streams read. A store that cannot be read fails only its streams, and their rows stay loaded. A History or a Bookmarks file that this process may not read is a `config` failure. A missing one is no failure: the profile has no such store, so the next pass takes the rows that it loaded from it as removed ([Sync and deletions](#sync-and-deletions)). A file that is not in the format of the browser is a `system` failure.
+
+A folder that this process may not enter can be a profile with a History and a Bookmarks file. Thus it counts as one: the History and the Bookmarks streams fail as `config`, their rows stay loaded, and the error names the file. `profiles` keeps the folder. To leave a denied folder out, select the other profiles with [`scope.collectionIds`](#scope).
+
+A browser that left no Local State, no History and no Bookmarks in the home folder is not there. Each stream then fails with `StoreUnavailableError`, whose `missing` is `true`: a `config` failure. The rows that loaded stay. The same rule holds when other files are in the data folder, such as the `NativeMessagingHosts` files that extensions of other apps put there. See [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
 
 ## Sync and deletions
 
@@ -114,9 +118,11 @@ Each pass reads each selected Bookmarks, Local State, and the downloads and sear
 
 Each store has one change signal, a gauge that the pipeline reads each second. A commit to a History, a new Bookmarks file, a new Local State, or a profile that gets or loses one of these files wakes the streams of that store only.
 
-A check reads the profile folders one time for all the stores. macOS changes the modification time of a folder when an entry in it is added, removed or renamed. So a check lists the data folder again only when the time of the data folder changed, and looks into a profile folder again only when the time of that folder changed. A check that finds no change lists no folder. A folder that Local State does not list, and that gets a History or a Bookmarks file, is a profile at the next check too.
+A check reads the profile folders one time for all the stores. macOS changes the modification time of a folder when an entry in it is added, removed or renamed. So a check lists the data folder again only when the time of the data folder changed, and looks into a profile folder again only when the time of that folder changed. A check that finds no change lists no folder, unless the browser has no profile yet: that check also looks for its Local State, and lists the data folder. A folder that Local State does not list, and that gets a History or a Bookmarks file, is a profile at the next check too.
 
-While the browser is closed, the History and Bookmarks streams are current as of the last write of the browser to them. While it runs, each stream is current as of the pass. See [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
+A data folder that this process may not list or enter does not stop the watch. The streams fail as `config`, and their rows stay loaded. When the access is given back, the next check finds a change, and the streams load again. The same is true for a browser that left no store: its first run is a change for each stream, also for `bookmarks` of a browser that writes no Bookmarks file.
+
+While the browser is closed, the History and Bookmarks streams are current as of the [last write](./CONTEXT.md) of the browser. While it runs, each stream is current as of the pass. `profiles` is current as of the pass in both cases. See [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
 
 ## Live checks
 

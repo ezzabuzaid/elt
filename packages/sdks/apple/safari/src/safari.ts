@@ -28,7 +28,11 @@ import {
   storeFiles,
 } from './safari-location.ts';
 import { SafariTabs, profileListings, tabsDatabase } from './safari-tabs.ts';
-import { SafariHistoryVersion, type SafariVersion } from './safari-version.ts';
+import {
+  SafariHistoryVersion,
+  type SafariVersion,
+  otherHistoryFiles,
+} from './safari-version.ts';
 
 // Safari's own preferences, beside its container's Safari folder.
 const preferences = ({ container }: SafariLocation) =>
@@ -102,17 +106,16 @@ export class Safari {
     return new SafariHistory(profiles);
   }
 
-  // When Safari last wrote this store. Safari syncs both from iCloud only
-  // while it runs, so while it is closed each stays as of then. A profile's
-  // History.db changes only when that profile has visits, so history takes
-  // the latest write to any of them, which marks when Safari last ran.
-  lastWrite(store: 'history' | 'cloudTabs'): Date {
-    const files =
-      store === 'history'
-        ? this.#profiles().map(({ path }) => path)
-        : [storeFiles(this.location).cloudTabs];
-    return new Date(
-      Math.max(...files.map((file) => appDatabase.lastWrite(file).getTime())),
+  // When Safari last wrote a store that only it writes: its latest write to
+  // any profile's history or to iCloud Tabs. A write to one of them shows that
+  // Safari ran then, so while it is closed both stay as of then. A file that
+  // is not there tells nothing: a Mac without iCloud has no CloudTabs.db. The
+  // helpers of tab groups and bookmarks write those with Safari closed, so
+  // they tell nothing either.
+  lastWrite(): Date {
+    const { history, cloudTabs } = storeFiles(this.location);
+    return appDatabase.latestWrite([history, cloudTabs], () =>
+      otherHistoryFiles(this.location),
     );
   }
 

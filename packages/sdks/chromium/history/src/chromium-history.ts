@@ -169,11 +169,6 @@ export function chromiumHistoryVersion(path: string): AppDatabaseVersion {
   return appDatabase.versionOfExclusiveOwner(path);
 }
 
-// When the browser last committed to a profile's History.
-export function chromiumHistoryLastWrite(path: string): Date {
-  return appDatabase.lastWrite(path);
-}
-
 class EmptyHistory implements ChromiumHistory {
   urlRanges() {
     return [];

@@ -1,1 +1,1 @@
-export { appRunning } from './app-running.ts';
+export { App } from './app.ts';

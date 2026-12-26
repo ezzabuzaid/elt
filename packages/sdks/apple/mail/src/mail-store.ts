@@ -63,8 +63,8 @@ export class MailStore {
     return new MailVersion(this.root, this.#versionDirectory);
   }
 
-  // When Mail last wrote the index of its current version folder. Mail's
-  // daemon writes it while Mail.app is closed too.
+  // When Mail, the app or its daemon, last wrote the index of its current
+  // version folder.
   async lastWrite(): Promise<Date> {
     const directory = await this.directory();
     return appDatabase.lastWrite(envelopeIndexPath(directory));

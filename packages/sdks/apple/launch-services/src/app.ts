@@ -8,17 +8,27 @@ import { MemoryStore } from '@zukhruf/single-flight/memory';
 // so a launch or a quit shows at the next question.
 const reads = new SingleFlight<boolean>(new MemoryStore());
 
-// Whether macOS has an app with this bundle identifier running, as Launch
-// Services lists it.
-export async function appRunning(bundle: string): Promise<boolean> {
-  const { value } = await reads.run(bundle, () => read(bundle));
-  return value;
+// An app of this Mac, by its bundle identifier and the name a user knows it by.
+export class App {
+  readonly id: string;
+  readonly name: string;
+
+  constructor({ id, name }: { id: string; name: string }) {
+    this.id = id;
+    this.name = name;
+  }
+
+  // Whether macOS has the app running, as Launch Services lists it.
+  async running(): Promise<boolean> {
+    const { value } = await reads.run(this.id, () => read(this.id));
+    return value;
+  }
 }
 
-async function read(bundle: string): Promise<boolean> {
+async function read(id: string): Promise<boolean> {
   const run = await new Command(
     '/usr/bin/lsappinfo',
-    ['info', '-only', 'pid', '-app', bundle],
+    ['info', '-only', 'pid', '-app', id],
     { name: 'lsappinfo', env: {}, clock: globalThis },
   ).run();
   if (run.exitCode !== 0) throw new ExitError('lsappinfo', run);

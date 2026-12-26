@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@eltjs/codec-plist": "0.0.1",
+    "@eltjs/sdk-apple-launch-services": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
     "@zone-eu/mailsplit": "5.4.33",
     "@zukhruf/async": "^0.8.797",

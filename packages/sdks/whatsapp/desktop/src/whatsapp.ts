@@ -37,6 +37,14 @@ const storeFiles = {
 
 export type WhatsAppStore = keyof typeof storeFiles;
 
+// The databases that only the app writes, beside ChatStorage.sqlite.
+// WhatsApp's notification extension writes LocalKeyValue.sqlite while the app
+// is closed.
+const otherAppWrittenFiles = Object.values(storeFiles).filter(
+  (file) =>
+    file !== storeFiles.chatStorage && file !== storeFiles.localKeyValue,
+);
+
 // WhatsApp's own stores; it writes chats and messages only while the app
 // runs. Each opens on its own, so a store WhatsApp has not created
 // fails only what reads it.
@@ -94,11 +102,15 @@ export class WhatsApp {
     return appDatabase.version(this.#file(store));
   }
 
-  // When WhatsApp last wrote this store. While the app is closed it writes
-  // no chats or messages, and its notification extension writes only
-  // LocalKeyValue.sqlite, so each store keeps its own time.
-  lastWrite(store: WhatsAppStore): Date {
-    return appDatabase.lastWrite(this.#file(store));
+  // When WhatsApp last wrote any store that only it writes. A write to one of
+  // them shows that the app ran then, so while it is closed all of them stay
+  // as of then, also one the app had nothing to write to. A store that
+  // WhatsApp has not created tells nothing.
+  lastWrite(): Date {
+    return appDatabase.latestWrite([
+      this.#file('chatStorage'),
+      ...otherAppWrittenFiles.map((file) => join(this.container, file)),
+    ]);
   }
 
   #file(store: WhatsAppStore): string {

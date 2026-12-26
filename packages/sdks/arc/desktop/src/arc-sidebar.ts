@@ -156,8 +156,8 @@ export class ArcSidebar {
     return new AppFilesVersion(() => [this.path]);
   }
 
-  // Arc writes the file only while it runs, so the sidebar is current as of
-  // its last write.
+  // When Arc last wrote the file. Arc writes it only while it runs, so Arc ran
+  // then.
   async lastWrite(): Promise<Date> {
     let stamp: FileStamp;
     try {

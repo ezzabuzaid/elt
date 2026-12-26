@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 
-import { FileStamp } from '@zukhruf/fs';
 import { UnavailableError } from '@zukhruf/sqlite-data-version';
 
 import { chromiumInstant } from '@eltjs/codec-chromium-time';
@@ -87,12 +86,8 @@ export class ChromiumBookmarks {
     return new ChromiumBookmarks(path, bookmarks);
   }
 
-  // Changes with each write: Chromium replaces the file whole.
-  static stamp(path: string): Promise<FileStamp> {
-    return FileStamp.read(path);
-  }
-
-  // The change signal of the Bookmarks files that files lists at each read.
+  // The change signal of the Bookmarks files that files lists at each read:
+  // Chromium replaces a file whole, so each write changes its stamp.
   static version(files: () => readonly string[]): AppFilesVersion {
     return new AppFilesVersion(files);
   }

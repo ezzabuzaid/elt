@@ -1701,9 +1701,10 @@ async function leftByBrowser(path: string, written: string): Promise<void> {
   await utimes(path, new Date('2026-10-22T09:00:00.000Z'), new Date(written));
 }
 
-test('while a Chromium browser is closed, its history and bookmarks are current as of its last write to them; while it runs, as of the pass', async (t) => {
+test('while a Chromium browser is closed, its history and bookmarks are current as of its last write to any of its stores; while it runs, as of the pass', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
+  await leftByBrowser(join(root, 'Local State'), '2026-10-20T10:41:00.000Z');
   await leftByBrowser(
     join(profile('Default'), 'History'),
     '2026-10-20T10:40:00.000Z',
@@ -1756,10 +1757,10 @@ test('while a Chromium browser is closed, its history and bookmarks are current 
 
   assert.deepEqual(closed, {
     profiles: closedPass,
-    historyItems: '2026-10-20T10:42:21.000Z',
-    historyVisits: '2026-10-20T10:42:21.000Z',
-    downloads: '2026-10-20T10:42:21.000Z',
-    searchTerms: '2026-10-20T10:42:21.000Z',
+    historyItems: '2026-10-20T10:42:22.000Z',
+    historyVisits: '2026-10-20T10:42:22.000Z',
+    downloads: '2026-10-20T10:42:22.000Z',
+    searchTerms: '2026-10-20T10:42:22.000Z',
     bookmarks: '2026-10-20T10:42:22.000Z',
   });
   assert.deepEqual(
@@ -1777,6 +1778,7 @@ test('a Chromium browser whose SingletonLock names another host is closed here, 
   }
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
+  await leftByBrowser(join(root, 'Local State'), '2026-10-20T10:41:00.000Z');
   for (const folder of ['Default', 'Profile 1', 'Profile 3'])
     await leftByBrowser(
       join(profile(folder), 'History'),
@@ -1815,7 +1817,7 @@ test('a Chromium browser whose SingletonLock names another host is closed here, 
   // with EPERM, not ESRCH.
   const otherUser = await historyCurrentAsOf(`${hostname()}-1`);
 
-  assert.equal(otherHost, '2026-10-20T10:42:21.000Z');
+  assert.equal(otherHost, '2026-10-20T10:42:22.000Z');
   assert.equal(otherUser, 'pass');
 });
 

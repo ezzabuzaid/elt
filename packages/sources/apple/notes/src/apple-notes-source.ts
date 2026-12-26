@@ -10,7 +10,7 @@ import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
   NotesStore,
   StoreUnavailableError,
-  notesRunning,
+  notesApp,
 } from '@eltjs/sdk-apple-notes';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 import { localAppleStoreCoverage } from '@eltjs/source-apple-macos/local-apple-store-coverage';
@@ -76,7 +76,7 @@ export class AppleNotesSource extends Source<NotesScan> {
   // Only Notes.app syncs iCloud notes, so while it is closed the store stays
   // as of when Notes last wrote it.
   override async currentAsOf(): Promise<Date | null> {
-    return (await notesRunning()) ? null : this.#store.lastWrite();
+    return (await notesApp.running()) ? null : this.#store.lastWrite();
   }
 
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {

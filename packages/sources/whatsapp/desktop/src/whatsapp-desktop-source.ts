@@ -12,7 +12,7 @@ import {
 import {
   StoreUnavailableError,
   WhatsApp,
-  whatsappRunning,
+  whatsappApp,
 } from '@eltjs/sdk-whatsapp-desktop';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
@@ -190,11 +190,9 @@ export class WhatsAppDesktopSource extends Source<WhatsAppScan> {
   }
 
   // WhatsApp writes its stores only while the app runs, so while it is
-  // closed each store stays as of when the app last wrote it.
-  override async currentAsOf(stream: Stream): Promise<Date | null> {
-    return (await whatsappRunning())
-      ? null
-      : this.#whatsapp.lastWrite(readerOf(stream).store);
+  // closed every store stays as of when the app last wrote any of them.
+  override async currentAsOf(): Promise<Date | null> {
+    return (await whatsappApp.running()) ? null : this.#whatsapp.lastWrite();
   }
 
   // Each store the streams read reports its own commits.

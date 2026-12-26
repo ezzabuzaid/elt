@@ -13,7 +13,7 @@ import {
   Safari,
   type SafariLocation,
   StoreUnavailableError,
-  safariRunning,
+  safariApp,
 } from '@eltjs/sdk-apple-safari';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 import { localAppleStoreCoverage } from '@eltjs/source-apple-macos/local-apple-store-coverage';
@@ -164,13 +164,13 @@ export class AppleSafariSource extends Source<SafariScan> {
   }
 
   // Safari syncs history and cloud tabs from iCloud only while it runs, so
-  // while it is closed those stores stay as of its last write to them. Tab
+  // while it is closed both stores stay as of its last write to either. Tab
   // groups and bookmarks sync through helpers that run without Safari, and
   // closed tabs and downloads hold only what happens on this Mac.
   override async currentAsOf(stream: Stream): Promise<Date | null> {
     const { store } = readerOf(stream);
     if (store !== 'history' && store !== 'cloudTabs') return null;
-    return (await safariRunning()) ? null : this.#safari.lastWrite(store);
+    return (await safariApp.running()) ? null : this.#safari.lastWrite();
   }
 
   // Each store the streams read reports its own changes.

@@ -1,5 +1,7 @@
 # The sidebar file is the whole sidebar
 
+Superseded in part on 2026-12-25 (#10070, #10233) for how current the streams are. While Arc runs, the streams are current as of the pass. While Arc is closed, they are current as of the later of the last write of the file and the last write of Arc to the stores of its profiles.
+
 The sidebar file holds every space and every item that Arc shows now. When the user removes an item, Arc writes the file again without the item. Thus an item that is not in the file was removed.
 
 ## Considered Options

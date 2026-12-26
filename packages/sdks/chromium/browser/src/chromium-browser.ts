@@ -2,7 +2,11 @@ import { existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
-import { AppFilesVersion } from '@eltjs/sdk-macos-app-database';
+import {
+  AppDatabase,
+  AppFilesVersion,
+  Store,
+} from '@eltjs/sdk-macos-app-database';
 
 import { LocalStateFormatError } from './errors.ts';
 import { ChromiumProfileFolders } from './profile-folders.ts';
@@ -13,12 +17,13 @@ export type ChromiumProfile = {
   readonly path: string;
 };
 
-// A Chromium browser on macOS: the folder under Application Support that
-// holds its profiles and its Local State, the login keychain item that holds
-// the password its cookies are encrypted with, and whether it removes old
-// history as Chromium does.
+// A Chromium browser on macOS: its bundle identifier, the folder under
+// Application Support that holds its profiles and its Local State, the login
+// keychain item that holds the password its cookies are encrypted with, and
+// whether it removes old history as Chromium does.
 export class ChromiumBrowser {
   readonly id: string;
+  readonly bundle: string;
   readonly name: string;
   readonly folder: string;
   readonly service: string;
@@ -27,9 +32,11 @@ export class ChromiumBrowser {
   // their expiry never moved past 1971, and on 2026-11-02 Dia held 79,960
   // visits older than 90 days.
   readonly expiresHistory: boolean;
+  readonly #store: Store;
 
   constructor(browser: {
     id: string;
+    bundle: string;
     name: string;
     folder: string;
     service: string;
@@ -37,11 +44,15 @@ export class ChromiumBrowser {
     expiresHistory: boolean;
   }) {
     this.id = browser.id;
+    this.bundle = browser.bundle;
     this.name = browser.name;
     this.folder = browser.folder;
     this.service = browser.service;
     this.account = browser.account;
     this.expiresHistory = browser.expiresHistory;
+    this.#store = new Store(`The data of ${browser.name}`, {
+      missing: `Install ${browser.name} and open it once, or check the home folder.`,
+    });
   }
 
   // home is the user's home folder.
@@ -49,9 +60,10 @@ export class ChromiumBrowser {
     return join(home, 'Library/Application Support', this.folder);
   }
 
-  // Each profile folder that holds file, such as Cookies or History. Read
-  // when asked, so a profile made after the module loaded is found. A browser
-  // that is not installed has none.
+  // Each profile folder that holds file, such as Cookies or History, and each
+  // that this process may not enter, which can hold it. Read when asked, so a
+  // profile made after the module loaded is found. A browser that is not
+  // installed has none.
   profiles(home: string, file: string): ChromiumProfile[] {
     return this.profileFolders(home, [file]).read();
   }
@@ -63,7 +75,7 @@ export class ChromiumBrowser {
     home: string,
     files: readonly string[],
   ): ChromiumProfileFolders {
-    return new ChromiumProfileFolders(this.root(home), files);
+    return new ChromiumProfileFolders(this.root(home), files, this.#store);
   }
 
   // The name the user gave each profile, by folder, from Local State, the
@@ -116,6 +128,22 @@ export class ChromiumBrowser {
     }
   }
 
+  // When the browser last wrote its Local State, or the History or Bookmarks
+  // of any profile. Only the browser writes them, so it ran then, and each of
+  // its other stores was current then too. A file that is not there tells
+  // nothing. A browser that left none of them is not there: it was never
+  // opened in this home folder.
+  lastWrite(home: string): Date {
+    const folders = this.profileFolders(home, ['History', 'Bookmarks']);
+    return new AppDatabase(this.#store).latestWrite(
+      [this.#localState(home)],
+      () =>
+        folders
+          .read()
+          .flatMap(({ path, files }) => files.map((file) => join(path, file))),
+    );
+  }
+
   #localState(home: string): string {
     return join(this.root(home), 'Local State');
   }
@@ -135,6 +163,7 @@ function profileCache(state: unknown): Record<string, unknown> | undefined {
 
 export const dia = new ChromiumBrowser({
   id: 'dia',
+  bundle: 'company.thebrowser.dia',
   name: 'Dia',
   folder: 'Dia/User Data',
   service: 'Dia Safe Storage',
@@ -144,6 +173,7 @@ export const dia = new ChromiumBrowser({
 
 export const chrome = new ChromiumBrowser({
   id: 'chrome',
+  bundle: 'com.google.Chrome',
   name: 'Google Chrome',
   folder: 'Google/Chrome',
   service: 'Chrome Safe Storage',
@@ -153,6 +183,7 @@ export const chrome = new ChromiumBrowser({
 
 export const arc = new ChromiumBrowser({
   id: 'arc',
+  bundle: 'company.thebrowser.Browser',
   name: 'Arc',
   folder: 'Arc/User Data',
   service: 'Arc Safe Storage',
@@ -162,6 +193,7 @@ export const arc = new ChromiumBrowser({
 
 export const edge = new ChromiumBrowser({
   id: 'edge',
+  bundle: 'com.microsoft.edgemac',
   name: 'Microsoft Edge',
   folder: 'Microsoft Edge',
   service: 'Microsoft Edge Safe Storage',
@@ -171,6 +203,7 @@ export const edge = new ChromiumBrowser({
 
 export const brave = new ChromiumBrowser({
   id: 'brave',
+  bundle: 'com.brave.Browser',
   name: 'Brave',
   folder: 'BraveSoftware/Brave-Browser',
   service: 'Brave Safe Storage',
