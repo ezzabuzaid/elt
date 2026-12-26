@@ -55,9 +55,8 @@ export class ImageFormat extends DocumentFormat {
   }
 
   // The owner of the pool may run in another program, so the path it reads
-  // is absolute. A caller of a parser knows no pool: elt stores the message of
-  // a failure as the reason and folds equal ones, and the pool's message names
-  // only the job (pool ADR 0019). So Vision's own reason is the message.
+  // is absolute. A failed job throws its reason as the message, because a
+  // reader of the failure needs the reason, not the id of the job.
   override async text(
     path: string,
     signal?: AbortSignal,
@@ -66,9 +65,9 @@ export class ImageFormat extends DocumentFormat {
       const { text } = await this.#ocr.run({ path: resolve(path) }, { signal });
       return text;
     } catch (error) {
-      if (error instanceof JobFailedError)
-        throw new Error(error.cause.message, { cause: error });
-      throw error;
+      throw error instanceof JobFailedError
+        ? new Error(error.cause.message, { cause: error })
+        : error;
     }
   }
 }

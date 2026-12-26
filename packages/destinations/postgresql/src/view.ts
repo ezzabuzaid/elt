@@ -8,7 +8,6 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
-import { ComputedDataset } from './computed-dataset.ts';
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import { PostgresDestination } from './postgres-destination.ts';
@@ -60,6 +59,10 @@ export class View extends DerivedDataset<PostgresTable> {
     return `${marts}.${this.name}`;
   }
 
+  get relations(): readonly string[] {
+    return [this.qualifiedName];
+  }
+
   override validate({
     copies,
   }: {
@@ -103,7 +106,7 @@ export class View extends DerivedDataset<PostgresTable> {
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
-        ...earlier.flatMap(derivedRelations),
+        ...earlier.flatMap(({ relations }) => relations),
       ]),
       withdraw: async () => {
         await session.sql.begin((transaction) =>
@@ -146,15 +149,4 @@ export function made(
         : [],
     ),
   );
-}
-
-// The relations that a derived dataset makes, schema-qualified: each one of a
-// computed dataset, else the one that a kind names.
-function derivedRelations(
-  dataset: DerivedDataset<PostgresTable>,
-): readonly string[] {
-  if (dataset instanceof ComputedDataset) return dataset.relations;
-  return 'qualifiedName' in dataset && typeof dataset.qualifiedName === 'string'
-    ? [dataset.qualifiedName]
-    : [];
 }

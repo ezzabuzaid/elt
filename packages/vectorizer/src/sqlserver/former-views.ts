@@ -19,6 +19,7 @@ import {
 // table at the name stays: its own member keeps it.
 export class FormerViews extends DerivedDataset<SqlServerTable> {
   readonly name: string;
+  readonly relations: readonly string[] = [];
   readonly #into: SqlServerDestination;
   readonly #tables: readonly string[];
 

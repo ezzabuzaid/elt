@@ -36,8 +36,7 @@ import { copiesInto } from '../copies.ts';
 // never a part of one.
 export class KeywordIndex extends DerivedDataset<PostgresTable> {
   readonly name: string;
-  // The table of the index, which the passages view reads, and which a view
-  // after it waits for while the index waits.
+  // The table of the index, which the passages view reads.
   readonly qualifiedName: string;
   readonly #into: PostgresDestination;
   readonly #table: string;
@@ -76,6 +75,10 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     ]);
     this.#declared = hash('sha256', this.#declaration.join(';\n'));
     Object.freeze(this);
+  }
+
+  get relations(): readonly string[] {
+    return [this.qualifiedName];
   }
 
   override validate({

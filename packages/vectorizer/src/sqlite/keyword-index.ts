@@ -99,6 +99,11 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
+  // The table and its FTS5 table, which one transaction makes.
+  get relations(): readonly string[] {
+    return [this.name, this.index];
+  }
+
   override validate({
     copies,
   }: {
@@ -112,7 +117,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     )
       .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
-    for (const name of [this.name, this.index])
+    for (const name of this.relations)
       if (made.includes(name.toLowerCase()))
         throw new TypeError(
           `Keyword index ${this.name} needs ${name}, which a copy of the pipeline makes`,
@@ -199,9 +204,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
         .get(name);
     // An index or a trigger that someone else made on a table of the index
     // goes.
-    const tables = new Set(
-      [this.name, this.index].map((name) => name.toLowerCase()),
-    );
+    const tables = new Set(this.relations.map((name) => name.toLowerCase()));
     const declared = new Set(
       this.#objects.map(({ name }) => name.toLowerCase()),
     );

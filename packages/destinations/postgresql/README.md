@@ -533,6 +533,8 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
+The `relations` of the kind name each relation that it makes, with its schema and without quotes, for example `_warehouse.raw_docs_keywords`. A `View` after it that reads one waits while it is missing.
+
 ## Sync history
 
 `PostgresSyncHistory({ url })` is the [sync history](../../elt/README.md#sync-history) of a pipeline that loads into Postgres. Use the same database for the history and the destinations of the connections.

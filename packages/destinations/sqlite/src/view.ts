@@ -9,7 +9,6 @@ import {
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
-import { ComputedDataset } from './computed-dataset.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -48,6 +47,10 @@ export class View extends DerivedDataset<SQLiteTable> {
     this.into = into;
     this.#view = { name, description, columns, query: sql };
     Object.freeze(this);
+  }
+
+  get relations(): readonly string[] {
+    return [this.name];
   }
 
   override validate({
@@ -90,7 +93,9 @@ export class View extends DerivedDataset<SQLiteTable> {
           : undefined,
       awaited: new Set([
         ...this.#made(copies),
-        ...earlier.flatMap(derivedRelations).map((name) => name.toLowerCase()),
+        ...earlier
+          .flatMap(({ relations }) => relations)
+          .map((name) => name.toLowerCase()),
       ]),
       withdraw: async () => withdrawSQLiteView(database, this.name),
       status: new SQLiteDerivedStatus(database, this.name, 'view', clock),
@@ -112,14 +117,4 @@ export class View extends DerivedDataset<SQLiteTable> {
         .map((name) => name.toLowerCase()),
     );
   }
-}
-
-// The relations that a derived dataset makes: each one of a computed dataset,
-// else the one that it is named after.
-function derivedRelations(
-  dataset: DerivedDataset<SQLiteTable>,
-): readonly string[] {
-  return dataset instanceof ComputedDataset
-    ? dataset.relations
-    : [dataset.name];
 }

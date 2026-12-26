@@ -73,7 +73,6 @@ export const numberOf = (error: unknown) =>
 // that a search finds each passage.
 export class Passages extends DerivedDataset<SqlServerTable> {
   readonly name: string;
-  // The table, which a view after it waits for while the index waits.
   readonly qualifiedName: string;
   readonly #into: SqlServerDestination;
   readonly #table: string;
@@ -135,6 +134,10 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     this.#join = join;
     this.#metadata = Object.freeze([...metadata]);
     Object.freeze(this);
+  }
+
+  get relations(): readonly string[] {
+    return [this.qualifiedName];
   }
 
   override validate({
