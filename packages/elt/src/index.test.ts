@@ -4961,6 +4961,28 @@ test('the error of a dataset in a circle has one full stop after the text of its
   ]);
 });
 
+test('the text of the failed copies ends as a sentence before that of the dataset, however it ends itself', () => {
+  const copies = [
+    'notes: down',
+    'notes: down.',
+    'notes: down?',
+    'notes: down\n',
+  ];
+
+  assert.deepEqual(
+    copies.map(
+      (text) =>
+        new DerivedDatasetError('a', new Error('no'), undefined, text).message,
+    ),
+    [
+      'notes: down. Derived dataset a failed: no',
+      'notes: down. Derived dataset a failed: no',
+      'notes: down? Derived dataset a failed: no',
+      'notes: down. Derived dataset a failed: no',
+    ],
+  );
+});
+
 test('over a list in a right order whose datasets fail and recover, no dataset refreshes after a failed or skipped one that it told it reads, each skip names one that is failed, and at the end each refreshed after all that it really reads', async () => {
   for (let seed = 0; seed < 500; seed += 1) {
     const pick = seeded(seed);

@@ -31,29 +31,47 @@ export type DatasetFailure = {
 // which dataset of the pipeline failed. circle names the datasets that read
 // each other, as far as their stores tell, when the pipeline had to refresh
 // this one before one that it reads. The text of a store can end with a full
-// stop of its own, as SQL Server's does.
+// stop of its own, as SQL Server's does. copies is the text of the copies that
+// failed in the same run. It comes first, since one of them can be why.
 export class DerivedDatasetError extends Error {
   override name = 'DerivedDatasetError';
   readonly dataset: string;
+  readonly circle: readonly string[] | undefined;
 
   constructor(
     dataset: string,
     cause: unknown,
     circle: readonly string[] | undefined,
+    copies?: string,
   ) {
     const failed = `Derived dataset ${dataset} failed: ${errorMessage(cause)}`;
     super(
-      circle === undefined
-        ? failed
-        : `${failed.replace(/\.$/, '')}. The datasets read each other in a circle: ${circle.join(' -> ')}`,
+      sentences(
+        copies,
+        failed,
+        circle &&
+          `The datasets read each other in a circle: ${circle.join(' -> ')}`,
+      ),
       { cause },
     );
     this.dataset = dataset;
+    this.circle = circle;
   }
 }
 
+// The texts that are there, each but the last with an end of a sentence.
+function sentences(...texts: readonly (string | undefined)[]): string {
+  return texts
+    .filter((text) => text !== undefined)
+    .map((text, index, { length }) =>
+      index === length - 1 ? text : text.trimEnd().replace(/(?<![.!?])$/, '.'),
+    )
+    .join(' ');
+}
+
 // The dataset failures of a run in which more than one derived dataset
-// failed, in declared order; cause is the first.
+// failed, in declared order; cause is the first. copies is as in a
+// DerivedDatasetError.
 export class DerivedDatasetsError extends AggregateError {
   override name = 'DerivedDatasetsError';
   declare readonly errors: DerivedDatasetError[];
@@ -64,10 +82,13 @@ export class DerivedDatasetsError extends AggregateError {
       DerivedDatasetError,
       ...DerivedDatasetError[],
     ],
+    copies?: string,
   ) {
-    super(errors, errors.map(({ message }) => message).join('; '), {
-      cause: errors[0],
-    });
+    super(
+      errors,
+      sentences(copies, errors.map(({ message }) => message).join('; ')),
+      { cause: errors[0] },
+    );
   }
 }
 

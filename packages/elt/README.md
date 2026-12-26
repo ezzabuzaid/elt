@@ -1885,7 +1885,7 @@ The recipe [Write a kind of derived dataset whose output is not one row for each
 - **A refused value** is a rule failure too: when the store refuses a value of one output, which `refused(error)` of the destination's `PreparedOutputs` names (Postgres: SQLSTATE class 22 and 54000), the refresh writes the rows of that batch one at a time, and only the refused row is `failed`, with the store's error. A batch is one statement, so without this one bad value would fail every row of it, as a poison message stops a queue. Any other error of the store is a dataset failure.
 - **A dataset failure**, for example SQL that SQLite refuses or a rule that cannot give its fingerprint, fails only its dataset. The dataset records `failed` and the error in `derived_status`. When it cannot be recorded there, for example on a full disk, the run still rejects with the error of the dataset, and the process warning `ELT_UNRECORDED_REFRESH` says why the status is missing. The datasets that read the failed one, also through others, are [skipped](#when-the-pipeline-refreshes): they keep their data, and no failure is given for them. The other datasets still refresh, and the passes go on. No sync history records a dataset failure. See [ADR 0031](./docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
   - A watch yields a `DatasetFailure`, `{ kind: 'refresh', dataset, error }`, when the dataset starts to fail. `dataset` is its name, and `error` is its own error, for example the error of the store. While the dataset keeps failing, the watch yields no more failures for it. After a refresh of it ends with no failure, a new failure is yielded again.
-  - A run rejects after its last refresh when the last refresh of a dataset failed. When one dataset failed, the run rejects with its `DerivedDatasetError`: its `dataset` names the dataset, and its `cause` is the error of the store. When more than one failed, the run rejects with a `DerivedDatasetsError`, an `AggregateError` whose `errors` holds the `DerivedDatasetError` of each, in the order of the list. A dataset failure comes before a `PipelineError`: no sync history records it, so the run rejects with it also when copies failed. The sync history still records the copies that failed.
+  - A run rejects after its last refresh when the last refresh of a dataset failed. When one dataset failed, the run rejects with its `DerivedDatasetError`: its `dataset` names the dataset, and its `cause` is the error of the store. When more than one failed, the run rejects with a `DerivedDatasetsError`, an `AggregateError` whose `errors` holds the `DerivedDatasetError` of each, in the order of the list. A dataset failure comes before a `PipelineError`: no sync history records it, so the run rejects with it also when copies failed. Its message then starts with the copies that failed, as a `PipelineError` names them, since one of them can be why: `The following copies did not load completely: notes: the store is not there. Derived dataset top failed: no such table: middle`. The sync history still records those copies.
   - A dataset that failed for a `transient` reason, by the type that its `failureType` gives, is tried again once its retry is due, on the delays of a watch's retries, also while no pass comes. A run settles only after its last retry. A dataset that failed for another reason waits for the refresh after the next pass. A composite asks the member that failed. When `failureType` itself throws, no more refreshes run, and the run or the watch rejects with that error. See [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md).
   - A refresh that the stop of a run or a watch ended is not a failure.
 - **A copy that failed** keeps its last committed rows. The derived data of those rows stays as it was.
@@ -2753,11 +2753,13 @@ type DatasetFailure = {
 };
 class DerivedDatasetError extends Error {
   readonly dataset: string;
-  // circle names the datasets that read each other, or undefined for none.
+  // The names of the datasets that read each other, or undefined for none.
+  readonly circle: readonly string[] | undefined;
   constructor(
     dataset: string,
     cause: unknown,
     circle: readonly string[] | undefined,
+    copies?: string, // the text of the copies that failed in the same run
   );
 }
 class DerivedDatasetsError extends AggregateError {

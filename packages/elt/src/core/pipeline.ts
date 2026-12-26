@@ -38,6 +38,7 @@ import {
 import {
   type DatasetFailure,
   type DerivedDataset,
+  DerivedDatasetError,
   DerivedDatasetsError,
 } from './derived-dataset.ts';
 import { DerivedGraph } from './derived-graph.ts';
@@ -316,10 +317,11 @@ export class Pipeline<Target extends DestinationTarget> {
   // refresh after the passes tries it again (ADR 0031). Then a dataset whose
   // last refresh failed rejects the run as itself, since no sync history
   // recorded it: its DerivedDatasetError, or a DerivedDatasetsError when more
-  // than one failed. Else a copy that did not load completely rejects it with
-  // a PipelineError. An escalated failure ends each wait for a retry or for
-  // a permit and rejects the run as itself once every pass ended, and no
-  // refresh runs after it (ADR 0037).
+  // than one failed. Its message starts with the copies that failed. Else a
+  // copy that did not load completely rejects it with a PipelineError. An
+  // escalated failure ends each wait for a retry or for a permit and rejects
+  // the run as itself once every pass ended, and no refresh runs after it
+  // (ADR 0037).
   async run(options?: {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]> {
@@ -374,13 +376,18 @@ export class Pipeline<Target extends DestinationTarget> {
       throw signal.reason;
     await refreshes.refresh();
     escalation.signal.throwIfAborted();
+    const copies = results.some(({ failures }) => failures.length > 0)
+      ? describeFailures(results)
+      : undefined;
     const [first, second, ...rest] = refreshes.failing;
-    if (first !== undefined)
-      throw second === undefined
-        ? first
-        : new DerivedDatasetsError([first, second, ...rest]);
-    if (results.some(({ failures }) => failures.length > 0))
-      throw new PipelineError(results);
+    if (first !== undefined) {
+      if (second !== undefined)
+        throw new DerivedDatasetsError([first, second, ...rest], copies);
+      if (copies === undefined) throw first;
+      const { dataset, cause, circle } = first;
+      throw new DerivedDatasetError(dataset, cause, circle, copies);
+    }
+    if (copies !== undefined) throw new PipelineError(results);
     return results.map(({ failures: _, cancelled: __, ...result }) => result);
   }
 
