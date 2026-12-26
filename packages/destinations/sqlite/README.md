@@ -410,7 +410,7 @@ Give the view to the pipeline in `derived`. `sqlite` is the `SQLiteDestination` 
 - A CTE with the name of a dataset, of which the SQL reads no column, counts as a read of that dataset. A list in a right order still refreshes in a right order.
 - The view appears when its query compiles. Thus a reader never finds a view that fails.
 - While the SQL reads a raw table or a reader view that a copy of the pipeline has not made yet, the view waits. It appears at the refresh after that copy loads.
-- While the SQL reads a view of `derived` that still waits, or a table or view of a computed dataset that still waits (`<name>`, `raw_<name>` and those of its parts), the view waits too, as dbt skips a model whose upstream model was skipped. Both appear at the refresh after the copy loads.
+- While the SQL reads a relation of a dataset of `derived` that still waits, the view waits too, as dbt skips a model whose upstream model was skipped. Such a relation is a view, a table or view of a computed dataset (`<name>`, `raw_<name>` and those of its parts), or one that another kind names in `relations`, such as the FTS5 table `docs_passages_fts` of a keyword index. Both appear at the refresh after the copy loads.
 - While a view waits, the file has no view of its name: the refresh drops the view that an earlier declaration made, as dbt drops a model's relation. Thus a view that reads it waits too, and never reads the columns of the old declaration.
 - Any other error of the query, for example a misspelled table, is a dataset failure. It fails the run with the error of SQLite.
 - The columns must be the same as the columns that the query gives, and the catalog lists them with their descriptions.

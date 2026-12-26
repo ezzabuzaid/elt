@@ -2679,12 +2679,12 @@ type DocumentFile = {
 abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
   abstract readonly relations: readonly string[];
+  abstract readonly into: Destinations<Target>[Engine];
   validate(options: {
     readonly copies: readonly ConnectionCopy<Target>[];
     readonly configured: readonly ConfiguredCopy<Target>[];
   }): void;
   abstract reads(options: {
-    readonly copies: readonly ConnectionCopy<Target>[];
     readonly among: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;
   }): Promise<Reads<Target>>;
@@ -2715,10 +2715,21 @@ type Reads<Target> =
       readonly kind: 'known';
       readonly datasets: readonly DerivedDataset<Target>[];
     }
+  | {
+      readonly kind: 'missing';
+      readonly maker: DerivedDataset<Target> | undefined;
+    }
   | { readonly kind: 'unknown' };
-function knownReads<Target>(options: {
-  readonly relations: readonly string[];
+function knownReads<Target, Into>(options: {
+  readonly inputs: readonly {
+    readonly into: Into;
+    readonly relations: readonly string[];
+  }[];
   readonly among: readonly DerivedDataset<Target>[];
+  readonly sameStore: (
+    destination: Destinations<Target>[Engine],
+    into: Into,
+  ) => boolean;
   readonly key: (name: string) => string;
 }): Reads<Target>;
 type RefreshTrigger =
@@ -3096,6 +3107,7 @@ One use case each, with a full program that you can run:
 - [ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md): each pass that starts ends once, also when its history cannot record it.
 - [ADR 0057](./docs/adr/0057-a-field-schema-is-recursive-a-struct-has-exactly-its-declared-keys-and-a-changed-inner-shape-refuses-the-stored-rows.md): a field schema is recursive, a struct has exactly its declared keys, and a changed inner shape refuses the stored rows.
 - [ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md): the code of a file-system error gives its failure type in one function that elt exports.
+- [ADR 0060](./docs/adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md): the pipeline orders its derived datasets by what they read.
 
 ## Development
 
@@ -3184,6 +3196,7 @@ The files of derived data:
 src/core/
   derived-dataset.ts    DerivedDataset: the port of each kind
   composite-dataset.ts  CompositeDataset: many derived datasets of one declaration
+  derived-graph.ts      DerivedGraph: what each derived dataset reads, and the order of the refreshes
   derived-refreshes.ts  the refreshes of a watch, one at a time
   rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
   row-rule.ts           RowRule: a rule of one row and a plain function

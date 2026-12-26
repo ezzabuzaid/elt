@@ -442,7 +442,7 @@ const text = new ComputedDataset({
 });
 ```
 
-`documents` is the target of a copy, and `from` can name more than one. The rule reads each row that those copies loaded, through the reader view of each target. `from` can also name a `View` that comes before the computed dataset in `derived`. While the view waits, the computed dataset waits too, and keeps the output rows that it made. See [Write a rule](../../elt/README.md#write-a-rule) in elt.
+`documents` is the target of a copy, and `from` can name more than one. The rule reads each row that those copies loaded, through the reader view of each target. `from` can also name a `View`, which refreshes before the computed dataset. While the view waits, the computed dataset waits too, and keeps the output rows that it made. See [Write a rule](../../elt/README.md#write-a-rule) in elt.
 
 A computed dataset keeps one output row for each key, in the table `_warehouse.raw_<name>`, beside its history. Readers query the view `marts.<name>`. A computed dataset that has the name of a reader view of a copy is refused before the pipeline reads. Its columns are the same as in [elt-sqlite](../sqlite/README.md#declare-a-computed-dataset): the key, `input_hash`, `rule`, `status` (`computed`, `empty` or `failed`), `error`, and the columns of the rule. A `text` column of a rule is `TEXT`, a `blob` column is `BYTEA`, and an `integer` column is `BIGINT`. A `vector` column is a `vector(n)` of [pgvector](https://github.com/pgvector/pgvector), with the dimensions of the column (see [Store vectors](#store-vectors)). The driver `postgres` gives a `BIGINT` as a string by default.
 
