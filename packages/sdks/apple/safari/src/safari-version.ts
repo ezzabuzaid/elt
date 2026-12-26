@@ -1,34 +1,51 @@
-import { type Dirent, readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { type Check, Gauge } from '@zukhruf/async';
+import { MissingError, UnavailableError } from '@zukhruf/sqlite-data-version';
 
-import type {
-  AppDatabaseVersion,
-  AppFilesVersion,
+import {
+  type AppDatabaseVersion,
+  type AppFilesVersion,
+  StoreUnavailableError,
 } from '@eltjs/sdk-macos-app-database';
 
-import { appDatabase } from './app-database.ts';
+import { appDatabase, safariStore } from './app-database.ts';
 import { type SafariLocation, storeFiles } from './safari-location.ts';
 
-// Every History.db: the default profile's, and each other profile's, so a
-// profile created while watching is picked up. Listed synchronously, for the
-// reason AppFilesVersion gives.
-function historyFiles(location: SafariLocation): string[] {
+// The History.db of each profile but the default one. Listed synchronously,
+// for the reason AppFilesVersion gives. A profile folder that this process may
+// not enter can hold one, so its file is listed, and the read of that file
+// says that it is denied. A Profiles folder that this process may not list
+// fails the listing.
+export function otherHistoryFiles(location: SafariLocation): string[] {
   const profiles = join(location.container, 'Profiles');
-  let found: Dirent[];
+  return foldersIn(profiles)
+    .map((folder) => join(profiles, folder, 'History.db'))
+    .filter(canBeThere);
+}
+
+// Safari makes the Profiles folder with the first profile the user adds.
+function foldersIn(profiles: string): string[] {
   try {
-    found = readdirSync(profiles, { withFileTypes: true });
-  } catch (error) {
-    if (!(Error.isError(error) && 'code' in error && error.code === 'ENOENT'))
-      throw error;
-    found = [];
+    return readdirSync(profiles, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map(({ name }) => name);
+  } catch (cause) {
+    const unavailable = UnavailableError.from(profiles, cause);
+    if (unavailable === undefined) throw cause;
+    if (unavailable instanceof MissingError) return [];
+    throw new StoreUnavailableError(safariStore, profiles, unavailable);
   }
-  const others = found
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(profiles, entry.name, 'History.db'))
-    .filter((path) => statSync(path, { throwIfNoEntry: false }) !== undefined);
-  return [storeFiles(location).history, ...others];
+}
+
+function canBeThere(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (cause) {
+    if (UnavailableError.from(path, cause) === undefined) throw cause;
+    return true;
+  }
 }
 
 // What changes when one Safari store does. Databases report commits through
@@ -38,9 +55,22 @@ function historyFiles(location: SafariLocation): string[] {
 export type SafariVersion =
   AppDatabaseVersion | SafariHistoryVersion | AppFilesVersion;
 
+// The data_version of the default profile's History.db and of each other
+// profile's, each undefined while its file is unavailable. The others are
+// undefined as one while this process may not list the Profiles folder.
+type HistoryVersions = readonly [
+  history: number | undefined,
+  others: readonly (number | undefined)[] | undefined,
+];
+
 // The data_version of every History.db, so a profile created while watching
-// is a change of history.
-export class SafariHistoryVersion extends Gauge<string> implements Disposable {
+// is a change of history. While the Profiles folder is denied, a commit to
+// the default profile is still a change, and so is a grant of access (elt
+// ADR 0020).
+export class SafariHistoryVersion
+  extends Gauge<HistoryVersions>
+  implements Disposable
+{
   readonly #location: SafariLocation;
   readonly #databases = new Map<string, AppDatabaseVersion>();
 
@@ -49,8 +79,9 @@ export class SafariHistoryVersion extends Gauge<string> implements Disposable {
     this.#location = location;
   }
 
-  protected async read(check: Check): Promise<string> {
-    const paths = historyFiles(this.#location);
+  protected async read(check: Check): Promise<HistoryVersions> {
+    const others = this.#otherHistories();
+    const paths = [storeFiles(this.#location).history, ...(others ?? [])];
     for (const [path, version] of this.#databases)
       if (!paths.includes(path)) {
         version[Symbol.dispose]();
@@ -58,15 +89,25 @@ export class SafariHistoryVersion extends Gauge<string> implements Disposable {
       }
     // The reads start together, before this read first waits: a watch that
     // stops meanwhile disposes every version they opened.
-    const versions = await Promise.all(
+    const [history, ...versions] = await Promise.all(
       paths.map((path) => this.#version(path).value(check)),
     );
-    return versions.join(',');
+    return [history, others === undefined ? undefined : versions];
   }
 
   [Symbol.dispose](): void {
     for (const version of this.#databases.values()) version[Symbol.dispose]();
     this.#databases.clear();
+  }
+
+  // Undefined while this process may not list the Profiles folder.
+  #otherHistories(): string[] | undefined {
+    try {
+      return otherHistoryFiles(this.#location);
+    } catch (error) {
+      if (error instanceof StoreUnavailableError) return undefined;
+      throw error;
+    }
   }
 
   #version(path: string): AppDatabaseVersion {

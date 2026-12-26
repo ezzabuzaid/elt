@@ -16,7 +16,7 @@ async function writtenAt(path: string, time: number) {
   await utimes(path, time + 100_000, time);
 }
 
-test('each store was last written when WhatsApp last wrote that store, whatever it wrote to the others', async () => {
+test('WhatsApp last wrote when it last wrote any of its stores, whatever its notification extension wrote later', async () => {
   await using container = await new TemporaryFiles().directory('whatsapp-');
   await writtenAt(join(container.path, 'ChatStorage.sqlite'), 1_800_000_000);
   await writtenAt(
@@ -25,26 +25,17 @@ test('each store was last written when WhatsApp last wrote that store, whatever 
   );
   // The notification extension writes this store while the app is closed.
   await writtenAt(join(container.path, 'LocalKeyValue.sqlite'), 1_800_000_900);
-  const whatsapp = new WhatsApp(container.path);
 
-  const written = {
-    chats: whatsapp.lastWrite('chatStorage').getTime(),
-    statuses: whatsapp.lastWrite('statuses').getTime(),
-    settings: whatsapp.lastWrite('localKeyValue').getTime(),
-  };
+  const written = new WhatsApp(container.path).lastWrite();
 
-  assert.deepEqual(written, {
-    chats: 1_800_000_000_000,
-    statuses: 1_800_000_060_000,
-    settings: 1_800_000_900_000,
-  });
+  assert.equal(written.getTime(), 1_800_000_060_000);
 });
 
-test('a store WhatsApp has not created is unavailable, not a time', async () => {
+test('a WhatsApp that has created no store is unavailable, not a time', async () => {
   await using container = await new TemporaryFiles().directory('whatsapp-');
 
   assert.throws(
-    () => new WhatsApp(container.path).lastWrite('chatStorage'),
+    () => new WhatsApp(container.path).lastWrite(),
     StoreUnavailableError,
   );
 });

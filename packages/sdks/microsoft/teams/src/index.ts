@@ -1,5 +1,6 @@
 export { StoreUnavailableError } from '@eltjs/sdk-macos-app-database';
 export { TeamsFormatError } from './errors.ts';
+export { teamsApp } from './teams-app.ts';
 export type {
   TeamsActivity,
   TeamsCallLog,

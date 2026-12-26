@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@eltjs/codec-chromium-indexeddb": "0.0.1",
+    "@eltjs/sdk-apple-launch-services": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
     "@zukhruf/fs": "^0.8.797",
     "@zukhruf/sqlite-data-version": "^0.8.797",

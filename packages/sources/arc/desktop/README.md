@@ -90,7 +90,7 @@ The sidebar file is the whole sidebar now. Thus each pass reads it one time and 
 
 - A pass holds the whole file in memory: about 2 MB for 900 items.
 - A watch reads the file stamp each second. A write of the file wakes both streams.
-- `currentAsOf` is the last write of the file. Arc writes the file only while it runs, and it syncs the sidebar with other devices only then.
+- While Arc runs, `currentAsOf` is `null`: the sidebar is current as of the pass. While Arc is closed, it is the later of the last write of the file and the last write of Arc to the stores of its profiles (`arc.lastWrite` of `@eltjs/sdk-chromium-browser`). When those stores are missing or denied, it is the last write of the file. Arc writes the file only while it runs, and it syncs the sidebar with other devices only then. The `SingletonLock` of Arc tells if it runs, as for its history in [source-chromium-browser](../../chromium/browser/docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
 
 ## Live checks
 

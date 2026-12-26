@@ -48,7 +48,7 @@ import {
   SQLiteSyncHistory,
   warehouse,
 } from '@eltjs/elt-sqlite';
-import { notesRunning } from '@eltjs/sdk-apple-notes';
+import { notesApp } from '@eltjs/sdk-apple-notes';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
 
@@ -1063,7 +1063,7 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
   // A running Notes keeps its store live, so the source says nothing earlier
   // than each check; while Notes is closed, the store stays as of its last
   // write.
-  const running = await notesRunning();
+  const running = await notesApp.running();
   await using dir = await new TemporaryFiles().directory('elt-notes-current-');
   const store = await noteStoreFixture(dir.path);
   // Notes holds its store, and so its WAL, open the whole time; a first

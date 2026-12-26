@@ -1,5 +1,7 @@
 # A browser runs while its SingletonLock names a live process
 
+Superseded in part on 2026-12-25 (#10233, #10235) for the time of a closed browser and for `profiles`. While the browser is closed, `currentAsOf` returns the latest write to its Local State, or to the History or the Bookmarks of any profile (`ChromiumBrowser.lastWrite`), not only to the store of the stream. The browser wrote that file, so it ran then, and its other stores were current then too. When the browser left none of these files, `currentAsOf` fails for each stream, `profiles` included, with `StoreUnavailableError` (`config`, `missing`). Before, such a browser read as current, and a pass over a data folder that was gone deleted the rows that loaded before. How the source knows that the browser runs did not change.
+
 Status: accepted, 2026-11-02.
 
 ## Context

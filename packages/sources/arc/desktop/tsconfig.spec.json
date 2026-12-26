@@ -19,6 +19,9 @@
       "path": "../../../sdks/arc/desktop/tsconfig.lib.json"
     },
     {
+      "path": "../../../sdks/chromium/browser/tsconfig.lib.json"
+    },
+    {
       "path": "../../../elt/tsconfig.lib.json"
     },
     {

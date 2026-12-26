@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import { Group } from '@zukhruf/async';
 
 import {
@@ -13,20 +11,11 @@ import {
   type SourceMessage,
   type Stream,
 } from '@eltjs/elt';
-import { ChromiumBookmarks } from '@eltjs/sdk-chromium-bookmarks';
 import type { ChromiumBrowser } from '@eltjs/sdk-chromium-browser';
-import {
-  StoreUnavailableError,
-  chromiumHistoryLastWrite,
-} from '@eltjs/sdk-chromium-history';
+import { StoreUnavailableError } from '@eltjs/sdk-chromium-history';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
-import {
-  ChromiumScan,
-  type ChromiumStore,
-  selectedProfiles,
-  storeFiles,
-} from './chromium-scan.ts';
+import { ChromiumScan, type ChromiumStore } from './chromium-scan.ts';
 import type { ChromiumReader } from './chromium-stream.ts';
 import { BookmarksGauge, HistoryGauge, ProfileFiles } from './store-gauges.ts';
 import { BookmarksStream } from './streams/bookmarks-stream.ts';
@@ -120,14 +109,17 @@ export class ChromiumSource extends Source<ChromiumScan> {
     Object.freeze(this);
   }
 
-  // The run starts now on the clock of the pipeline.
-  protected override open(
+  // The run starts now on the clock of the pipeline. A browser that left no
+  // store fails the read of every stream, which would take its empty folder
+  // for a user who removed everything.
+  protected override async open(
     streams: readonly Stream[],
     _signal: AbortSignal | undefined,
     _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<ChromiumScan> {
-    return ChromiumScan.open(
+    this.browser.lastWrite(this.home);
+    return await ChromiumScan.open(
       this.browser,
       this.home,
       this.#stores(streams),
@@ -136,7 +128,7 @@ export class ChromiumSource extends Source<ChromiumScan> {
     );
   }
 
-  // The History and Bookmarks SDKs give the one StoreUnavailableError.
+  // The three Chromium SDKs give the one StoreUnavailableError.
   protected override readonly configErrors = [StoreUnavailableError];
 
   override coverage(_stream: Stream): ExtractionCoverage {
@@ -148,30 +140,23 @@ export class ChromiumSource extends Source<ChromiumScan> {
 
   // The browser writes its History and Bookmarks only while it runs, and
   // sync brings the user's other devices into them only then. So while it is
-  // closed, they stay as of its last write to them. Local State, which names
-  // the profiles, changes only on this Mac.
+  // closed, they stay as of when it last wrote any of its stores. Local State,
+  // which names the profiles, changes only on this Mac.
   override async currentAsOf(stream: Stream): Promise<Date | null> {
     const { store } = this.#streams.readerOf(stream);
-    if (store === 'profiles' || this.browser.running(this.home)) return null;
-    const writes = await Promise.all(
-      this.#files(store).map(async (path) =>
-        store === 'history'
-          ? chromiumHistoryLastWrite(path)
-          : (await ChromiumBookmarks.stamp(path)).modifiedAt,
-      ),
-    );
-    const times = writes.flatMap((date) => (date ? [date.getTime()] : []));
-    return times.length === 0 ? null : new Date(Math.max(...times));
+    // Asked first, so what the browser writes as it quits is in its last write.
+    const running = this.browser.running(this.home);
+    // Fails for a browser that left no store, whose streams are current as of
+    // no time.
+    const lastWrite = this.browser.lastWrite(this.home);
+    return running || store === 'profiles' ? null : lastWrite;
   }
 
   // Each store the streams read reports its own changes: a commit to any
   // History, a rewrite of any Bookmarks or of Local State, and a profile
   // that gains or loses one of them.
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
-    const files = new ProfileFiles(
-      this.browser.profileFolders(this.home, Object.values(storeFiles)),
-      this.scope,
-    );
+    const files = new ProfileFiles(this.browser, this.home, this.scope);
     const gauges = {
       history: () => new HistoryGauge(files),
       bookmarks: () => new BookmarksGauge(files),
@@ -209,14 +194,6 @@ export class ChromiumSource extends Source<ChromiumScan> {
   #stores(streams: readonly Stream[]): Set<ChromiumStore> {
     return new Set(
       streams.map((stream) => this.#streams.readerOf(stream).store),
-    );
-  }
-
-  // The History or Bookmarks file of each profile the import selects.
-  #files(store: 'history' | 'bookmarks'): string[] {
-    const file = storeFiles[store];
-    return selectedProfiles(this.browser, this.home, file, this.scope).map(
-      ({ path }) => join(path, file),
     );
   }
 }

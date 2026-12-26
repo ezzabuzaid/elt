@@ -1,5 +1,5 @@
 import { GoogleGrantRevokedError } from './errors.ts';
-import { statusOf } from './platform/google/google-errors.ts';
+import { statusOf, withoutRequest } from './platform/google/google-errors.ts';
 import { isRateLimit } from './rate-limit.ts';
 
 /**
@@ -12,7 +12,7 @@ import { isRateLimit } from './rate-limit.ts';
  * `{ cause }`, so an error without a status is judged by its cause.
  */
 export function googleFailureType(error: unknown): 'config' | 'system' {
-  if (GoogleGrantRevokedError.matches(error)) return 'config';
+  if (GoogleGrantRevokedError.matches(withoutRequest(error))) return 'config';
   const answer =
     statusOf(error) === undefined && Error.isError(error) ? error.cause : error;
   const status = statusOf(answer);

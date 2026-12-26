@@ -8,7 +8,6 @@ export {
   type IdRange,
   type IdRangeDigest,
   type VisitContext,
-  chromiumHistoryLastWrite,
   chromiumHistoryVersion,
   openChromiumHistory,
 } from './chromium-history.ts';

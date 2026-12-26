@@ -1,4 +1,4 @@
-import type { Clock } from '@zukhruf/async';
+import { type Clock, untilAborted } from '@zukhruf/async';
 
 import { GoogleOAuthApp } from '../../app.ts';
 import { GoogleConsent } from '../../consent.ts';
@@ -25,6 +25,12 @@ export type GoogleSessionOptions = {
   readonly timeoutMs?: number;
   /** The clock that the sign-in times out on: an app gives globalThis. */
   readonly clock: Clock;
+  /**
+   * Stops the session: it rejects with the signal's reason, and the wait for
+   * the browser ends with it. A request that Google already has ends by itself,
+   * so a consent that the user gave before the stop can be stored after it.
+   */
+  readonly signal?: AbortSignal;
 };
 
 /**
@@ -41,14 +47,19 @@ export async function googleSession({
   openBrowser = openInBrowser,
   timeoutMs,
   clock,
+  signal,
 }: GoogleSessionOptions): Promise<GoogleRequester> {
   if (!clientId || !clientSecret)
     throw new TypeError('A Google session needs an OAuth client id and secret');
   const app = new GoogleOAuthApp({ clientId, clientSecret });
   const store = new GrantFiles(directory);
-  const vault = new GoogleGrantVault({ directory: 'google', store });
-  const consent = new GoogleConsent({ app, vault });
+  const consent = new GoogleConsent({ app, vault: vaultOver(store) });
   const opener = new GoogleGrantOpener({ app, store });
+
+  const open = async (ref: string): Promise<GoogleRequester> => {
+    signal?.throwIfAborted();
+    return (await untilAborted(opener.open(ref, scopes), signal)).client;
+  };
 
   const authorize = async (): Promise<string> => {
     using listener = await listenForCallback({
@@ -59,21 +70,70 @@ export async function googleSession({
       differentAccount: false,
       redirectUri: listener.redirectUri,
     });
-    const answered = listener.callback(ticket.flow.state);
-    await openBrowser(url);
-    return (await consent.finish(ticket, await answered)).ref;
+    signal?.throwIfAborted();
+    // The wait can end while the browser still opens, by the signal or by the
+    // timeout, so both are waited for as one.
+    const [callbackUrl] = await untilAborted(
+      Promise.all([listener.callback(ticket.flow.state), openBrowser(url)]),
+      signal,
+    );
+    const finished = consent.finish(ticket, callbackUrl);
+    return (await untilAborted(finished, signal)).ref;
   };
 
   const current = await consent.current(USER, scopes, {
     differentAccount: false,
   });
-  if (!current) return (await opener.open(await authorize(), scopes)).client;
+  if (!current) return open(await authorize());
   try {
-    return (await opener.open(current.ref, scopes)).client;
+    return await open(current.ref);
   } catch (error) {
     // Revoked consent, an expired refresh token, or a Workspace
     // re-authentication demand: the only remedy is to connect again.
     if (!(error instanceof GoogleGrantRevokedError)) throw error;
-    return (await opener.open(await authorize(), scopes)).client;
+    return open(await authorize());
   }
+}
+
+/**
+ * What the grant files say of a sign-in, which is not what Google says:
+ * `stored` is a grant of this client that covers the scopes, and Google can
+ * have revoked it since. Each other answer means that `googleSession` asks for
+ * consent: `fewer-scopes` is a grant of this client that does not cover them
+ * all, `other-client` a grant that another client got, and `none` no grant.
+ */
+export type StoredGoogleGrant =
+  | {
+      readonly kind: 'stored';
+      /** The Google account that signed in. */
+      readonly account: { readonly email: string; readonly id: string };
+    }
+  | { readonly kind: 'fewer-scopes' }
+  | { readonly kind: 'other-client' }
+  | { readonly kind: 'none' };
+
+/**
+ * Whether `googleSession` has a stored grant for the same client, scopes and
+ * directory. It looks at the files only: Google gets no request and no browser
+ * opens. It rejects when a file holds something that is not a grant.
+ */
+export async function storedGoogleGrant({
+  clientId,
+  scopes,
+  directory,
+}: Pick<
+  GoogleSessionOptions,
+  'clientId' | 'scopes' | 'directory'
+>): Promise<StoredGoogleGrant> {
+  const active = await vaultOver(new GrantFiles(directory)).active(USER);
+  if (active === undefined) return { kind: 'none' };
+  const { grant } = active;
+  if (grant.credential.clientId !== clientId) return { kind: 'other-client' };
+  return grant.covers(scopes)
+    ? { kind: 'stored', account: grant.account }
+    : { kind: 'fewer-scopes' };
+}
+
+function vaultOver(store: GrantFiles): GoogleGrantVault {
+  return new GoogleGrantVault({ directory: 'google', store });
 }

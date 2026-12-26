@@ -5,7 +5,11 @@ import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { OAuth2Client } from 'google-auth-library';
 
-import { GoogleGrantRevokedError, googleFailureType } from './index.ts';
+import {
+  GoogleGrantRevokedError,
+  GoogleRefusalError,
+  googleFailureType,
+} from './index.ts';
 
 // The error of a real client for one answer of Google.
 async function refusal(status: number, reason: string): Promise<unknown> {
@@ -70,10 +74,12 @@ test('a revoked grant is for the user to fix', () => {
   assert.equal(
     googleFailureType(
       new GoogleGrantRevokedError({
-        clientId: 'client-id',
-        kind: 'GOOGLE_BIGQUERY_OAUTH',
-        refreshToken: 'fake-refresh-token',
-        scope: 'openid',
+        cause: new GoogleRefusalError('invalid_grant', {
+          attempts: 1,
+          code: 'invalid_grant',
+          reasons: [],
+          status: 400,
+        }),
       }),
     ),
     'config',

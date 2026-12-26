@@ -2,12 +2,14 @@ import { createWriteStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+import { GoogleClientError } from './errors.ts';
 import type { GoogleRequester } from './requester.ts';
 
 /**
  * Writes the body of a GET to `path` as it arrives, so a large file is never
  * held in memory. A refusal rejects with the error of the requester before
- * any file is made; `statusOf`, `reasonsOf` and `messageOf` read it.
+ * any file is made; `statusOf`, `reasonsOf` and `messageOf` read it. An
+ * abort rejects with the reason of the signal, also while the body arrives.
  */
 export async function download(
   requester: GoogleRequester,
@@ -22,7 +24,20 @@ export async function download(
     ...request,
     responseType: 'stream',
   });
-  if (!(data instanceof Readable))
-    throw new TypeError(`Google returned no content for ${request.url}`);
-  await pipeline(data, createWriteStream(path), { signal: request.signal });
+  if (!(data instanceof Readable)) {
+    // The path and the query of the address can hold a secret.
+    const address = URL.parse(request.url);
+    throw new GoogleClientError(
+      address === null
+        ? 'Google returned no content for an address that is not a URL'
+        : `Google returned no content for a file on ${address.host}`,
+    );
+  }
+  try {
+    await pipeline(data, createWriteStream(path), { signal: request.signal });
+  } catch (error) {
+    // The stream of the body gives an AbortError of its own.
+    request.signal?.throwIfAborted();
+    throw error;
+  }
 }

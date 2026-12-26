@@ -32,6 +32,10 @@ _Avoid_: Favorites
 The files that one group of streams reads: History (`historyItems`, `historyVisits`, `downloads`, `searchTerms`), Bookmarks (`bookmarks`), or Local State with the profile folders (`profiles`). Each store opens, fails and wakes a watch separately.
 _Avoid_: Database, file
 
+**Last write**:
+When the browser last wrote its Local State, or the History or the Bookmarks of any profile (`ChromiumBrowser.lastWrite`). Only the browser writes these files, so it ran at that time, and each of its stores was current then. A file that this process may not read tells nothing, unless no other file gives a time. A browser that left none of these files has no last write: it is not there.
+_Avoid_: The write time of one store
+
 **Id range**:
 1,000 ids of the visits or the URLs of one History, from a multiple of 1,000, with a digest of the rows in it. `historyVisits` and `historyItems` read again only a range whose digest changed.
 _Avoid_: Chunk, page, batch

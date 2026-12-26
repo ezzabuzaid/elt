@@ -12,6 +12,7 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@eltjs/sdk-arc-desktop": "0.0.1",
+    "@eltjs/sdk-chromium-browser": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1"
   },
   "devDependencies": {

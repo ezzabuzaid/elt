@@ -62,4 +62,35 @@ export class AppDatabase {
   lastWrite(path: string): Date {
     return readOrUnavailable(path, this.#store, () => lastWrite(path));
   }
+
+  // When the app last wrote any of its files: those known by name, and those
+  // that listed finds, such as one in each profile folder. A file that is not
+  // there tells nothing. A denied file, or a denied listing, which fails with
+  // StoreUnavailableError, fails what reads it, and fails this answer only
+  // when no file gives a time. With no file there, the first known one is the
+  // store that is missing.
+  latestWrite(
+    known: readonly [string, ...string[]],
+    listed: () => readonly string[] = () => [],
+  ): Date {
+    const refusals: StoreUnavailableError[] = [];
+    // What read gives, or nothing when the store is not there or denied.
+    const told = <T>(read: () => T): T[] => {
+      try {
+        return [read()];
+      } catch (error) {
+        if (!(error instanceof StoreUnavailableError)) throw error;
+        if (!error.missing) refusals.push(error);
+        return [];
+      }
+    };
+    const writes = [...known, ...told(listed).flat()].flatMap((path) =>
+      told(() => this.lastWrite(path).getTime()),
+    );
+    if (writes.length > 0) return new Date(Math.max(...writes));
+    const [refusal] = refusals;
+    if (refusal !== undefined) throw refusal;
+    // The look at the first file says what is missing.
+    return this.lastWrite(known[0]);
+  }
 }

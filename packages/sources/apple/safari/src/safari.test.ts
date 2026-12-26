@@ -1823,7 +1823,7 @@ test('while Safari is closed, its history and iCloud Tabs are current only as of
   }
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
-  // Safari wrote the work profile's history last, then quit.
+  // Safari wrote iCloud Tabs last, then quit.
   await leftBySafari(
     join(location.directory, 'History.db'),
     '2026-10-20T10:40:00.000Z',
@@ -1855,11 +1855,9 @@ test('while Safari is closed, its history and iCloud Tabs are current only as of
     Object.fromEntries(
       Object.keys(current).map((stream) => [
         stream,
-        historyStreams.includes(stream)
-          ? '2026-10-20T10:42:21.000Z'
-          : cloudTabStreams.includes(stream)
-            ? '2026-10-20T10:42:22.000Z'
-            : pass?.started_at,
+        historyStreams.includes(stream) || cloudTabStreams.includes(stream)
+          ? '2026-10-20T10:42:22.000Z'
+          : pass?.started_at,
       ]),
     ),
   );

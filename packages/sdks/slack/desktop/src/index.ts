@@ -1,5 +1,6 @@
 export { StoreUnavailableError } from '@eltjs/sdk-macos-app-database';
 export { SlackDesktopFormatError } from './errors.ts';
+export { slackApp } from './slack-app.ts';
 export type {
   SlackApp,
   SlackAttachment,

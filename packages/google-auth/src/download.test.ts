@@ -125,7 +125,7 @@ test('a refusal rejects with the status, reasons and message of Google, and writ
   assert.deepEqual(outcomes, [refusal, refusal]);
 });
 
-test('a refusal whose body is not the JSON of Google keeps its text as the message', async () => {
+test('a refusal whose body is not the JSON of Google gives its status and none of the text', async () => {
   await using google = await new HttpServer((_request, response) => {
     response.writeHead(503, { 'content-type': 'text/plain' });
     response.end('upstream connect error');
@@ -143,7 +143,7 @@ test('a refusal whose body is not the JSON of Google keeps its text as the messa
     (error: unknown) => {
       assert.equal(statusOf(error), 503);
       assert.deepEqual(reasonsOf(error), []);
-      assert.equal(messageOf(error), 'upstream connect error');
+      assert.equal(messageOf(error), 'Google answered 503.');
       return true;
     },
   );

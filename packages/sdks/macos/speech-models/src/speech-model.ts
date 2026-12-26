@@ -29,16 +29,21 @@ function transcribes(file: ModelFile): boolean {
 export class SpeechModel {
   readonly id: string;
   readonly title: string;
+  // The source of that first name: the store that keeps the model, such as
+  // "Hugging Face" or "Hex", or "Spotlight" when only its index has the file.
+  readonly source: string;
   readonly configuration: LocalTranscriptionConfiguration;
 
   private constructor(
     id: string,
     path: string,
     title: string,
+    source: string,
     language?: string,
   ) {
     this.id = id;
     this.title = title;
+    this.source = source;
     this.configuration = {
       name: id,
       path,
@@ -54,12 +59,14 @@ export class SpeechModel {
     const [{ source, id: name }] = model.names;
     const id = `${source}:${name}`;
     const match = findInCatalog(file);
-    if (match === undefined) return new SpeechModel(id, file.path, title(file));
+    if (match === undefined)
+      return new SpeechModel(id, file.path, title(file), source);
     const { entry, quant } = match;
     return new SpeechModel(
       id,
       file.path,
       quant === entry.quant ? entry.name : `${entry.name} ${quant}`,
+      source,
       // Told the speech is Arabic, this model still writes English words
       // and sentences as spoken, so one language covers mixed Arabic and
       // English voice notes. Told English, it repeated a made-up

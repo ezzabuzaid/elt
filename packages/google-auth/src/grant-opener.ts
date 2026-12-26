@@ -4,7 +4,11 @@ import pMemoize from 'p-memoize';
 
 import type { GoogleOAuthApp } from './app.ts';
 import type { GoogleOAuthCredential } from './credential.ts';
-import { GoogleGrantMissingError, GoogleGrantRevokedError } from './errors.ts';
+import {
+  GoogleGrantMissingError,
+  GoogleGrantRevokedError,
+  GoogleRefusalError,
+} from './errors.ts';
 import { GoogleGrantSession } from './grant-session.ts';
 import type { GoogleGrantStore } from './grant-store.ts';
 import { GoogleGrant } from './grant.ts';
@@ -85,18 +89,27 @@ export class GoogleGrantOpener {
         return response;
       },
     });
-    await this.#assertUsable(client, grant);
-    await persisted();
+    try {
+      await this.#assertUsable(client);
+    } finally {
+      // An answer that is refused can still have rotated the refresh token. Its
+      // write ends before this settles, and the error of the store wins: a
+      // rotated token that is not stored is the more serious failure.
+      await persisted();
+    }
     return new GoogleGrantSession(grant, client);
   }
 
   /** Proves the grant still refreshes before any work is queued on it. */
-  async #assertUsable(client: OAuth2Client, grant: GoogleGrant): Promise<void> {
+  async #assertUsable(client: OAuth2Client): Promise<void> {
     try {
       await client.getAccessToken();
     } catch (error) {
-      if (GoogleGrantRevokedError.matches(error)) {
-        throw new GoogleGrantRevokedError(grant.credential);
+      if (
+        error instanceof GoogleRefusalError &&
+        GoogleGrantRevokedError.matches(error)
+      ) {
+        throw new GoogleGrantRevokedError({ cause: error });
       }
       throw error;
     }

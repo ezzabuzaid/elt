@@ -14,6 +14,7 @@ import {
   type ArcSidebarContent,
   StoreUnavailableError,
 } from '@eltjs/sdk-arc-desktop';
+import { arc } from '@eltjs/sdk-chromium-browser';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { SidebarItemsStream } from './streams/sidebar-items-stream.ts';
@@ -56,11 +57,13 @@ export class ArcDesktopSource extends Source<SidebarRead> {
   readonly spaces = catalog.get(spacesReader.name);
   readonly sidebarItems = catalog.get(sidebarItemsReader.name);
   readonly scope: ImportScope;
+  readonly #home: string;
   readonly #sidebar: ArcSidebar;
 
   constructor({ home, scope = {} }: { home: string; scope?: ImportScope }) {
     super();
     this.scope = scope;
+    this.#home = home;
     this.#sidebar = new ArcSidebar(home);
     Object.freeze(this);
   }
@@ -82,10 +85,23 @@ export class ArcDesktopSource extends Source<SidebarRead> {
     };
   }
 
-  // Arc writes the file only while it runs, so the sidebar is current as of
-  // its last write.
-  override currentAsOf(): Promise<Date> {
-    return this.#sidebar.lastWrite();
+  // Arc writes the sidebar only while it runs, and syncs it with other
+  // devices only then. So while Arc is closed, the sidebar stays as of when
+  // Arc last wrote it or any store of its profiles.
+  override async currentAsOf(): Promise<Date | null> {
+    // Asked first, so what Arc writes as it quits is in its last write.
+    const running = arc.running(this.#home);
+    const saved = await this.#sidebar.lastWrite();
+    if (running) return null;
+    try {
+      const written = arc.lastWrite(this.#home);
+      return written > saved ? written : saved;
+    } catch (error) {
+      // No store of Arc's profiles is there, or this process may not read
+      // them: the sidebar alone shows when Arc last wrote.
+      if (error instanceof StoreUnavailableError) return saved;
+      throw error;
+    }
   }
 
   // One file, so a write wakes every stream; the snapshot diff writes

@@ -16,4 +16,4 @@ export {
   type NoteFolder,
   NoteStoreSnapshot,
 } from './note-store-snapshot.ts';
-export { notesRunning } from './notes-app.ts';
+export { notesApp } from './notes-app.ts';

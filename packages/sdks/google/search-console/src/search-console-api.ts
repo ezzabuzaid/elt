@@ -203,9 +203,8 @@ export class SearchConsoleApi {
   }
 
   /**
-   * An abort cancels both the request in flight and any retry wait. gaxios
-   * wraps a cancelled fetch in a generic error, so the signal's own reason is
-   * rethrown to keep an abort recognizable as one.
+   * An abort cancels both the request in flight and any retry wait, and rejects
+   * with the reason of the signal, also when Google refused just before it.
    */
   async #send(
     method: 'GET' | 'POST',
@@ -218,7 +217,6 @@ export class SearchConsoleApi {
         method,
         url: `${BASE}${path}`,
         ...(data === undefined ? {} : { data }),
-        ...(signal === undefined ? {} : { signal }),
         ...googleRetry({ clock, signal }),
       });
       return response.data;

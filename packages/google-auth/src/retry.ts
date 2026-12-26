@@ -1,6 +1,10 @@
 import { type WallClock, delay } from '@zukhruf/async';
 
-import { GaxiosError, statusOf } from './platform/google/google-errors.ts';
+import {
+  GaxiosError,
+  attemptsOf,
+  statusOf,
+} from './platform/google/google-errors.ts';
 import { isRateLimit } from './rate-limit.ts';
 
 /** Total tries, including the first. */
@@ -21,7 +25,8 @@ const TRANSIENT_STATUSES = [408, 500, 502, 503, 504];
  * status are sent again, five times in all. The Retry-After of
  * Google is the wait; without one the wait doubles from 1 s to at most 60 s
  * with full jitter, so concurrent callers do not retry in lockstep. The wait
- * runs on `clock` and rejects with the reason of `signal` when it aborts.
+ * runs on `clock`. `signal` is one of the fields: it stops the request and the
+ * wait, and the request then rejects with its reason.
  *
  * `shouldRetry` takes the place of every check of gaxios, so its limits are
  * stated here. gaxios's limit on methods has no line: a requester sends only
@@ -38,6 +43,7 @@ export function googleRetry({
   readonly signal?: AbortSignal;
   readonly rateLimitReasons?: readonly string[];
 }): {
+  readonly signal?: AbortSignal;
   readonly retry: true;
   readonly retryConfig: {
     shouldRetry(error: unknown): boolean;
@@ -45,6 +51,7 @@ export function googleRetry({
   };
 } {
   return {
+    ...(signal === undefined ? {} : { signal }),
     retry: true,
     retryConfig: {
       // gaxios counts the next try before it asks for the wait, so the try
@@ -70,17 +77,6 @@ export function googleRetry({
       },
     },
   };
-}
-
-/**
- * How many times a failed request was sent. gaxios counts the retries on the
- * request of the error, and only for a request with its retry on (retry.js
- * `getRetryConfig` returns before it sets the count otherwise).
- */
-export function attemptsOf(error: unknown): number {
-  return error instanceof GaxiosError
-    ? 1 + (error.config.retryConfig?.currentRetryAttempt ?? 0)
-    : 1;
 }
 
 // Retry-After is either whole seconds or an HTTP date (RFC 9110 section

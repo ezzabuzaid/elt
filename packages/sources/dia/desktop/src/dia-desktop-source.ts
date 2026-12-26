@@ -10,6 +10,7 @@ import {
   diffSnapshot,
   validateRecords,
 } from '@eltjs/elt';
+import { dia } from '@eltjs/sdk-chromium-browser';
 import { DiaArchive, StoreUnavailableError } from '@eltjs/sdk-dia-desktop';
 import {
   type ImportScope,
@@ -98,11 +99,13 @@ export class DiaDesktopSource extends Source<AsyncDisposableStack> {
   protected readonly catalog = catalog;
   readonly archivedTabs = archivedTabs;
   readonly scope: ImportScope;
+  readonly #home: string;
   readonly #archive: DiaArchive;
 
   constructor({ home, scope = {} }: { home: string; scope?: ImportScope }) {
     super();
     this.scope = scope;
+    this.#home = home;
     this.#archive = new DiaArchive(home);
     Object.freeze(this);
   }
@@ -121,10 +124,22 @@ export class DiaDesktopSource extends Source<AsyncDisposableStack> {
     };
   }
 
-  // Dia writes the file only while it runs, so the file is current as of
-  // its last write.
-  override currentAsOf(): Promise<Date> {
-    return this.#archive.lastWrite();
+  // Dia writes the archive only while it runs. So while Dia is closed, the
+  // archive stays as of when Dia last wrote it or any store of its profiles.
+  override async currentAsOf(): Promise<Date | null> {
+    // Asked first, so what Dia writes as it quits is in its last write.
+    const running = dia.running(this.#home);
+    const saved = await this.#archive.lastWrite();
+    if (running) return null;
+    try {
+      const written = dia.lastWrite(this.#home);
+      return written > saved ? written : saved;
+    } catch (error) {
+      // No store of Dia's profiles is there, or this process may not read
+      // them: the archive alone shows when Dia last wrote.
+      if (error instanceof StoreUnavailableError) return saved;
+      throw error;
+    }
   }
 
   // One file, so a write wakes the one stream; the snapshot diff writes
