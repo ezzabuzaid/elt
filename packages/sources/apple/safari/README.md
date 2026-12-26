@@ -155,7 +155,7 @@ A watch reads the `data_version` of each database, also of a `History.db` of a p
 
 ## How current the streams are
 
-Only Safari syncs its history and iCloud Tabs. Thus, for the history and iCloud Tabs streams, `currentAsOf` is the last write of that store (the `History.db` of each profile, or `CloudTabs.db`) while Safari is closed, and `null` while Safari runs. The tab groups and bookmarks sync through helpers that run without Safari, so they and the other streams answer `null`. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
+Only Safari syncs its history and iCloud Tabs. Thus, for the history and iCloud Tabs streams, `currentAsOf` is the last write of Safari to any of these stores (the `History.db` of each profile and `CloudTabs.db`) while Safari is closed, and `null` while Safari runs. The tab groups and bookmarks sync through helpers that run without Safari, so they and the other streams answer `null`. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
 
 ## Limitations
 

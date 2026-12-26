@@ -272,13 +272,13 @@ URL inspection has no list endpoint. Each row costs one request for one URL. A p
 
 `SearchConsoleApi` in `@eltjs/sdk-google-search-console` makes each Search Console call. It retries rate limits and temporary server errors. When the retries end, it fails with an error. Search Console permits 1200 queries each minute for each site and user, and 40000 each minute and 30000000 each day for each project.
 
-| Response                                                         | Retried | When the retries end                                    |
-| ---------------------------------------------------------------- | ------- | ------------------------------------------------------- |
-| `429`                                                            | Yes     | `SearchConsoleQuotaError`, with `status` and `attempts` |
-| `403` with reason `rateLimitExceeded` or `userRateLimitExceeded` | Yes     | `SearchConsoleQuotaError`                               |
-| Each other `403` (scope not sufficient, API not enabled)         | No      | The original error, with no change                      |
-| `408`, `500`, `502`, `503`, `504`                                | Yes     | The original error, with no change                      |
-| Each other response                                              | No      | The original error, with no change                      |
+| Response                                                         | Retried | When the retries end                                                  |
+| ---------------------------------------------------------------- | ------- | --------------------------------------------------------------------- |
+| `429`                                                            | Yes     | `SearchConsoleQuotaError`, with `status` and `attempts`               |
+| `403` with reason `rateLimitExceeded` or `userRateLimitExceeded` | Yes     | `SearchConsoleQuotaError`                                             |
+| Each other `403` (scope not sufficient, API not enabled)         | No      | `GoogleRefusalError`, with `status`, `code`, `reasons` and `attempts` |
+| `408`, `500`, `502`, `503`, `504`                                | Yes     | `GoogleRefusalError`                                                  |
+| Each other response, or no response                              | No      | `GoogleRefusalError`, or `GoogleUnreachableError` when no answer came |
 
 The wait uses the `Retry-After` of the server, in seconds or as an HTTP date. When the server sends no `Retry-After`, the wait starts at one second and doubles with each attempt, with full jitter, to a maximum of one minute. When `Retry-After` is longer than one minute, the call fails immediately, and the pipeline does not stop to wait. A call makes a maximum of five attempts. The SDK sets this policy, and no option changes it.
 
