@@ -1,5 +1,7 @@
 # A host loads the rows it holds through an IterableSource
 
+Superseded in part on 2026-12-25 by [ADR 0062](./0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md) for how current the rows are: the option of a stream is `upstream`, not `currentAsOf`, and a stream that does not give it is `live`.
+
 A host that holds rows in its own memory or store had to write a `Source` subclass to load them: `identity`, `catalog`, `coverage`, `currentAsOf`, `open`, `changeSignals` and `extract`. That was about 40 lines for 12 rows in the probe of 2026-11-22 for the Terminal-Bench 2 explorer (April #5407). Eleven test classes in ten files of elt write the same source, and the Terminal-Bench 2 explorer and agent-backlog would write it again (elt #5402).
 
 The leaders take the rows directly. dlt takes "any Iterator or Iterable" in `pipeline.run(data)`. LangChain takes `index(Iterable[Document])`. LlamaIndex takes `IngestionPipeline.run(documents=...)`. Pekko's `Source.fromIterator` takes a function, because "the iterator will be created anew for each materialization". elt already has each part that such a source needs: a `Stream`, `diffSnapshot`, the sync modes, the checkpoint store and change signals. One class puts them together.

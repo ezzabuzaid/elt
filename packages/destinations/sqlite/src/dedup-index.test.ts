@@ -16,6 +16,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
@@ -33,8 +34,8 @@ class Filled extends Gauge<number> {
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 

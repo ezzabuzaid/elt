@@ -168,7 +168,7 @@ The web client writes its caches while it works.
 - A write wakes every selected stream. The snapshot diff writes nothing for the streams that did not change.
 - One read of the store took about one second for 39 MB on 2026-10-12.
 - LevelDB compacts its files while the app runs. A read that loses a file to a compaction reads again, up to two more times.
-- The store is current only as of the last write of the web client. The source gives the last modification time of the store's files as `currentAsOf`.
+- The store is current only as of the last write of the web client. The source gives the last modification time of the store's files: `periodic` while Teams runs, and `stopped`, with Teams as the app, while it is closed.
 
 ## Limitations
 

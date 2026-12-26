@@ -6,13 +6,16 @@ import {
   type DeclaredCopy,
   type FailureType,
   type RecordedPass,
+  type RecordedUpstream,
   type StreamCheck,
   SyncHistory,
+  checkedUpstream,
   copyStatus,
   errorMessage,
   passError,
   passFailureType,
   passStatus,
+  passUpstreams,
   recordedFailure,
 } from '@eltjs/elt';
 
@@ -23,10 +26,10 @@ import { PostgresSession } from './postgres-session.ts';
 import {
   attemptLock,
   attempts,
-  checks,
   connectionStreams,
   coverage as coverageTable,
   endedSession,
+  streamUpstreams,
 } from './postgres-sync-history-schema.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { warehouse } from './postgres-warehouse.ts';
@@ -56,19 +59,8 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     connection: Connection<PostgresTable>,
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
-    // A connection copies each stream once, so no stream is checked twice
-    // in one batch, which one INSERT could not update twice.
-    await this.#connect(
-      (sql) => sql`
-        INSERT INTO ${sql.unsafe(checks)} (connector, stream, checked_at)
-        SELECT ${connection.name}, stream, checked_at
-        FROM jsonb_to_recordset(${sql.json(
-          streamChecks.map(({ stream, at }) => ({
-            stream,
-            checked_at: at.toISOString(),
-          })),
-        )}) AS c(stream text, checked_at timestamptz)
-        ON CONFLICT (connector, stream) DO UPDATE SET checked_at = excluded.checked_at`,
+    await this.#connect((sql) =>
+      recordUpstreams(sql, connection.name, streamChecks.map(checkedUpstream)),
     );
   }
 
@@ -131,8 +123,13 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     });
     const owned = pass.move();
     return {
-      finish: (outcomes, upstream, ended) =>
-        inTransaction(sql, () => finish(sql, id, outcomes, upstream, ended)),
+      finish: (outcomes, upstreams, ended) =>
+        inTransaction(sql, () =>
+          finish(sql, id, outcomes, ended, {
+            connector: connection.name,
+            upstreams: passUpstreams(outcomes, upstreams, at),
+          }),
+        ),
       fail: (error, failureType, ended) =>
         inTransaction(sql, () => fail(sql, [id], error, failureType, ended)),
       [Symbol.asyncDispose]: () => owned.disposeAsync(),
@@ -250,16 +247,46 @@ async function fail(
     WHERE id IN ${transaction(ids)}`;
 }
 
+// Records what sources answered of the upstreams of streams of connector.
+// current_as_of never goes back, and the rest follows the last recorded
+// answer: GREATEST skips NULLs. A connection copies each stream once, so no stream is
+// twice in one batch, which one INSERT could not update twice. The rows are in
+// the order of their streams, so two records of one connection wait for each
+// other and never deadlock (40P01).
+async function recordUpstreams(
+  sql: postgres.ReservedSql | postgres.Sql,
+  connector: string,
+  upstreams: readonly RecordedUpstream[],
+): Promise<void> {
+  await sql`
+    INSERT INTO ${sql.unsafe(streamUpstreams)} AS u
+      (connector, stream, current_as_of, upstream, writer_id, writer_name)
+    SELECT ${connector}, stream, current_as_of, upstream, writer_id, writer_name
+    FROM jsonb_to_recordset(${sql.json(upstreams)}) AS r(stream text,
+      current_as_of timestamptz, upstream text, writer_id text, writer_name text)
+    ORDER BY stream
+    ON CONFLICT (connector, stream) DO UPDATE SET
+      current_as_of = GREATEST(u.current_as_of, excluded.current_as_of),
+      upstream = excluded.upstream, writer_id = excluded.writer_id,
+      writer_name = excluded.writer_name`;
+}
+
 async function finish(
   transaction: postgres.ReservedSql,
   id: string,
   outcomes: readonly CopyOutcome<PostgresTable>[],
-  upstream: ReadonlyMap<string, Date>,
   ended: Date,
+  {
+    connector,
+    upstreams,
+  }: {
+    readonly connector: string;
+    readonly upstreams: readonly RecordedUpstream[];
+  },
 ): Promise<void> {
   // A connection copies each stream once, so each row of the coverage
-  // matches one outcome, and one upstream time. The three statements go out
-  // together and run in order.
+  // matches one outcome. The three statements go out together and run in
+  // order.
   await Promise.all([
     transaction`
       UPDATE ${transaction.unsafe(coverageTable)} AS c SET
@@ -277,16 +304,7 @@ async function finish(
         AS o(stream text, status text, written_count bigint,
           deleted_count bigint, failures jsonb)
       WHERE c.attempt_id = ${id} AND c.stream = o.stream`,
-    transaction`
-      UPDATE ${transaction.unsafe(coverageTable)} AS c
-      SET upstream_current_as_of = u.at
-      FROM jsonb_to_recordset(${transaction.json(
-        [...upstream].map(([stream, at]) => ({
-          stream,
-          at: at.toISOString(),
-        })),
-      )}) AS u(stream text, at timestamptz)
-      WHERE c.attempt_id = ${id} AND c.stream = u.stream`,
+    recordUpstreams(transaction, connector, upstreams),
     transaction`
       UPDATE ${transaction.unsafe(attempts)} SET completed_at = ${ended},
         status = ${passStatus(outcomes)}, error = ${passError(outcomes)},

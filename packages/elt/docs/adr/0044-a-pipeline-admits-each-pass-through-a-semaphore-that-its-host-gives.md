@@ -1,5 +1,7 @@
 # A pipeline admits each pass through a semaphore that its host gives
 
+Superseded in part on 2026-12-25 by [ADR 0062](./0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md) for the name of the method and the type of its answer: a pass asks `upstream(stream)`, not `currentAsOf(stream)`. When it asks, with its permit held, stays.
+
 Status: Accepted 2026-12-09 (backlog #2714).
 
 Decision-makers: Ezz approved an admission on `Pipeline`, required, that every pass acquires in `run()` and in a watch, and two permits for the sync of Context Compiler (#2714, 2026-12-09). The session that built it chose from the evidence below where a pass takes its permit, what a stop and an escalated failure do to a pass that waits, and that refreshes of derived data take no permit.

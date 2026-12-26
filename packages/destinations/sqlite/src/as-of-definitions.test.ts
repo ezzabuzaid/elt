@@ -18,6 +18,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -49,8 +50,8 @@ class Scripted extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -282,7 +283,7 @@ void test.each(
     'mail__elt_sync_attempts',
     'mail_sync_status',
     'mail_extraction_coverage',
-    'mail__elt_stream_checks',
+    'mail__elt_stream_upstreams',
   ],
   (view) =>
     test(`the sync history view ${view} fails with a message that it cannot be read as of a position`, async () => {

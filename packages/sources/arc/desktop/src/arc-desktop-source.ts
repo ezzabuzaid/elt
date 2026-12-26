@@ -7,6 +7,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import {
@@ -88,11 +89,19 @@ export class ArcDesktopSource extends Source<SidebarRead> {
   // Arc writes the sidebar only while it runs, and syncs it with other
   // devices only then. So while Arc is closed, the sidebar stays as of when
   // Arc last wrote it or any store of its profiles.
-  override async currentAsOf(): Promise<Date | null> {
+  override async upstream(): Promise<Upstream> {
     // Asked first, so what Arc writes as it quits is in its last write.
     const running = arc.running(this.#home);
     const saved = await this.#sidebar.lastWrite();
-    if (running) return null;
+    if (running) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: this.#lastWrite(saved),
+      writer: { id: arc.bundle, name: arc.name },
+    };
+  }
+
+  #lastWrite(saved: Date): Date {
     try {
       const written = arc.lastWrite(this.#home);
       return written > saved ? written : saved;

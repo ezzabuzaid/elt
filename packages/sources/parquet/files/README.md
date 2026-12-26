@@ -520,7 +520,7 @@ abstract class ParquetSource extends Source {
     streams: readonly Stream[],
   ): Iterable<Pick<ChangeSignal, 'gauge' | 'streams'>>;
   discover(options: { readonly signal: AbortSignal }): Promise<Catalog>;
-  currentAsOf(): Promise<null>;
+  upstream(): Promise<Upstream>;
   failureType(error: unknown): FailureType;
   changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal>;
 }

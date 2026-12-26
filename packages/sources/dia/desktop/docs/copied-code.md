@@ -4,6 +4,6 @@ A browser that keeps a file of its own beside its Chromium profiles, as Arc keep
 
 Two places hold that rule, so it is copied, not extracted. The Rule of Three counts places: a third browser with a file of its own is the time to extract it. Until then, a fix of one copy is made in both, and the commit names both.
 
-| Source                                                                         | Copy                                                        | What differs                                        |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------- | --------------------------------------------------- |
-| source-arc-desktop `src/arc-desktop-source.ts`, `ArcDesktopSource.currentAsOf` | `src/dia-desktop-source.ts`, `DiaDesktopSource.currentAsOf` | The browser (`arc`, `dia`) and the SDK of the file. |
+| Source                                                                      | Copy                                                     | What differs                                        |
+| --------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------- |
+| source-arc-desktop `src/arc-desktop-source.ts`, `ArcDesktopSource.upstream` | `src/dia-desktop-source.ts`, `DiaDesktopSource.upstream` | The browser (`arc`, `dia`) and the SDK of the file. |

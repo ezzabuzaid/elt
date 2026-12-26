@@ -9,6 +9,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot, isTimestamp } from '@eltjs/elt';
 import { googleFailureType } from '@eltjs/google-auth';
@@ -167,8 +168,8 @@ export class AppleCalendarSource extends Source<CalendarScan> {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // EventKit posts each change of the whole store, so each change reads

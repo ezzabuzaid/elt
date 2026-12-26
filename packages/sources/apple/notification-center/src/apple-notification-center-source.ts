@@ -7,6 +7,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import {
@@ -70,8 +71,8 @@ export class AppleNotificationCenterSource extends Source<NotificationCenterScan
     return { ...localAppleStoreCoverage, selection: this.scope };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // One database whose data_version cannot say which table a commit touched,

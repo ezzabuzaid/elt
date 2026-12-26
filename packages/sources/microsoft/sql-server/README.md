@@ -183,7 +183,7 @@ The queries of the statistics, the row count and the last write read the metadat
 
 The queries of one check have 10 seconds. At 10 seconds the check cancels each query of the statistics, the row count and the last write that still runs, so no query of the check stays on the server. Each read that still waits at 10 seconds fails at once with an error that names what it waited on and for how long, for example `timed out in statistics after 10000 ms`. What it waited on is `open` (the login of the session), `statistics`, `rowCounts`, `lastWrites` or `version`. The cause of the error is the `TimeoutError` of the check. The sync history records the message as the error of each stream of the gauge. See [ADR 0007](./docs/adr/0007-a-check-that-times-out-names-what-each-read-waited-on.md). When a gauge fails, for example because its query took longer or a restart of the SQL Server engine dropped the connection, the streams of the gauge fail, as a `transient` failure for a dropped connection and as a `system` failure otherwise, and the next check reads the gauge again. When that check reads the gauge, its streams load again. The other streams keep loading. A server that cannot be reached at the first check leaves the session closed, and the next check opens it again. A login that the server refuses fails every stream as `config`, and the pipeline reads the gauges no more in this watch.
 
-The database is current whenever the source reads it, so the source gives no `currentAsOf`.
+The database is current whenever the source reads it, so the source answers `live`.
 
 ## Limitations
 

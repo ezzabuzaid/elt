@@ -7,6 +7,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import { StoreUnavailableError, WalletStore } from '@eltjs/sdk-apple-wallet';
@@ -77,8 +78,9 @@ export class AppleWalletSource extends Source<WalletScan> {
   // passd fetches the passes other devices sync through iCloud once a day,
   // so the store is current only as of its last fetch. A Mac that does not
   // sync Wallet holds only its own passes.
-  override async currentAsOf(): Promise<Date | null> {
-    return this.#store.lastFetch();
+  override async upstream(): Promise<Upstream> {
+    const at = this.#store.lastFetch();
+    return at === null ? { kind: 'live' } : { kind: 'periodic', at };
   }
 
   // passd commits to its database whenever a pass is added, updated,

@@ -7,6 +7,7 @@ import type {
   PipelineClock,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
@@ -167,10 +168,15 @@ export class AppleSafariSource extends Source<SafariScan> {
   // while it is closed both stores stay as of its last write to either. Tab
   // groups and bookmarks sync through helpers that run without Safari, and
   // closed tabs and downloads hold only what happens on this Mac.
-  override async currentAsOf(stream: Stream): Promise<Date | null> {
+  override async upstream(stream: Stream): Promise<Upstream> {
     const { store } = readerOf(stream);
-    if (store !== 'history' && store !== 'cloudTabs') return null;
-    return (await safariApp.running()) ? null : this.#safari.lastWrite();
+    if (store !== 'history' && store !== 'cloudTabs') return { kind: 'live' };
+    if (await safariApp.running()) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: this.#safari.lastWrite(),
+      writer: { id: safariApp.id, name: safariApp.name },
+    };
   }
 
   // Each store the streams read reports its own changes.

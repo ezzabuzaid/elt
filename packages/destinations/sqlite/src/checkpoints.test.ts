@@ -25,6 +25,7 @@ import {
   type SourceMessage,
   Stream,
   TargetOwnedError,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 
@@ -85,8 +86,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.
@@ -699,8 +700,8 @@ class Titles extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals() {

@@ -8,6 +8,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   StoreUnavailableError,
@@ -191,8 +192,13 @@ export class WhatsAppDesktopSource extends Source<WhatsAppScan> {
 
   // WhatsApp writes its stores only while the app runs, so while it is
   // closed every store stays as of when the app last wrote any of them.
-  override async currentAsOf(): Promise<Date | null> {
-    return (await whatsappApp.running()) ? null : this.#whatsapp.lastWrite();
+  override async upstream(): Promise<Upstream> {
+    if (await whatsappApp.running()) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: this.#whatsapp.lastWrite(),
+      writer: { id: whatsappApp.id, name: whatsappApp.name },
+    };
   }
 
   // Each store the streams read reports its own commits.

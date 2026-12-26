@@ -18,6 +18,7 @@ import {
   type SourceMessage,
 } from './source.ts';
 import { Stream } from './stream.ts';
+import type { Upstream } from './upstream.ts';
 
 // A property that a stream's schema declares.
 type Field<Schema extends StreamSchema> = keyof NonNullable<
@@ -79,8 +80,9 @@ type IterableStreamBase<Schema extends StreamSchema> = {
   readonly jsonSchema: Schema;
   // The host's own identity of a row, one field or more.
   readonly primaryKey: readonly [Field<Schema>, ...Field<Schema>[]];
-  // When the host's rows were last current, if not whenever they are read.
-  readonly currentAsOf?: () => Promise<Date | null>;
+  // What the host knows of the writer of its rows, if they are not current
+  // whenever they are read.
+  readonly upstream?: () => Promise<Upstream>;
   // A change signal of the host, beside the revision that changed() raises.
   readonly changeSignal?: IterableChangeSignal;
 };
@@ -248,9 +250,9 @@ export class IterableSource<
     };
   }
 
-  override async currentAsOf(stream: Stream): Promise<Date | null> {
-    const { currentAsOf } = this.#member(stream).declaration;
-    return currentAsOf === undefined ? null : currentAsOf();
+  override async upstream(stream: Stream): Promise<Upstream> {
+    const { upstream } = this.#member(stream).declaration;
+    return upstream === undefined ? { kind: 'live' } : upstream();
   }
 
   override *changeSignals(

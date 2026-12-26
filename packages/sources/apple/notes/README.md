@@ -156,7 +156,7 @@ Only Notes syncs iCloud notes on the Mac. While Notes is closed, the store holds
 - The watch does not use file system notices. Notes keeps the store and its WAL open, and FSEvents reports a write only when the file closes. The live check showed that the event comes when Notes quits.
 - A watch needs the same Full Disk Access as a read.
 
-`currentAsOf` is the last write of `NoteStore.sqlite` while Notes is closed, and `null` while Notes runs. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
+The source answers `stopped`, with Notes as the app, at the last write of `NoteStore.sqlite` while Notes is closed, and `live` while Notes runs. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
 
 ## Limitations
 

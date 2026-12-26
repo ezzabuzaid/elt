@@ -179,6 +179,7 @@ export {
   type StateMessage,
   StreamStatus,
 } from './core/source.ts';
+export type { Upstream, UpstreamWriter } from './core/upstream.ts';
 export { fileSystemFailureType } from './core/file-system-failure-type.ts';
 export {
   type ChangeSignal,
@@ -228,13 +229,16 @@ export {
   Writer,
 } from './core/writer.ts';
 export {
+  checkedUpstream,
   copyStatus,
   type DeclaredCopy,
   errorMessage,
   passError,
   passFailureType,
   passStatus,
+  passUpstreams,
   type RecordedPass,
+  type RecordedUpstream,
   recordedFailure,
   type StreamCheck,
   SyncHistory,
@@ -242,6 +246,7 @@ export {
 } from './state/sync-history.ts';
 export { refreshView } from './core/view-refresh.ts';
 export {
+  type Currency,
   type PassState,
   type PassStatus,
   type StreamPassStatus,

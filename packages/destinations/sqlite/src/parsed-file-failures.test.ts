@@ -20,6 +20,7 @@ import {
   PipelineError,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
@@ -62,8 +63,8 @@ class Documents extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {

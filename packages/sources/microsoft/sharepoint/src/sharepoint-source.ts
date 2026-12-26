@@ -8,6 +8,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   SharePointAccessError,
@@ -150,8 +151,8 @@ export class SharePointSource extends Source<SharePointRun> {
     };
   }
 
-  override async currentAsOf(): Promise<Date | null> {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // Graph sends change notifications only to a public URL, so a watch reads

@@ -1363,6 +1363,8 @@ class ToldGauge extends Gauge<string> implements Disposable {
 test('a Chromium watch loads only the streams of the store that changed, while the browser holds its History', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
+  // The browser runs: its lock names this process on this host.
+  await symlink(`${hostname()}-${process.pid}`, join(root, 'SingletonLock'));
   // How many checks of the watch have read History.
   let historyChecks = 0;
   const source = new (class extends ChromiumSource {
@@ -1403,7 +1405,7 @@ test('a Chromium watch loads only the streams of the store that changed, while t
       () =>
         assert.equal(
           chromium.read(
-            `SELECT stream FROM _elt_stream_checks WHERE stream = 'historyVisits'`,
+            `SELECT stream FROM stream_status WHERE stream = 'historyVisits' AND current_as_of > started_at`,
           ).length,
           1,
         ),

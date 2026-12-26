@@ -25,6 +25,7 @@ import {
   Pipeline,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   SqlServerDestination,
@@ -61,8 +62,8 @@ class TodoApp extends Source {
     return { description: 'Every task.', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // This program only runs and never watches.

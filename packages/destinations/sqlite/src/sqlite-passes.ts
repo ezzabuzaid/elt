@@ -50,6 +50,7 @@ export function readPassStatus(path: string): {
     streams: data
       .prepare(
         `SELECT s.connector, s.stream, s.status, s.last_completed_at, s.last_successful_sync_at, s.current_as_of,
+          s.upstream, s.writer_id, s.writer_name,
           (SELECT group_concat(json_extract(f.value, '$.error'), char(10) ORDER BY f.key)
             FROM extraction_coverage c, json_each(c.failures) f
             WHERE c.attempt_id = s.latest_attempt_id AND c.stream = s.stream) AS error
@@ -65,6 +66,9 @@ export function readPassStatus(path: string): {
           lastCompletedAt: text(row.last_completed_at),
           lastSucceededAt: text(row.last_successful_sync_at),
           currentAsOf: text(row.current_as_of),
+          upstream: row.upstream,
+          writerId: row.writer_id,
+          writerName: row.writer_name,
         }),
       ),
   };

@@ -38,6 +38,7 @@ import {
   Stream,
   SyncHistory,
   TargetOwnedError,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { ParquetDestination, type ParquetTable } from './index.ts';
@@ -87,8 +88,8 @@ class Events extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.
@@ -297,7 +298,7 @@ const loading = `
     });
     catalog = new Catalog([this.stream]);
     coverage() { return { description: 'test', selection: {} }; }
-    async currentAsOf() { return null; }
+    async upstream() { return { kind: 'live' }; }
     async open() { return new AsyncDisposableStack(); }
     changeSignals() { return []; }
     async *extract({ syncMode }, state) {
@@ -1634,7 +1635,7 @@ const clearing = `
     });
     catalog = new Catalog([this.stream]);
     coverage() { return { description: 'test', selection: {} }; }
-    async currentAsOf() { return null; }
+    async upstream() { return { kind: 'live' }; }
     async open() { return new AsyncDisposableStack(); }
     changeSignals() { return []; }
     async *extract() {}

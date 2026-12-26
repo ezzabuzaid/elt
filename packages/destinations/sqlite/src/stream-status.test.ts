@@ -15,6 +15,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -58,8 +59,8 @@ class Scripted extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.
@@ -180,7 +181,7 @@ test('a stream reads when its newest ended attempt ended, so a first try that ru
   const loaded = readPassStatus(destination.path);
 
   const notes = { connection: 'notes', stream: 'notes' };
-  const never = { lastSucceededAt: null, currentAsOf: null };
+  const never = { lastSucceededAt: null, currency: null };
   assert.equal(failed.pass?.state, 'failed');
   assert.equal(loaded.pass?.state, 'succeeded');
   assert.deepEqual(
@@ -219,7 +220,7 @@ test('a stream reads when its newest ended attempt ended, so a first try that ru
           state: 'succeeded',
           error: null,
           lastSucceededAt: loaded.pass.completedAt,
-          currentAsOf: loaded.pass.startedAt,
+          currency: { kind: 'live', asOf: loaded.pass.startedAt },
           lastCompletedAt: loaded.pass.completedAt,
         },
       ],

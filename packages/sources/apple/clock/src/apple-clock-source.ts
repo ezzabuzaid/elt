@@ -5,6 +5,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import {
@@ -84,8 +85,8 @@ export class AppleClockSource extends Source<ClockSnapshot> {
     return localAppleStoreCoverage;
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async *extract(

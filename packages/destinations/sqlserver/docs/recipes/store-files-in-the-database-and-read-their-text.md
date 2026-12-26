@@ -30,6 +30,7 @@ import {
   Pipeline,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -70,8 +71,8 @@ class Library extends Source {
   override coverage() {
     return { description: 'Every document.', selection: {} };
   }
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
   override changeSignals() {
     return [];

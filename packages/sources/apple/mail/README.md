@@ -160,7 +160,7 @@ A watch keeps one recursive file watch on the Mail store, and it checks the `PRA
 
 A watch sees only the local activity of Mail. To get remote changes, keep Mail open and syncing. The account and server settings come from the system Accounts store, so Mail does not have to run for them. While `accounts` or `smtpServers` is selected, the watch also checks the `data_version` of that store each second. A commit there refreshes only those two streams. A Mail change also refreshes them, because it can add a mailbox host. If the process cannot open the Accounts store, the watch reads its version as unavailable, and each run reports the failure of those two streams. When the process can open the store again, the version changes, and the watch refreshes the two streams. If the version folder of Mail changes, start the watch again.
 
-`currentAsOf` is always the last write of the index of Mail, because the daemon of Mail writes it also while Mail.app is closed. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
+While Mail runs, the source answers `live`. While Mail is closed, it answers `stopped`, with Mail as the app, at the last write of the index of Mail. If the daemon of Mail writes the index while Mail.app is closed, that time moves with the write, so the answer stays true. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is).
 
 ## Access and failures
 

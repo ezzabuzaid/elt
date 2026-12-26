@@ -15,9 +15,9 @@ import {
 } from './postgres-schemas.ts';
 import {
   attempts,
-  checks,
   connectionStreams,
   coverage,
+  streamUpstreams,
   syncHistoryViews,
   unversioned,
 } from './postgres-sync-history-schema.ts';
@@ -123,12 +123,17 @@ export const warehouse = new PostgresDeclaration(
       CHECK ((description IS NULL) = (selection IS NULL)),
       status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'cancelled')),
       written_count bigint CHECK (written_count >= 0), deleted_count bigint CHECK (deleted_count >= 0),
-      failures jsonb NOT NULL DEFAULT '[]', upstream_current_as_of timestamptz,
+      failures jsonb NOT NULL DEFAULT '[]',
       PRIMARY KEY (attempt_id, stream)
     )`,
-    // Each stream's latest check by a watch that found it unchanged.
-    `CREATE TABLE ${checks} (
-      connector text NOT NULL, stream text NOT NULL, checked_at timestamptz NOT NULL,
+    // How current each stream is, and what its source last answered of its
+    // upstream. current_as_of is NULL until the stream loaded once.
+    `CREATE TABLE ${streamUpstreams} (
+      connector text NOT NULL, stream text NOT NULL, current_as_of timestamptz,
+      upstream text NOT NULL CHECK (upstream IN ('live', 'periodic', 'stopped')),
+      writer_id text, writer_name text,
+      CHECK ((upstream = 'stopped') = (writer_id IS NOT NULL)),
+      CHECK ((writer_id IS NULL) = (writer_name IS NULL)),
       PRIMARY KEY (connector, stream)
     )`,
     // The streams that each connection copies, as its last install gave them.

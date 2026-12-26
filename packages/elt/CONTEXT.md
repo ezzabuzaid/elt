@@ -245,8 +245,12 @@ A gauge that a watch reads at each check, the streams that it tells about, and t
 _Avoid_: Probe, watcher, signal (a signal aborts a call)
 
 **Current as of**:
-When a stream last agreed with its upstream: the start of its last successful pass or a later check, and never later than when its source says the upstream was last current.
+When a stream last agreed with its upstream: the start of its last successful pass or a later check, and never later than when its source says the upstream was last current. It is a watermark: it never goes back.
 _Avoid_: Freshness, last sync, updated at
+
+**Live, periodic, stopped**:
+What a source knows of the writer of an upstream, of the type `Upstream`. A live upstream is current at each read. A periodic one is written or fetched only at times. A stopped one is written only by an app that does not run, and the answer names that app. The sync history keeps the last recorded answer of each stream.
+_Avoid_: Idle, offline, paused (a pipeline pauses, an app stops)
 
 **Sync history**:
 The record of each pass of a pipeline, its declared coverage and its outcomes, for example `SQLiteSyncHistory`.

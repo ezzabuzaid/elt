@@ -21,6 +21,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -66,8 +67,8 @@ class Scripted extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -407,7 +408,7 @@ test('a reading as of a position fails each read of the sync history, its tables
     'SELECT * FROM sync_attempts',
     'SELECT count(*) FROM _elt_sync_attempts',
     'SELECT * FROM stream_status',
-    'SELECT * FROM _elt_stream_checks',
+    'SELECT * FROM _elt_stream_upstreams',
     'SELECT * FROM extraction_coverage',
     'SELECT count(*) FROM _elt_extraction_coverage',
   ].map((sql) => {

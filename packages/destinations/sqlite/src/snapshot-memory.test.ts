@@ -37,7 +37,7 @@ const passes = `
     catalog = new Catalog(this.streams);
     pass = 1;
     coverage() { return { description: 'synthetic', selection: {} }; }
-    async currentAsOf() { return null; }
+    async upstream() { return { kind: 'live' }; }
     async open() { return new AsyncDisposableStack(); }
     changeSignals(streams) { return [{ gauge: new (class extends Gauge { async read() { return 0; } })(), streams, interval: 1000, timeout: 1000 }]; }
     async *extract(configuration, state, partition, context, signal, states) {

@@ -8,6 +8,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   SQLiteChangedError,
@@ -82,8 +83,8 @@ export class SQLiteSource extends Source<SQLiteRead> {
       : super.failureType(error);
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // One signal over every stream: a commit to the file can change any table.

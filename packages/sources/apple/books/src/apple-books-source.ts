@@ -8,6 +8,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
@@ -109,8 +110,8 @@ export class AppleBooksSource extends Source<BooksScan> {
     return localAppleStoreCoverage;
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // Each store the streams read reports its own changes. A book downloaded

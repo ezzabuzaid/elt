@@ -3409,6 +3409,12 @@ test('while Safari is closed, a Safari watch makes no pass while its stores hold
   });
   try {
     await watching.next();
+    // The pass recorded what the source answers too, so from here a row is of
+    // a check.
+    {
+      using database = open(data);
+      database.exec('DELETE FROM _elt_stream_upstreams');
+    }
     using out = open(data, { readOnly: true });
     // A pass that a check starts would come here.
     const after = watching.next();
@@ -3422,7 +3428,8 @@ test('while Safari is closed, a Safari watch makes no pass while its stores hold
     await waitFor(
       () => {
         assert.notEqual(
-          out.prepare('SELECT count(*) AS n FROM _elt_stream_checks').get()?.n,
+          out.prepare('SELECT count(*) AS n FROM _elt_stream_upstreams').get()
+            ?.n,
           0,
           'the watch recorded no check',
         );

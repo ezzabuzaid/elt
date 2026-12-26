@@ -7,6 +7,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
   diffSnapshot,
   validateRecords,
 } from '@eltjs/elt';
@@ -126,11 +127,19 @@ export class DiaDesktopSource extends Source<AsyncDisposableStack> {
 
   // Dia writes the archive only while it runs. So while Dia is closed, the
   // archive stays as of when Dia last wrote it or any store of its profiles.
-  override async currentAsOf(): Promise<Date | null> {
+  override async upstream(): Promise<Upstream> {
     // Asked first, so what Dia writes as it quits is in its last write.
     const running = dia.running(this.#home);
     const saved = await this.#archive.lastWrite();
-    if (running) return null;
+    if (running) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: this.#lastWrite(saved),
+      writer: { id: dia.bundle, name: dia.name },
+    };
+  }
+
+  #lastWrite(saved: Date): Date {
     try {
       const written = dia.lastWrite(this.#home);
       return written > saved ? written : saved;

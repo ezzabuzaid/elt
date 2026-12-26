@@ -18,6 +18,7 @@ import {
   Source,
   StoredRowsRefusedError,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory, View } from './index.ts';
@@ -99,8 +100,8 @@ class Measured extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {

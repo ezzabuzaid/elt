@@ -7,6 +7,7 @@ import type {
   PipelineClock,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source } from '@eltjs/elt';
 import {
@@ -176,8 +177,8 @@ export class AppleActivitySource extends Source<ActivityScan> {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // Biome writes into preallocated segment files in place, so neither their

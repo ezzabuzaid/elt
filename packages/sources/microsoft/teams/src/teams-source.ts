@@ -9,9 +9,14 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
-import { StoreUnavailableError, TeamsStore } from '@eltjs/sdk-microsoft-teams';
+import {
+  StoreUnavailableError,
+  TeamsStore,
+  teamsApp,
+} from '@eltjs/sdk-microsoft-teams';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { AccountsStream } from './streams/accounts-stream.ts';
@@ -132,10 +137,19 @@ export class TeamsSource extends Source<TeamsScan> {
     };
   }
 
-  // Teams' web client writes its caches only while the app runs, so the
-  // store is current only as of its last write.
-  override async currentAsOf(): Promise<Date> {
-    return this.#store.lastWrite();
+  // Teams' web client writes its caches only while the app runs, and only at
+  // times, so the store is current only as of its last write.
+  override async upstream(): Promise<Upstream> {
+    // Asked first, so what Teams writes as it quits is in its last write.
+    const running = await teamsApp.running();
+    const at = this.#store.lastWrite();
+    return running
+      ? { kind: 'periodic', at }
+      : {
+          kind: 'stopped',
+          at,
+          writer: { id: teamsApp.id, name: teamsApp.name },
+        };
   }
 
   // The web client writes its caches as it works, so a write wakes every

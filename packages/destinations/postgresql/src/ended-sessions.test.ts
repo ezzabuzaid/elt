@@ -12,6 +12,7 @@ import {
   Copy,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -49,8 +50,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -225,7 +226,7 @@ test('once the session of a pass ends, the status views and readPassStatus read 
         error,
         lastCompletedAt: began.toISOString(),
         lastSucceededAt: null,
-        currentAsOf: null,
+        currency: null,
       },
     ],
   });

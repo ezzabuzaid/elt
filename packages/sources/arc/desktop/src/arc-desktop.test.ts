@@ -410,7 +410,7 @@ test(
     const source = new ArcDesktopSource({ home: dir.path });
     await chmod(folder, 0o000);
     try {
-      await assert.rejects(source.currentAsOf(), (error) => {
+      await assert.rejects(source.upstream(), (error) => {
         assert.ok(error instanceof StoreUnavailableError, String(error));
         assert.equal(error.missing, false);
         assert.match(error.message, /StorableSidebar\.json cannot be read\.$/);
@@ -851,6 +851,12 @@ test('while Arc is closed, a watch over a sidebar that holds still runs no pass 
   });
   try {
     await watching.next();
+    // The pass recorded what the source answers too, so from here a row is of
+    // a check.
+    {
+      using database = open(join(dir.path, 'out.sqlite'));
+      database.exec('DELETE FROM _elt_stream_upstreams');
+    }
     // A pass that a check starts would come here.
     const after = watching.next();
     // The check is due once the watch waits for its next poll.
@@ -866,11 +872,11 @@ test('while Arc is closed, a watch over a sidebar that holds still runs no pass 
       () =>
         assert.deepEqual(
           read(
-            'select stream, checked_at from _elt_stream_checks order by stream',
+            'select stream, current_as_of from _elt_stream_upstreams order by stream',
           ),
           [
-            { stream: 'sidebarItems', checked_at: lastWrite.toISOString() },
-            { stream: 'spaces', checked_at: lastWrite.toISOString() },
+            { stream: 'sidebarItems', current_as_of: lastWrite.toISOString() },
+            { stream: 'spaces', current_as_of: lastWrite.toISOString() },
           ],
         ),
       { signal: t.signal, interval: 100 },

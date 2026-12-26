@@ -11,6 +11,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import { googleFailureType, messageOf } from '@eltjs/google-auth';
 import {
@@ -280,8 +281,8 @@ export class SearchConsoleSource extends Source<SearchConsoleScan> {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // A SearchConsoleQuotaError has no status of its own, so its cause, the

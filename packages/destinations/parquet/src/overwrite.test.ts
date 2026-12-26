@@ -25,6 +25,7 @@ import {
   Stream,
   SyncHistory,
   TargetOwnedError,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { ParquetDestination, type ParquetTable } from './index.ts';
@@ -66,8 +67,8 @@ class Products extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.
@@ -1546,7 +1547,7 @@ test('an overwrite of five times the rows takes about the same peak memory', asy
       });
       catalog = new Catalog([this.texts]);
       coverage() { return { description: 'test', selection: {} }; }
-      async currentAsOf() { return null; }
+      async upstream() { return { kind: 'live' }; }
       async open() { return new AsyncDisposableStack(); }
       changeSignals() { return []; }
       async *extract() {

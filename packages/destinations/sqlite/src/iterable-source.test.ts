@@ -772,7 +772,7 @@ test('a stream whose host cannot tell how current its rows are is not read, and 
         description: 'The tasks that the test gives.',
         jsonSchema: tasksSchema,
         primaryKey: ['name'],
-        currentAsOf: () => Promise.reject(new Error('the store is gone')),
+        upstream: () => Promise.reject(new Error('the store is gone')),
         *snapshot() {
           read = true;
           yield { name: 'a', text: 'a' };

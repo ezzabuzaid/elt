@@ -105,7 +105,7 @@ A pass whose bundle is missing, or whose `pass.json` the reader cannot decode, f
 
 A change on a different device gets to this Mac only when passd fetches the iCloud zone of Wallet. Its scheduled activities (`PDPassSyncActivityIdentifier`, `PDCloudSyncCoordinator…` in `ScheduledActivities.archive`) do this every 86,400 s. Its `cloud_store_zone.fetch_timestamp` read 2026-10-10 00:14 UTC. A pass removed on the iPhone at about 08:55 UTC on that day was still in the store of this Mac 45 minutes later (backlog item 2547). A pass added on this Mac got to iCloud in 16 s. Thus the destination can hold a pass that the iPhone removed for up to one day.
 
-Thus the source is current only as of that fetch ([ADR 0004](./docs/adr/0004-wallet-is-current-as-of-the-last-icloud-fetch-of-passd.md)). `currentAsOf` gives the earliest `fetch_timestamp` of the `passes` zones of passd, or null when passd never fetched them.
+Thus the source is current only as of that fetch ([ADR 0004](./docs/adr/0004-wallet-is-current-as-of-the-last-icloud-fetch-of-passd.md)). The source answers `periodic` at the earliest `fetch_timestamp` of the `passes` zones of passd, or `live` when passd never fetched them.
 
 passd commits through a rollback journal, not a write-ahead log. Thus a reader that holds the database stops its commits. The SDK reads the rows of passd in one read transaction, and closes the database before it reads the bundles.
 

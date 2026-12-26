@@ -299,7 +299,7 @@ When the probe of a property fails, for example after its permission was revoked
 
 When the watch signal aborts, the probe request and each `Retry-After` wait stop immediately. Thus a close never waits for a rate-limit delay.
 
-`currentAsOf` is null for each stream. The source reads the days that Google can still restate and marks each row `settled` or not. Thus the rows agree with Google each time the source reads. See [ADR 0004](./docs/adr/0004-the-rows-are-current-each-time-the-source-reads.md).
+The upstream of each stream is `live`. The source reads the days that Google can still restate and marks each row `settled` or not. Thus the rows agree with Google each time the source reads. See [ADR 0004](./docs/adr/0004-the-rows-are-current-each-time-the-source-reads.md).
 
 ## Reader views
 

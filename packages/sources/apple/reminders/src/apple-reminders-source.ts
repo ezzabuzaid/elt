@@ -4,6 +4,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import type { RemindersStore } from '@eltjs/sdk-apple-eventkit';
@@ -85,8 +86,8 @@ export class AppleRemindersSource extends Source<RemindersScan> {
     return { ...localAppleStoreCoverage, selection: this.scope };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // EventKit posts each change of the whole store, so each change reads

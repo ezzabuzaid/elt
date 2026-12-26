@@ -17,6 +17,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -39,8 +40,8 @@ class Filled extends Gauge<number> {
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 
@@ -181,11 +182,11 @@ test('a sync history table of an older shape makes the next pass refuse the file
   await using scratch = await new TemporaryFiles().directory('drift-');
   const imported = importIn(scratch.path);
   await imported.pass();
-  // An older table of checks, without checked_at.
+  // An older table, without what each source answered.
   edit(
     imported.path,
-    `DROP TABLE "_elt_stream_checks";
-    CREATE TABLE "_elt_stream_checks" ("connector" TEXT NOT NULL, "stream" TEXT NOT NULL, PRIMARY KEY ("connector", "stream")) STRICT`,
+    `DROP TABLE "_elt_stream_upstreams";
+    CREATE TABLE "_elt_stream_upstreams" ("connector" TEXT NOT NULL, "stream" TEXT NOT NULL, PRIMARY KEY ("connector", "stream")) STRICT`,
   );
 
   const refused = await imported.pass().then(
@@ -197,7 +198,7 @@ test('a sync history table of an older shape makes the next pass refuse the file
 
   assert.ok(refused instanceof SchemaDriftError, String(refused));
   assert.deepEqual(refused.objects, [
-    { name: '_elt_stream_checks', kind: 'table', drift: 'stale' },
+    { name: '_elt_stream_upstreams', kind: 'table', drift: 'stale' },
   ]);
   assert.equal(readPassStatus(imported.path).pass?.state, 'succeeded');
   using data = open(imported.path, { readOnly: true });

@@ -20,6 +20,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
@@ -63,8 +64,8 @@ class Scripted extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -141,7 +142,7 @@ test('a pass that a killed process left running stays running until the next att
       });
       catalog = new Catalog([this.notes]);
       coverage() { return { description: 'test', selection: {} }; }
-      async currentAsOf() { return null; }
+      async upstream() { return { kind: 'live' }; }
       async open() { return new AsyncDisposableStack(); }
       changeSignals(streams) { return [{ gauge: new (class extends Gauge { async read() { return 0; } })(), streams, interval: 1000, timeout: 1000 }]; }
       async *extract() {

@@ -5,6 +5,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
@@ -71,8 +72,8 @@ export class AppleCallHistorySource extends Source<CallHistoryScan> {
     return { ...localAppleStoreCoverage, selection: this.scope };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {

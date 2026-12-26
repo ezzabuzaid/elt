@@ -55,28 +55,21 @@ export const derivedStatus = '"_elt_derived_status"';
 
 export const attempts = '"_elt_sync_attempts"';
 export const coverage = '"_elt_extraction_coverage"';
-export const checks = '"_elt_stream_checks"';
+export const streamUpstreams = '"_elt_stream_upstreams"';
 export const connectionStreams = '"_elt_connection_streams"';
 
 const status = `"status" TEXT NOT NULL DEFAULT 'running' CHECK ("status" IN ('running', 'succeeded', 'partial', 'failed', 'cancelled'))`;
 
 const copied = `(SELECT k."connector", s."value" AS "stream" FROM ${connectionStreams} k, json_each(k."streams") s)`;
 
-// When each stream that a connection copies last matched its upstream: the
-// start of its last successful pass, or a later check that found it unchanged,
-// each no later than when the source said the upstream itself was last
-// current.
-const currency = `"stream_success" AS (
-        SELECT a."connector", c."stream", min(a."started_at", coalesce(c."upstream_current_as_of", a."started_at")) AS "current_as_of",
-          row_number() OVER (PARTITION BY a."connector", c."stream" ORDER BY a."completed_at" DESC, a."id" DESC) AS "rank"
-        FROM ${coverage} c JOIN ${attempts} a ON a."id" = c."attempt_id" WHERE c."status" = 'succeeded'
-      ), "currency" AS (
-        SELECT d."connector", d."stream",
-          CASE WHEN s."current_as_of" IS NULL THEN NULL ELSE max(s."current_as_of", coalesce(k."checked_at", s."current_as_of")) END AS "current_as_of"
-        FROM ${copied} d
-        LEFT JOIN "stream_success" s ON s."connector" = d."connector" AND s."stream" = d."stream" AND s."rank" = 1
-        LEFT JOIN ${checks} k ON k."connector" = d."connector" AND k."stream" = d."stream"
-      )`;
+// Records what a source answered of a stream's upstream, a RecordedUpstream of
+// a connector: current_as_of never goes back, and the rest follows the last
+// recorded answer. max is NULL when one of its arguments is.
+export const recordUpstream = `INSERT INTO ${streamUpstreams} ("connector", "stream", "current_as_of", "upstream", "writer_id", "writer_name")
+      VALUES (:connector, :stream, :current_as_of, :upstream, :writer_id, :writer_name)
+      ON CONFLICT DO UPDATE SET
+        "current_as_of" = max(coalesce("current_as_of", excluded."current_as_of"), coalesce(excluded."current_as_of", "current_as_of")),
+        "upstream" = excluded."upstream", "writer_id" = excluded."writer_id", "writer_name" = excluded."writer_name"`;
 
 // The same relations Postgres publishes; SQLite ranks with window functions
 // where Postgres uses DISTINCT ON and LATERAL.
@@ -88,7 +81,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       c."sync_mode", c."destination_sync_mode", c."description", c."selection",
       c."status", c."written_count", c."deleted_count", c."failures"
       FROM ${coverage} c JOIN ${attempts} a ON a."id" = c."attempt_id"`,
-  sync_status: `WITH ${currency}, "success" AS (
+  sync_status: `WITH "success" AS (
         SELECT "connector", "id", "completed_at", row_number() OVER (PARTITION BY "connector" ORDER BY "completed_at" DESC, "id" DESC) AS "rank"
         FROM ${attempts} WHERE "status" = 'succeeded'
       ), "latest" AS (
@@ -96,10 +89,12 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       )
       SELECT a."connector", a."id" AS "latest_attempt_id", a."started_at", a."completed_at", a."status", a."error", a."failure_type",
         s."id" AS "last_successful_attempt_id", s."completed_at" AS "last_successful_sync_at",
-        (SELECT CASE WHEN count(*) = count(c."current_as_of") THEN min(c."current_as_of") END FROM "currency" c WHERE c."connector" = a."connector") AS "current_as_of"
+        (SELECT CASE WHEN count(*) = count(u."current_as_of") THEN min(u."current_as_of") END
+          FROM ${copied} k LEFT JOIN ${streamUpstreams} u ON u."connector" = k."connector" AND u."stream" = k."stream"
+          WHERE k."connector" = a."connector") AS "current_as_of"
       FROM "latest" a LEFT JOIN "success" s ON s."connector" = a."connector" AND s."rank" = 1
       WHERE a."rank" = 1 ORDER BY a."connector"`,
-  stream_status: `WITH ${currency}, "declared" AS (
+  stream_status: `WITH "declared" AS (
         SELECT a."connector", c."stream", c."target_table", a."id", a."started_at", a."completed_at", c."status",
           row_number() OVER (PARTITION BY a."connector", c."stream" ORDER BY a."id" DESC) AS "rank"
         FROM ${coverage} c JOIN ${attempts} a ON a."id" = c."attempt_id"
@@ -115,10 +110,12 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       SELECT d."connector", d."stream", d."target_table",
         d."id" AS "latest_attempt_id", d."started_at", d."completed_at", d."status",
         e."completed_at" AS "last_completed_at",
-        s."id" AS "last_successful_attempt_id", s."completed_at" AS "last_successful_sync_at", c."current_as_of"
+        s."id" AS "last_successful_attempt_id", s."completed_at" AS "last_successful_sync_at",
+        u."current_as_of", u."upstream", u."writer_id", u."writer_name"
       FROM "declared" d LEFT JOIN "success" s ON s."connector" = d."connector" AND s."stream" = d."stream" AND s."rank" = 1
       LEFT JOIN "ended" e ON e."connector" = d."connector" AND e."stream" = d."stream" AND e."rank" = 1
-      JOIN "currency" c ON c."connector" = d."connector" AND c."stream" = d."stream"
+      JOIN ${copied} k ON k."connector" = d."connector" AND k."stream" = d."stream"
+      LEFT JOIN ${streamUpstreams} u ON u."connector" = d."connector" AND u."stream" = d."stream"
       WHERE d."rank" = 1 ORDER BY d."connector", d."stream"`,
   derived_status: `SELECT "dataset", "kind", "state", "as_of", "refreshed_at", "refreshing_since", "error", "skipped_by", "inputs", "computed", "empty", "failed", "pending", "rule" FROM ${derivedStatus} ORDER BY "dataset"`,
 };
@@ -152,13 +149,17 @@ export const syncHistory = new SqliteDeclaration(
     "written_count" INTEGER CHECK ("written_count" >= 0),
     "deleted_count" INTEGER CHECK ("deleted_count" >= 0),
     "failures" TEXT NOT NULL DEFAULT '[]' CHECK (json_valid("failures")),
-    "upstream_current_as_of" TEXT,
     CHECK (("description" IS NULL) = ("selection" IS NULL)),
     PRIMARY KEY ("attempt_id", "stream")
   ) STRICT`,
-    // Each stream's latest check by a watch that found it unchanged.
-    `CREATE TABLE ${checks} (
-    "connector" TEXT NOT NULL, "stream" TEXT NOT NULL, "checked_at" TEXT NOT NULL,
+    // How current each stream is, and what its source last answered of its
+    // upstream. current_as_of is NULL until the stream loaded once.
+    `CREATE TABLE ${streamUpstreams} (
+    "connector" TEXT NOT NULL, "stream" TEXT NOT NULL, "current_as_of" TEXT,
+    "upstream" TEXT NOT NULL CHECK ("upstream" IN ('live', 'periodic', 'stopped')),
+    "writer_id" TEXT, "writer_name" TEXT,
+    CHECK (("upstream" = 'stopped') = ("writer_id" IS NOT NULL)),
+    CHECK (("writer_id" IS NULL) = ("writer_name" IS NULL)),
     PRIMARY KEY ("connector", "stream")
   ) STRICT`,
     // The streams that each connection copies, as its last install gave them.

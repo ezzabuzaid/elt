@@ -59,6 +59,7 @@ import { SnapshotIndexes } from './snapshot-indexes.ts';
 import type { FailureType, Source } from './source.ts';
 import type { Stream } from './stream.ts';
 import type { Target as DestinationTarget } from './target.ts';
+import type { Upstream } from './upstream.ts';
 import type { LoadFailure } from './writer.ts';
 
 // How long a stopping watch waits for a source to finish stopping, such as
@@ -104,12 +105,12 @@ const retryBackoff = new Backoff({
   jitter: { kind: 'equal' },
 });
 
-// What a source answered, before a pass, about how current a copy's upstream
-// is, or why it could not tell.
+// What a source answered, before a pass, of a copy's upstream, or why it could
+// not tell.
 type Asked<Target extends DestinationTarget> =
   | {
       readonly configured: ConfiguredCopy<Target>;
-      readonly upstream: Date | null;
+      readonly upstream: Upstream;
     }
   | {
       readonly configured: ConfiguredCopy<Target>;
@@ -1022,7 +1023,7 @@ export class Pipeline<Target extends DestinationTarget> {
         try {
           return {
             configured,
-            upstream: await source.currentAsOf(configured.configuration.stream),
+            upstream: await source.upstream(configured.configuration.stream),
           };
         } catch (error) {
           return { configured, unknown: { error } };
@@ -1135,8 +1136,8 @@ export class Pipeline<Target extends DestinationTarget> {
       this.#clock,
       snapshots,
     );
-    // A copy whose source could not tell how current its upstream is was not
-    // read: what it would load could not be dated.
+    // A copy whose source could not tell of its upstream was not read: what it
+    // would load could not be dated.
     const outcomes: readonly CopyOutcome<Target>[] = Object.freeze([
       ...read,
       ...asked.flatMap((answer) =>
@@ -1171,7 +1172,7 @@ export class Pipeline<Target extends DestinationTarget> {
         outcomes,
         new Map(
           asked.flatMap((answer) =>
-            'upstream' in answer && answer.upstream !== null
+            'upstream' in answer
               ? [[answer.configured.copy.from.name, answer.upstream]]
               : [],
           ),
@@ -1494,27 +1495,21 @@ function connectionError(
   });
 }
 
-// The streams that checks found unchanged, each current as of its check or as
-// of earlier when its source says its upstream was current only then. A
-// stream whose source cannot tell is left out: the check does not vouch for
-// it.
+// The streams that checks found unchanged, each with what its source answers of
+// its upstream now. A stream whose source cannot tell is left out: the check
+// does not vouch for it.
 async function checked(
   source: Source,
   checks: readonly { readonly stream: Stream; readonly at: Date }[],
 ): Promise<StreamCheck[]> {
   const answers = await Promise.allSettled(
-    checks.map(({ stream }) => source.currentAsOf(stream)),
+    checks.map(({ stream }) => source.upstream(stream)),
   );
   return checks.flatMap(({ stream, at }, index) => {
     const answer = answers[index];
-    if (answer?.status !== 'fulfilled') return [];
-    const upstream = answer.value;
-    return [
-      {
-        stream: stream.name,
-        at: upstream !== null && upstream < at ? upstream : at,
-      },
-    ];
+    return answer?.status === 'fulfilled'
+      ? [{ stream: stream.name, at, upstream: answer.value }]
+      : [];
   });
 }
 

@@ -17,6 +17,7 @@ import {
   Source,
   StoredRowsRefusedError,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -115,8 +116,8 @@ class Measured extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.

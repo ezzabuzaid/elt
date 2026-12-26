@@ -18,6 +18,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -65,8 +66,8 @@ class Scripted extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -210,7 +211,7 @@ test('readPassStatus reads the latest passes of several connections as one pass,
   );
   assert.deepEqual(
     failed.streams.map(
-      ({ lastCompletedAt, lastSucceededAt, currentAsOf, ...outcome }) => ({
+      ({ lastCompletedAt, lastSucceededAt, currency, ...outcome }) => ({
         ...outcome,
         loaded: lastSucceededAt !== null,
       }),
@@ -335,7 +336,7 @@ test('a stream reads when its newest ended attempt ended, so a first try that ru
   const loaded = await readPassStatus(url);
 
   const notes = { connection: 'notes', stream: 'notes' };
-  const never = { lastSucceededAt: null, currentAsOf: null };
+  const never = { lastSucceededAt: null, currency: null };
   assert.equal(failed.pass?.state, 'failed');
   assert.equal(loaded.pass?.state, 'succeeded');
   assert.deepEqual(
@@ -374,7 +375,7 @@ test('a stream reads when its newest ended attempt ended, so a first try that ru
           state: 'succeeded',
           error: null,
           lastSucceededAt: loaded.pass.completedAt,
-          currentAsOf: loaded.pass.startedAt,
+          currency: { kind: 'live', asOf: loaded.pass.startedAt },
           lastCompletedAt: loaded.pass.completedAt,
         },
       ],

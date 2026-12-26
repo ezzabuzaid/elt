@@ -9,11 +9,13 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import {
   SlackDesktopStore,
   StoreUnavailableError,
+  slackApp,
 } from '@eltjs/sdk-slack-desktop';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
@@ -143,8 +145,17 @@ export class SlackDesktopSource extends Source<SlackDesktopScan> {
   // Slack saves its state when its window is hidden or closed, when it
   // loses the network, and about once an hour while the window stays
   // visible, so the store is current only as of its last save.
-  override async currentAsOf(): Promise<Date> {
-    return this.#store.lastWrite();
+  override async upstream(): Promise<Upstream> {
+    // Asked first, so what Slack saves as it quits is in its last write.
+    const running = await slackApp.running();
+    const at = this.#store.lastWrite();
+    return running
+      ? { kind: 'periodic', at }
+      : {
+          kind: 'stopped',
+          at,
+          writer: { id: slackApp.id, name: slackApp.name },
+        };
   }
 
   // The app saves one record for all of a workspace, so a save wakes every

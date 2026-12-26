@@ -16,6 +16,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 
@@ -91,8 +92,8 @@ export class DirectorySource extends Source {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // A file can go away between its listing and its read, and the next listing

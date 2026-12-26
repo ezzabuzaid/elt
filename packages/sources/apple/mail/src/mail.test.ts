@@ -69,6 +69,7 @@ import { AccountsStore, accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import {
   MailStore,
   StoreUnavailableError,
+  mailApp,
   mailDirectory,
 } from '@eltjs/sdk-apple-mail';
 import { ImageFormat } from '@eltjs/source-apple-macos/image-format';
@@ -3457,7 +3458,11 @@ test('this Mac’s Mail accounts and SMTP servers read from the Accounts store w
     ]);
 });
 
-test('a Mail watch makes no pass while Mail and the Accounts store hold still, and keeps every stream current only as of the last write of the index', async (t) => {
+test('while Mail is closed, a Mail watch makes no pass while the index and the Accounts store hold still, and keeps every stream current only as of the last write of the index', async (t) => {
+  if (await mailApp.running()) {
+    t.skip('Mail runs');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-mail-current-');
   const store = await fixture(join(dir.path, 'Mail'));
   // Mail holds its index, and so its WAL, open the whole time; a first reader
@@ -3527,6 +3532,12 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
   });
   try {
     await watching.next();
+    // The pass recorded what the source answers too, so from here a row is of
+    // a check.
+    {
+      using database = open(data);
+      database.exec('DELETE FROM _elt_stream_upstreams');
+    }
     using out = open(data, { readOnly: true });
     // A pass that a check starts would come here.
     const after = watching.next();
@@ -3540,7 +3551,8 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
     await waitFor(
       () => {
         assert.notEqual(
-          out.prepare('SELECT count(*) AS n FROM _elt_stream_checks').get()?.n,
+          out.prepare('SELECT count(*) AS n FROM _elt_stream_upstreams').get()
+            ?.n,
           0,
           'the watch recorded no check',
         );

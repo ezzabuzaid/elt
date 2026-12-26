@@ -23,6 +23,7 @@ import {
   type SourceMessage,
   Stream,
   TargetOwnedError,
+  type Upstream,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -111,7 +112,7 @@ class Notes extends Source {
     sourceDefinedCursor: true,
   });
   protected readonly catalog = new Catalog([this.stream]);
-  upstream: { n: number; text: string }[] = [];
+  held: { n: number; text: string }[] = [];
   readonly states: unknown[] = [];
   // What a read waits for after it reads its state, before its first note.
   waits = async () => {};
@@ -120,8 +121,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -140,7 +141,7 @@ class Notes extends Source {
     await this.waits();
     const after =
       state instanceof Object && 'after' in state ? Number(state.after) : 0;
-    const read = this.upstream.filter(({ n }) => n > after);
+    const read = this.held.filter(({ n }) => n > after);
     for (const note of read)
       yield { stream: configuration.stream.name, data: note };
     yield {
@@ -185,13 +186,13 @@ test(
     const source = new Notes();
     const { warehouse, pipeline: run } = pipeline(database.login, source);
 
-    source.upstream = [
+    source.held = [
       { n: 1, text: 'first' },
       { n: 2, text: 'second' },
     ];
     await run.run();
     const afterFirst = await warehouse.positions();
-    source.upstream.push({ n: 3, text: 'third ü 😀' });
+    source.held.push({ n: 3, text: 'third ü 😀' });
     await run.run();
     const afterSecond = await warehouse.positions();
     await run.run();
@@ -245,7 +246,7 @@ test(
     await using database = await scratch();
     const source = new Notes();
     const { warehouse, pipeline: run } = pipeline(database.login, source);
-    source.upstream = [{ n: 1, text: 'only' }];
+    source.held = [{ n: 1, text: 'only' }];
 
     await run.run();
 
@@ -279,7 +280,7 @@ test(
     );
     const source = new Notes();
     const { warehouse, pipeline: run } = pipeline(database.login, source);
-    source.upstream = [{ n: 1, text: 'after an open write' }];
+    source.held = [{ n: 1, text: 'after an open write' }];
     const write = await holding(
       database.admin,
       'INSERT INTO dbo.writes DEFAULT VALUES',
@@ -306,7 +307,7 @@ test(
     await using database = await scratch();
     const source = new Notes();
     const { pipeline: run } = pipeline(database.login, source);
-    source.upstream = Array.from({ length: 2500 }, (_, index) => ({
+    source.held = Array.from({ length: 2500 }, (_, index) => ({
       n: index + 1,
       text: `note ${index + 1}`,
     }));
@@ -331,7 +332,7 @@ function notesConnection(
   _login: SqlServerLogin,
 ) {
   const source = new Notes();
-  source.upstream = [{ n: 1, text: `the note of ${name}` }];
+  source.held = [{ n: 1, text: `the note of ${name}` }];
   return {
     source,
     connection: new Connection({
@@ -463,7 +464,7 @@ test(
     const [first] = copies;
     assert.ok(first);
     await run(first);
-    first.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
+    first.source.held.push({ n: 2, text: 'the second note of notes_0' });
     // Each source reads once both passes opened their loads.
     const opened = new Latch();
     const read = new Latch();
@@ -535,9 +536,9 @@ test(
     // After two passes, the first commit of a third expires each commit of the
     // first pass, so its retention deletes the load of the first pass.
     await run(retainer);
-    retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
+    retainer.source.held.push({ n: 2, text: 'the second note of notes_0' });
     await run(retainer);
-    retainer.source.upstream.push({ n: 3, text: 'the third note of notes_0' });
+    retainer.source.held.push({ n: 3, text: 'the third note of notes_0' });
     const opened = new Latch();
     const read = new Latch();
     retainer.source.waits = async () => {
@@ -613,7 +614,11 @@ test(
       const recorded = await Promise.allSettled(
         connections.map((connection) =>
           history.checked(connection, at, async (at) =>
-            streams.map((stream) => ({ stream, at })),
+            streams.map((stream) => ({
+              stream,
+              at,
+              upstream: { kind: 'live' as const },
+            })),
           ),
         ),
       );
@@ -624,13 +629,13 @@ test(
     assert.deepEqual(failures, []);
     assert.deepEqual(
       await admin.query(
-        'SELECT [connector], COUNT(*) AS [streams], MIN([checked_at]) AS [checked_at] FROM _warehouse.stream_checks GROUP BY [connector] ORDER BY [connector]',
+        'SELECT [connector], COUNT(*) AS [streams], MIN([current_as_of]) AS [current_as_of] FROM _warehouse.stream_upstreams GROUP BY [connector] ORDER BY [connector]',
         {},
       ),
       connections.map(({ name }) => ({
         connector: name,
         streams: streams.length,
-        checked_at: minutes.at(-1),
+        current_as_of: minutes.at(-1),
       })),
     );
   },
@@ -671,7 +676,7 @@ test(
       }).run();
     await run(retainer);
     const [first] = await positionsOf(warehouse);
-    retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
+    retainer.source.held.push({ n: 2, text: 'the second note of notes_0' });
     await run(retainer);
     const [, second] = await positionsOf(warehouse);
     if (first === undefined) throw new Error('the load made no position');
@@ -686,7 +691,7 @@ test(
     try {
       await Promise.race([opened.wait(), opening]);
       now += 1500;
-      retainer.source.upstream.push({
+      retainer.source.held.push({
         n: 3,
         text: 'the third note of notes_0',
       });
@@ -789,7 +794,7 @@ test(
       applied: true,
     });
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
 
     await assert.rejects(
       pipeline(database.login, source).pipeline.run(),
@@ -813,7 +818,7 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
     const warehouse = new SqlServerDestination({
       login: { ...database.login, password: 'not the password' },
     });
@@ -857,7 +862,7 @@ test(
   async () => {
     await using database = await scratch();
     const older = new Notes();
-    older.upstream = [{ n: 1, text: 'older' }];
+    older.held = [{ n: 1, text: 'older' }];
     const reading = new Latch();
     const release = new Latch();
     older.waits = async () => {
@@ -872,12 +877,12 @@ test(
       );
     await reading.wait();
     const newer = new Notes();
-    newer.upstream = [{ n: 1, text: 'newer' }];
+    newer.held = [{ n: 1, text: 'newer' }];
     await pipeline(database.login, newer).pipeline.run();
     release.open();
     const failure = await first;
     const after = new Notes();
-    after.upstream = [
+    after.held = [
       { n: 1, text: 'newer' },
       { n: 2, text: 'after' },
     ];
@@ -949,9 +954,9 @@ test(
       return { held: held.wait(), release: () => release.open() };
     };
     const first = new Notes();
-    first.upstream = [{ n: 1, text: 'first' }];
+    first.held = [{ n: 1, text: 'first' }];
     const second = new Notes();
-    second.upstream = [{ n: 1, text: 'second' }];
+    second.held = [{ n: 1, text: 'second' }];
     const firstHeld = holding(first);
     const secondHeld = holding(second);
     const firstRun = run('first', first).run();
@@ -1004,7 +1009,7 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
     const { pipeline: run } = pipeline(database.login, source);
     await run.run();
     // The target's own table refuses the merge's rows, as a constraint of
@@ -1013,7 +1018,7 @@ test(
       `ALTER TABLE _warehouse.raw_notes ADD CONSTRAINT refuse CHECK ([text] <> N'refused')`,
       {},
     );
-    source.upstream.push({ n: 2, text: 'refused' });
+    source.held.push({ n: 2, text: 'refused' });
 
     const failure = await run.run().then(
       () => assert.fail('the merge committed'),
@@ -1052,7 +1057,7 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'kept' }];
+    source.held = [{ n: 1, text: 'kept' }];
     const { warehouse, pipeline: run } = pipeline(database.login, source);
     await run.run();
     const [before] = await positionsOf(warehouse);
@@ -1079,7 +1084,7 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [
+    source.held = [
       { n: 1, text: 'first' },
       { n: 2, text: 'second' },
     ];
@@ -1124,7 +1129,7 @@ test(
     const destination = new SqlServerDestination({ login: database.login });
     const copying = (id: string) => {
       const source = new Notes();
-      source.upstream = [{ n: 1, text: id }];
+      source.held = [{ n: 1, text: id }];
       return new Pipeline({
         clock: globalThis,
         history: new SqlServerSyncHistory({ login: database.login }),
@@ -1179,11 +1184,11 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
     const { pipeline: run } = pipeline(database.login, source);
     await run.run();
     const live = new Notes();
-    live.upstream = [...source.upstream, { n: 2, text: 'second' }];
+    live.held = [...source.held, { n: 2, text: 'second' }];
     const held = new Latch();
     const release = new Latch();
     live.waits = async () => {
@@ -1225,7 +1230,7 @@ test(
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'before the backup' }];
+    source.held = [{ n: 1, text: 'before the backup' }];
     const { warehouse, pipeline: run } = pipeline(database.login, source);
     await run.run();
     const backup = `/var/opt/mssql/data/${database.name}.bak`;
@@ -1233,7 +1238,7 @@ test(
       `BACKUP DATABASE [${database.name}] TO DISK = @backup WITH INIT`,
       { backup },
     );
-    source.upstream.push({ n: 2, text: 'after the backup' });
+    source.held.push({ n: 2, text: 'after the backup' });
     await run.run();
     const [, lost] = await positionsOf(warehouse);
     await using master = new SqlServerDatabase({
@@ -1248,7 +1253,7 @@ test(
       {},
     );
     const restored = new Notes();
-    restored.upstream = [{ n: 3, text: 'after the restore' }];
+    restored.held = [{ n: 3, text: 'after the restore' }];
 
     await pipeline(database.login, restored).pipeline.run();
     const expired = await warehouse.positions(lost);
@@ -1615,7 +1620,7 @@ test(
   async () => {
     await using database = await scratch({ applied: false });
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
     const { pipeline: run } = pipeline(database.login, source);
 
     const refused = await run.run().then(
@@ -1657,7 +1662,7 @@ test(
     await using database = await scratch();
     const { login, admin } = database;
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
     const { pipeline: run } = pipeline(login, source);
     await run.run();
     // What the older version left: a marts.catalog that reads no shapes, here
@@ -1678,7 +1683,7 @@ test(
       ),
       { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: warehouseSchema },
     ).apply(host, { rows: 'keep' });
-    source.upstream.push({ n: 2, text: 'second' });
+    source.held.push({ n: 2, text: 'second' });
 
     const refused = await run.run().then(
       () => assert.fail('the run succeeded'),
@@ -1735,7 +1740,7 @@ test(
     );
     const destination = new SqlServerDestination({ login: database.login });
     const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
+    source.held = [{ n: 1, text: 'first' }];
 
     const refused = await destination
       .load({ clock: globalThis, connection: 'notes' })
