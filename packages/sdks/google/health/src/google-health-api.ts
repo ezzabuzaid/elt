@@ -215,9 +215,8 @@ export class GoogleHealthApi {
   }
 
   /**
-   * An abort cancels both the request in flight and any retry wait. gaxios
-   * wraps a cancelled fetch in a generic error, so the signal's own reason is
-   * rethrown to keep an abort recognizable as one.
+   * An abort cancels both the request in flight and any retry wait, and rejects
+   * with the reason of the signal, also when Google refused just before it.
    */
   async #send(
     method: 'GET' | 'POST',
@@ -236,8 +235,7 @@ export class GoogleHealthApi {
         method,
         url: `${BASE}${path}`,
         ...(data === undefined ? {} : { data }),
-        ...(signal === undefined ? {} : { signal }),
-        retry: true,
+        ...retry,
         retryConfig: {
           ...retry.retryConfig,
           // A retry is one more request of the minute, so it waits for room

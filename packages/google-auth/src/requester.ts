@@ -24,7 +24,10 @@ export interface GoogleRequester {
     // When a failed request is sent again, in the shape of gaxios's
     // `RetryConfig` and without its types, so a stub can read it:
     // `shouldRetry` decides for one failure, and `retryBackoff` is the wait
-    // before the next try.
+    // before the next try. Both get the raw error of the HTTP client, which
+    // shows the access token: do not log it. An error that one of them throws
+    // does not leave, unless it is the reason of `signal`: the request rejects
+    // with a `GoogleClientError` that gives only its name.
     readonly retryConfig?: {
       shouldRetry(error: unknown): boolean;
       retryBackoff(error: unknown): Promise<void>;

@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
 
-import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
+import {
+  CodeChallengeMethod,
+  type Credentials,
+  type OAuth2Client,
+} from 'google-auth-library';
 
 import type { GoogleOAuthCredential } from './credential.ts';
+import { GoogleClientError } from './errors.ts';
+import { GoogleClient } from './google-client.ts';
 import { GoogleAccountGrant, type GoogleGrant } from './grant.ts';
+import { inFixedWords } from './platform/google/google-errors.ts';
 import { GOOGLE_IDENTITY_SCOPES } from './scopes.ts';
 
 /**
@@ -83,7 +90,10 @@ export class GoogleOAuthApp {
     callbackUrl: string,
     flow: PendingGoogleOAuthFlow,
   ): Promise<{ grant: GoogleAccountGrant; idToken: string }> {
-    const callback = new URL(callbackUrl);
+    // The error of `new URL` holds the text it was given, and with it the code.
+    const callback = URL.parse(callbackUrl);
+    if (callback === null)
+      throw new GoogleClientError('The callback of Google is not a URL.');
     const oauthError = callback.searchParams.get('error');
     if (oauthError !== null && oauthError !== '') {
       const detail = callback.searchParams.get('error_description')?.trim();
@@ -92,29 +102,40 @@ export class GoogleOAuthApp {
       );
     }
     if (callback.searchParams.get('state') !== flow.state) {
-      throw new Error('Google authorization returned an invalid state.');
+      throw new GoogleClientError(
+        'Google authorization returned an invalid state.',
+      );
     }
     const code = callback.searchParams.get('code');
     if (code === null || code === '')
-      throw new Error('Google authorization returned no code.');
+      throw new GoogleClientError('Google authorization returned no code.');
 
     const oauth = this.#oauth(flow.redirectUri);
-    const { tokens } = await oauth.getToken({
-      code,
-      codeVerifier: flow.codeVerifier,
-      redirect_uri: flow.redirectUri,
-    });
-    const refreshToken = tokens.refresh_token;
-    const idToken = tokens.id_token;
-    const scope = tokens.scope;
+    // The library gives the body of the answer, which can be `null`.
+    const exchange: { readonly tokens: Credentials | null } =
+      await oauth.getToken({
+        code,
+        codeVerifier: flow.codeVerifier,
+        redirect_uri: flow.redirectUri,
+      });
+    const { tokens } = exchange;
+    const refreshToken = tokens?.refresh_token;
+    const idToken = tokens?.id_token;
+    const scope = tokens?.scope;
     if (!hasText(refreshToken) || !hasText(idToken) || !hasText(scope)) {
-      throw new Error('Google did not return durable authorization.');
+      throw new GoogleClientError(
+        'Google did not return durable authorization.',
+      );
     }
-    const identity = (
-      await oauth.verifyIdToken({ audience: this.#clientId, idToken })
-    ).getPayload();
+    const ticket = await oauth.verifyIdToken({
+      audience: this.#clientId,
+      idToken,
+    });
+    const identity = ticket.getPayload();
     if (!hasText(identity?.sub) || !hasText(identity.email)) {
-      throw new Error('Google did not return the authorized account identity.');
+      throw new GoogleClientError(
+        'Google did not return the authorized account identity.',
+      );
     }
 
     return {
@@ -148,7 +169,7 @@ export class GoogleOAuthApp {
     onRotated?: (rotated: GoogleOAuthCredential) => void,
   ): OAuth2Client {
     let { credential } = grant;
-    const oauth = new OAuth2Client({
+    const oauth = new GoogleClient({
       clientId: credential.clientId,
       clientSecret: this.#clientSecret,
     });
@@ -157,7 +178,7 @@ export class GoogleOAuthApp {
         readonly access_token: string;
         readonly expires_in: number;
         readonly refresh_token?: string;
-      }>({
+      } | null>({
         data: new URLSearchParams({
           client_id: credential.clientId,
           client_secret: this.#clientSecret,
@@ -171,14 +192,23 @@ export class GoogleOAuthApp {
         url: oauth.endpoints.oauth2TokenUrl.toString(),
       });
       if (
-        hasText(data.refresh_token) &&
+        hasText(data?.refresh_token) &&
         data.refresh_token !== credential.refreshToken
       ) {
         credential = { ...credential, refreshToken: data.refresh_token };
         onRotated?.(credential);
       }
+      if (!hasText(data?.access_token))
+        throw new GoogleClientError(
+          'Google answered the refresh without an access token.',
+        );
+      const { access_token } = data;
+      inFixedWords(
+        () => new Headers({ authorization: access_token }),
+        'Google answered the refresh with an access token that cannot be sent in a header.',
+      );
       return {
-        access_token: data.access_token,
+        access_token,
         // google-auth-library compares expiry_date with its own Date.now(),
         // so only the real clock gives an expiry it reads right; no caller
         // has another correct value.
@@ -195,14 +225,14 @@ export class GoogleOAuthApp {
   }
 
   async revoke(grant: GoogleGrant): Promise<void> {
-    await new OAuth2Client({
+    await new GoogleClient({
       clientId: grant.credential.clientId,
       clientSecret: this.#clientSecret,
     }).revokeToken(grant.credential.refreshToken);
   }
 
   #oauth(redirectUri: string): OAuth2Client {
-    return new OAuth2Client({
+    return new GoogleClient({
       clientId: this.#clientId,
       clientSecret: this.#clientSecret,
       redirectUri,

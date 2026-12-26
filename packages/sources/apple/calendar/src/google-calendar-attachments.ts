@@ -71,7 +71,9 @@ export function googleCalendarAttachments(
       await writeFile(path, bytes);
       return true;
     } catch (error) {
-      // gaxios rejects an aborted request with its own error, not the reason.
+      // The error of a stopped read is the reason of the signal, whatever the
+      // requester gave: Google can refuse just before the abort, and a write of
+      // the file can fail after it.
       signal?.throwIfAborted();
       const status = statusOf(error);
       const reasons = reasonsOf(error);

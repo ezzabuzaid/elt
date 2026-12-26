@@ -47,7 +47,11 @@ import {
   type SQLiteTable,
   warehouse,
 } from '@eltjs/elt-sqlite';
-import { GaxiosError, type GoogleRequester } from '@eltjs/google-auth';
+import {
+  GoogleRefusalError,
+  type GoogleRequester,
+  GoogleUnreachableError,
+} from '@eltjs/google-auth';
 import {
   type AccountDocument,
   type AlarmDocument,
@@ -2826,62 +2830,45 @@ test('Calendar incremental attachment copies fetch only new attachments and dele
 type GoogleCall = { url: string; headers?: Readonly<Record<string, string>> };
 
 // Plays Google's APIs at the requester seam and records each request. A
-// download asks for a stream, so it gets the bytes of the reply as one, and a
-// refusal in the shape gaxios gives a streamed request.
+// download asks for a stream, so it gets the bytes of the reply as one.
 function googleRecorder(reply: (call: GoogleCall) => unknown) {
   const calls: GoogleCall[] = [];
   const requester: GoogleRequester = {
     async request({ url, headers, responseType }) {
       const call: GoogleCall = { url, ...(headers ? { headers } : {}) };
       calls.push(call);
-      if (responseType !== 'stream') return { data: reply(call) };
-      try {
-        const data = reply(call);
-        return {
-          data:
-            data instanceof ArrayBuffer
-              ? Readable.from([new Uint8Array(data)])
-              : data,
-        };
-      } catch (error) {
-        throw error instanceof GaxiosError ? streamed(error) : error;
-      }
+      const data = reply(call);
+      return {
+        data:
+          responseType === 'stream' && data instanceof ArrayBuffer
+            ? Readable.from([new Uint8Array(data)])
+            : data,
+      };
     },
   };
   return { calls, requester };
 }
 
-const googleConfig = () => ({
-  url: new URL('https://www.googleapis.com/'),
-  headers: new Headers(),
-});
-
-// Built as gaxios builds one: from a response whose body it has already read
-// into `data`. GaxiosError drops `data` from a response with an unread body.
-function googleError(status: number, data: unknown = {}) {
-  const config = googleConfig();
-  const response = new Response(JSON.stringify(data), { status });
-  void response.text();
-  return new GaxiosError(
-    `Request failed with status code ${status}`,
-    config,
-    Object.assign(response, { config, data }),
-  );
-}
-
-// The same refusal as gaxios gives it for a streamed request: it reads the
-// body as text, and the text is the message of the error and its `data`.
-function streamed(error: GaxiosError) {
-  const config = { ...googleConfig(), responseType: 'stream' } as const;
-  const data = JSON.stringify(error.response?.data);
-  return new GaxiosError(
-    data,
-    config,
-    Object.assign(new Response(null, { status: error.status }), {
-      config,
-      data,
-    }),
-  );
+// The error of the real requester when Google refuses a request. Without a text
+// of Google the message is the status.
+function googleRefusal(
+  status: number,
+  {
+    message = `Google answered ${status}.`,
+    reasons = [],
+    code,
+  }: {
+    readonly message?: string;
+    readonly reasons?: readonly string[];
+    readonly code?: string;
+  } = {},
+) {
+  return new GoogleRefusalError(message, {
+    attempts: 1,
+    code,
+    reasons,
+    status,
+  });
 }
 
 // One Calendar item whose ATTACH lines point into Google, as Calendar stores
@@ -2965,10 +2952,8 @@ test('Calendar attachments download Drive files and Gmail parts, and report unre
     if (url.includes('/files/doc/export?mimeType=application%2Fpdf'))
       return pdf;
     if (url.includes('/files/private'))
-      throw googleError(403, {
-        error: { errors: [{ reason: 'forbidden' }] },
-      });
-    if (url.includes('/files/gone')) throw googleError(404);
+      throw googleRefusal(403, { reasons: ['forbidden'] });
+    if (url.includes('/files/gone')) throw googleRefusal(404);
     if (url.includes('/messages/m1?format=full'))
       return {
         id: 'm1',
@@ -2986,7 +2971,7 @@ test('Calendar attachments download Drive files and Gmail parts, and report unre
       };
     if (url.includes('/messages/m1/attachments/att-1'))
       return { data: Buffer.from('mail bytes').toString('base64url') };
-    if (url.includes('/messages/t1?format=full')) throw googleError(404);
+    if (url.includes('/messages/t1?format=full')) throw googleRefusal(404);
     if (url.includes('/threads/t1?format=full'))
       return {
         messages: [
@@ -3137,25 +3122,21 @@ test('Calendar attachment downloads fail on a disabled API, a missing scope or a
   for (const [index, [error, message, failureType]] of (
     [
       [
-        googleError(403, {
-          error: { errors: [{ reason: 'accessNotConfigured' }] },
-        }),
+        googleRefusal(403, { reasons: ['accessNotConfigured'] }),
         /403 \(accessNotConfigured\).*drive\.google\.com\/file\/d\/abc\/view/,
         'config',
       ],
       [
-        googleError(403, {
-          error: {
-            status: 'PERMISSION_DENIED',
-            message: 'Request had insufficient authentication scopes.',
-            details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
-          },
+        googleRefusal(403, {
+          code: 'PERMISSION_DENIED',
+          message: 'Request had insufficient authentication scopes.',
+          reasons: ['ACCESS_TOKEN_SCOPE_INSUFFICIENT'],
         }),
         /403 \(ACCESS_TOKEN_SCOPE_INSUFFICIENT\).*drive\.google\.com\/file\/d\/abc\/view: Request had insufficient authentication scopes\./,
         'config',
       ],
       [
-        googleError(500),
+        googleRefusal(500),
         /500.*drive\.google\.com\/file\/d\/abc\/view/,
         'system',
       ],
@@ -3194,7 +3175,7 @@ test('a rate-limited Drive download rejects instead of loading no file', async (
   await using scratch = await new TemporaryFiles().directory('gcal-rate-');
   for (const reason of ['userRateLimitExceeded', 'rateLimitExceeded']) {
     const { requester } = googleRecorder(() => {
-      throw googleError(403, { error: { errors: [{ reason }] } });
+      throw googleRefusal(403, { reasons: [reason] });
     });
     await assert.rejects(
       googleAttachmentFiles(
@@ -3221,18 +3202,9 @@ test('a Drive file whose owner turned off downloads loads with no file, and the 
     if (url.includes('/files/recording?fields'))
       return { mimeType: 'video/mp4' };
     if (url.includes('/files/recording?alt=media'))
-      throw googleError(403, {
-        error: {
-          errors: [
-            {
-              domain: 'global',
-              reason: 'cannotDownloadFile',
-              message: 'This file cannot be downloaded by the user.',
-            },
-          ],
-          code: 403,
-          message: 'This file cannot be downloaded by the user.',
-        },
+      throw googleRefusal(403, {
+        message: 'This file cannot be downloaded by the user.',
+        reasons: ['cannotDownloadFile'],
       });
     if (url.includes('/files/image?fields')) return { mimeType: 'image/png' };
     if (url.includes('/files/image?alt=media')) return png;
@@ -3299,8 +3271,8 @@ test('a Drive shortcut downloads its target, and a link-shared file sends its re
 
 // Google behind a local server that answers the paths given and never answers
 // any other, as a request the network stalls. The requester sends each Google
-// URL there through Node's fetch and fails as gaxios fails: a request that
-// gets no response rejects with a GaxiosError whose cause is fetch's error.
+// URL there through Node's fetch and fails as the real one does: with the
+// reason of the signal that stopped the request, or a GoogleUnreachableError.
 type GoogleAnswer = { readonly status: number; readonly body: unknown };
 
 async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
@@ -3327,10 +3299,14 @@ async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
         signal,
         headers,
       }).catch((error: unknown) => {
-        throw new GaxiosError(String(error), googleConfig(), undefined, error);
+        signal?.throwIfAborted();
+        throw new GoogleUnreachableError(new URL(url).host, {
+          attempts: 1,
+          code: String(error),
+        });
       });
       const body: unknown = await response.json();
-      if (!response.ok) throw googleError(response.status, body);
+      if (!response.ok) throw googleRefusal(response.status);
       return { data: body };
     },
   };

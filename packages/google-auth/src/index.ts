@@ -9,7 +9,13 @@ export * from './grant-opener.ts';
 export * from './grant-session.ts';
 export * from './grant-store.ts';
 export * from './grant-vault.ts';
-export * from './platform/google/google-errors.ts';
+export {
+  GaxiosError,
+  attemptsOf,
+  messageOf,
+  reasonsOf,
+  statusOf,
+} from './platform/google/google-errors.ts';
 export * from './platform/google/google-session.ts';
 export { GrantFiles } from './platform/google/grant-files.ts';
 export {
@@ -20,5 +26,5 @@ export {
 export { openBrowser } from './platform/google/open-browser.ts';
 export * from './rate-limit.ts';
 export * from './requester.ts';
-export { attemptsOf, googleRetry } from './retry.ts';
+export { googleRetry } from './retry.ts';
 export * from './scopes.ts';

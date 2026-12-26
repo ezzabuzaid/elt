@@ -8,6 +8,7 @@ import type {
   GoogleActiveGrantPointer,
   GoogleGrantVaultStore,
 } from '../../grant-store.ts';
+import { parsed } from './google-errors.ts';
 
 /**
  * Grants as owner-only JSON files under one directory, the same posture gcloud
@@ -24,12 +25,17 @@ export class GrantFiles implements GoogleGrantVaultStore {
   }
 
   async read(ref: string): Promise<unknown> {
+    let text: string;
     try {
-      return JSON.parse(await readFile(this.#path(ref), 'utf8'));
+      text = await readFile(this.#path(ref), 'utf8');
     } catch (error) {
       if (isErrno(error, 'ENOENT')) return undefined;
       throw error;
     }
+    const value = parsed(text);
+    if (value === undefined)
+      throw new Error(`The stored Google grant is not JSON: ${ref}`);
+    return value;
   }
 
   async write(

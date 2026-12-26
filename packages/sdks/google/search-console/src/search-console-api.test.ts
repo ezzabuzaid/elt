@@ -6,7 +6,11 @@ import { test } from '@zukhruf/parameterized-test';
 import { Msw } from '@zukhruf/testing/msw';
 import { http } from 'msw';
 
-import { GaxiosError, GoogleGrant, GoogleOAuthApp } from '@eltjs/google-auth';
+import {
+  GoogleGrant,
+  GoogleOAuthApp,
+  GoogleRefusalError,
+} from '@eltjs/google-auth';
 
 import { SearchConsoleApi, SearchConsoleQuotaError } from './index.ts';
 
@@ -208,7 +212,7 @@ test('a rate-limit 403 is retried but a scope 403 is not', async () => {
   assert.deepEqual(await api.sites({ clock: globalThis }), { siteEntry: [] });
   assert.equal(searchConsole.calls.length, 2);
   await assert.rejects(api.sites({ clock: globalThis }), (error: unknown) => {
-    assert.ok(error instanceof GaxiosError);
+    assert.ok(error instanceof GoogleRefusalError);
     assert.equal(error.status, 403);
     assert.equal(
       error.message,
@@ -242,7 +246,7 @@ test('a server error is retried, and one that persists passes through as Google 
   assert.equal(searchConsole.calls.length, 2);
   failing = true;
   await assert.rejects(api.sites({ clock: globalThis }), (error: unknown) => {
-    assert.ok(error instanceof GaxiosError);
+    assert.ok(error instanceof GoogleRefusalError);
     assert.equal(error.status, 500);
     assert.equal(error.message, 'Internal error encountered.');
     return true;
