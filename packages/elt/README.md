@@ -1521,13 +1521,14 @@ const recorded = new Pipeline({
 
 Each pass publishes what it does on `node:diagnostics_channel` channels, as Node asks a module to do (`doc/api/diagnostics_channel.md`) and as Got and undici do for their requests. To show passes while they run, for example in a terminal, subscribe to `passChannels`:
 
-| Channel                                           | Message          | When                                                                                                                                                                                         |
-| ------------------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `passChannels.start` (`elt:pass.start`)           | `PassStarted`    | The history recorded the start of the pass, or could not record it. A `PassUnrecorded` then follows at once.                                                                                 |
-| `passChannels.progress` (`elt:copy.progress`)     | `CopyProgress`   | A copy changed: its `status` (`running`, then one time `complete` or `incomplete`), and the records and deletions that the source `emitted` and that the destination `committed` until then. |
-| `passChannels.finish` (`elt:pass.finish`)         | `PassFinished`   | The history recorded the `outcomes` of the pass.                                                                                                                                             |
-| `passChannels.unrecorded` (`elt:pass.unrecorded`) | `PassUnrecorded` | The pass ended, and the history has no record of that end. Its `end` tells how.                                                                                                              |
-| `passChannels.failure` (`elt:pass.failure`)       | `PassFailed`     | The history recorded why a connection gave no pass, with its `error` and `failureType`.                                                                                                      |
+| Channel                                           | Message           | When                                                                                                                                                                                                      |
+| ------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `passChannels.start` (`elt:pass.start`)           | `PassStarted`     | The history recorded the start of the pass, or could not record it. A `PassUnrecorded` then follows at once.                                                                                              |
+| `passChannels.progress` (`elt:copy.progress`)     | `CopyProgress`    | A copy changed: its `status` (`running`, then one time `complete` or `incomplete`), and the records and deletions that the source `emitted` and that the destination `committed` until then.              |
+| `passChannels.finish` (`elt:pass.finish`)         | `PassFinished`    | The history recorded the `outcomes` of the pass.                                                                                                                                                          |
+| `passChannels.unrecorded` (`elt:pass.unrecorded`) | `PassUnrecorded`  | The pass ended, and the history has no record of that end. Its `end` tells how.                                                                                                                           |
+| `passChannels.failure` (`elt:pass.failure`)       | `PassFailed`      | The history recorded why a connection gave no pass, with its `error` and `failureType`.                                                                                                                   |
+| `passChannels.upstream` (`elt:stream.upstream`)   | `UpstreamChanged` | The history recorded an answer about the [upstream](#how-current-a-stream-is) of a stream that is not the last one that this pipeline recorded. `upstreams` holds only the streams that changed, by name. |
 
 ```ts
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1552,6 +1553,10 @@ await scope.run('mail', () => pipeline.run());
   - `read`: the pass ran, and `outcomes` holds what each copy committed, but the history could not record them. `error` and `failureType` are as for `unread`.
   - `broken`: the pass itself threw `error`, such as from a source whose `failureType()` throws. The end has no outcomes. Each copy that was still open first published its last `CopyProgress`, which is `incomplete`.
 - A `PassFailed` ends no pass: its connection started none.
+- An `UpstreamChanged` ends no pass. It comes after the `PassFinished` of the pass that recorded the answer, or from a check of a watch, with no pass. One message holds all the changed streams of a connection, and the first answer of a stream is a change ([ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md)):
+  - An answer that repeats gives no message. A `live` answer has no time, so it repeats. A `periodic` or a `stopped` one changes when its `at` moves.
+  - An answer that the history could not record gives no message, and the next recorded answer is the change.
+  - The history records a check at most one time each minute, so an app that opens or closes shows after about a minute.
 - Each message has its `connection`. A host that runs several pipelines in one process tells its own passes by their async context: it runs each in an `AsyncLocalStorage`, because Node calls a subscriber in the async context of the publisher.
 - The pass runs in the stores that subscribers bind to `passChannels.start` (`passChannels.start.bindStore(store)`): the pipeline starts the pass with `runStores`. Thus a subscriber's `store.getStore()` gives the pass's `PassStarted` in every message that the pass publishes, as the crawls of the pass publish theirs. An OpenTelemetry subscriber uses it to make a crawl's span a child of its pass's span.
 - The pipeline does not wait for a subscriber. A subscriber that throws does not stop the pass, but Node reports the error as an uncaught exception, so a subscriber catches its own errors.
@@ -1599,7 +1604,7 @@ A source also tells what it knows of the writer of the upstream of each stream, 
 - `{ kind: 'live' }` means that the upstream is current each time that the source reads it: the app that writes it runs, the system fills it, or the source reads the service. Each source gives its answer. None inherits it.
 - `{ kind: 'periodic', at }` means that the upstream is written or fetched only at times, and is current only as of the last one.
 - `{ kind: 'stopped', at, writer }` means that only one app writes the upstream, and that app does not run. `writer` is its identifier and its name. `at` is when it last wrote any store of its own: it ran then, so its other stores were current then too.
-- The pipeline asks before each pass and for each check that it records. The history keeps the newest answer, also when the stream did not load, and shows it in `upstream`, `writer_id` and `writer_name` of `stream_status`.
+- The pipeline asks before each pass and for each check that it records. The history keeps the last recorded answer, also when the stream did not load, and shows it in `upstream`, `writer_id` and `writer_name` of `stream_status`.
 - The pass or the check makes a stream current as of no later time than `at`. `current_as_of` never goes back: a stream that was current as of today stays so when its app closes, though the app last wrote a week ago.
 - A copy whose source cannot tell fails with that error and is not read. The other copies of the pass load.
 - Airbyte has no such statement. Its "Data fresh as of" is the time when its last sync ended.

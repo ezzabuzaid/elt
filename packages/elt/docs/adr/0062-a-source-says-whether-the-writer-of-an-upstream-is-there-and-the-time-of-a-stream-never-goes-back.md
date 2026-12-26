@@ -40,6 +40,13 @@ Decision-makers: Ezz approved the design on 2026-12-25.
 - `stream_status` shows `upstream`, `writer_id` and `writer_name`. `sync_status` does not: it would need a rule that selects one app of a connection. Its `current_as_of` stays the oldest of the streams, and NULL until each one loaded ([ADR 0055](./0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md)).
 - `readPassStatus` gives each stream a `currency`: the `kind`, `asOf`, and the `writer` of a stopped one. It is null until the stream loaded. A `live` one has a time here, and not in the answer of the source, because it can be old: with no watch, it was live only as of the last check or pass.
 
+**A pipeline publishes a changed answer**, as `UpstreamChanged { connection, upstreams }` on `passChannels.upstream` (`elt:stream.upstream`):
+
+- It comes after the history recorded a pass or a check, so a subscriber that reads the history finds the answer. `upstreams` holds only the streams whose answer is not deeply equal to the last one that this pipeline recorded. The first answer is a change.
+- After a pass, it follows the one end of the pass ([ADR 0056](./0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md)), and is no end itself.
+- A pass or a check that the history could not record publishes none. The next recorded answer is then still the change.
+- It adds no timer and no question to a source: it uses the answers that the history records.
+
 ## Precedents
 
 - **Flink** keeps two facts: a watermark, and a status `IDLE` or `ACTIVE` for an input that stopped. The watermark only goes forward (`CombinedWatermarkStatus`).
@@ -70,5 +77,5 @@ Decision-makers: Ezz approved the design on 2026-12-25.
   - `rows: 'replace'` also empties `extraction_coverage`, so `stream_status` has no row until the next pass.
 
 - The rule is in one place: `checkedUpstream` and `passUpstreams` of elt make the rows, and each history keeps the later time in its own SQL.
-- A watch asks the source only for a check that it records, at most one time each minute. An app that opens or closes thus shows after about a minute.
+- A watch asks the source only for a check that it records, at most one time each minute. An app that opens or closes thus shows after about a minute, also in `UpstreamChanged`.
 - A stream that the source reads again from the start, after a clear, keeps the time of its last load until the next load.

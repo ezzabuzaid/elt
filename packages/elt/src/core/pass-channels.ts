@@ -4,6 +4,7 @@ import type { Connection } from './connection.ts';
 import type { Copy, CopyOutcome } from './copy.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
+import type { Upstream } from './upstream.ts';
 import type { WriteCount } from './writer.ts';
 
 // What each pass publishes while it runs, on node:diagnostics_channel
@@ -15,13 +16,16 @@ import type { WriteCount } from './writer.ts';
 // passes tells its own by running them in an AsyncLocalStorage, as Node calls
 // a subscriber in the async context of the publisher. Each start is followed by
 // exactly one end, a finish or an unrecorded, as Node's TracingChannel always
-// produces an end for its start (ADR 0056).
+// produces an end for its start (ADR 0056). An upstream message is no end: it
+// follows the end of a pass, or comes from a check of a watch, with no pass
+// (ADR 0062).
 export const passChannels = {
   start: channel('elt:pass.start'),
   progress: channel('elt:copy.progress'),
   finish: channel('elt:pass.finish'),
   unrecorded: channel('elt:pass.unrecorded'),
   failure: channel('elt:pass.failure'),
+  upstream: channel('elt:stream.upstream'),
 };
 
 /**
@@ -124,5 +128,23 @@ export class PassFailed {
     this.connection = connection;
     this.error = error;
     this.failureType = failureType;
+  }
+}
+
+/**
+ * What the source answers of the upstream of some streams changed, once the
+ * sync history recorded it with a pass or a check. upstreams holds only the
+ * streams whose answer is not the last one that this pipeline recorded, by the
+ * name of the stream; the first answer of a stream is a change.
+ */
+export class UpstreamChanged {
+  readonly connection: Connection<DestinationTarget>;
+  readonly upstreams: ReadonlyMap<string, Upstream>;
+  constructor(
+    connection: Connection<DestinationTarget>,
+    upstreams: ReadonlyMap<string, Upstream>,
+  ) {
+    this.connection = connection;
+    this.upstreams = upstreams;
   }
 }

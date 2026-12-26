@@ -249,7 +249,7 @@ When a stream last agreed with its upstream: the start of its last successful pa
 _Avoid_: Freshness, last sync, updated at
 
 **Live, periodic, stopped**:
-What a source knows of the writer of an upstream, of the type `Upstream`. A live upstream is current at each read. A periodic one is written or fetched only at times. A stopped one is written only by an app that does not run, and the answer names that app. The sync history keeps the last recorded answer of each stream.
+What a source knows of the writer of an upstream, of the type `Upstream`. A live upstream is current at each read. A periodic one is written or fetched only at times. A stopped one is written only by an app that does not run, and the answer names that app. The sync history keeps the last recorded answer of each stream, and the pass channels publish a changed one as an `UpstreamChanged` ([ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md)).
 _Avoid_: Idle, offline, paused (a pipeline pauses, an app stops)
 
 **Sync history**:

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   Backoff,
   Cond,
@@ -49,6 +51,7 @@ import {
   PassFinished,
   PassStarted,
   PassUnrecorded,
+  UpstreamChanged,
   passChannels,
 } from './pass-channels.ts';
 import { RaisedFailure, raisedFrom } from './raised-failure.ts';
@@ -176,7 +179,12 @@ type UnrecordedPass<Target extends DestinationTarget> = {
 type Ended<Target extends DestinationTarget> = {
   readonly escalated: EscalatedFailure | undefined;
 } & (
-  | { readonly heard: PassFinished; readonly result: Pass<Target> }
+  | {
+      readonly heard: PassFinished;
+      readonly result: Pass<Target>;
+      // What the history recorded of the upstreams, by the name of the stream.
+      readonly upstreams: ReadonlyMap<string, Upstream>;
+    }
   | { readonly heard: PassUnrecorded; readonly result: UnrecordedPass<Target> }
 );
 
@@ -227,6 +235,9 @@ export class Pipeline<Target extends DestinationTarget> {
   readonly #copies: readonly ConnectionCopy<Target>[];
   readonly #clock: PipelineClock;
   readonly #admission: SemaphoreSlim;
+  // The last answer of each stream's upstream that this pipeline recorded, by
+  // connection and the name of the stream.
+  readonly #upstreams = new Map<Connection<Target>, Map<string, Upstream>>();
 
   constructor({
     connections,
@@ -732,11 +743,21 @@ export class Pipeline<Target extends DestinationTarget> {
                 : [];
             });
             // A check that the history could not record for a system
-            // reason is skipped: the next check it records says as much.
+            // reason is skipped: the next check it records says as much. The
+            // history asks for the answers only when it records them, so a
+            // check that its limit skips gives none.
             if (current.length > 0)
               try {
-                await this.history.checked(connection, at, () =>
-                  checked(connection.source, current),
+                let checks: readonly StreamCheck[] = [];
+                await this.history.checked(connection, at, async () => {
+                  checks = await checked(connection.source, current);
+                  return checks;
+                });
+                this.#recorded(
+                  connection,
+                  new Map(
+                    checks.map(({ stream, upstream }) => [stream, upstream]),
+                  ),
                 );
               } catch (error) {
                 if (this.history.failureType(error) === 'config') {
@@ -1067,8 +1088,10 @@ export class Pipeline<Target extends DestinationTarget> {
           throw error;
         }
         const { heard, result, escalated } = ended;
-        if (heard instanceof PassFinished) passChannels.finish.publish(heard);
-        else passChannels.unrecorded.publish(heard);
+        if ('upstreams' in ended) {
+          passChannels.finish.publish(heard);
+          this.#recorded(connection, ended.upstreams);
+        } else passChannels.unrecorded.publish(heard);
         // Its outcomes, which the end holds, show the copies that it stopped as
         // cancelled.
         if (escalated !== undefined) throw escalated;
@@ -1160,18 +1183,15 @@ export class Pipeline<Target extends DestinationTarget> {
         cancelled: false,
       })),
     ]);
+    const upstreams = new Map(
+      asked.flatMap((answer) =>
+        'upstream' in answer
+          ? [[answer.configured.copy.from.name, answer.upstream]]
+          : [],
+      ),
+    );
     try {
-      await record.finish(
-        outcomes,
-        new Map(
-          asked.flatMap((answer) =>
-            'upstream' in answer
-              ? [[answer.configured.copy.from.name, answer.upstream]]
-              : [],
-          ),
-        ),
-        this.#now(),
-      );
+      await record.finish(outcomes, upstreams, this.#now());
     } catch (error) {
       // The copies committed once each, and the attempt stays running until
       // the history records it as failed, when it can (ADR 0056).
@@ -1189,8 +1209,30 @@ export class Pipeline<Target extends DestinationTarget> {
     return {
       heard: new PassFinished(connection, outcomes),
       result: Object.freeze({ kind: 'pass', connection, outcomes }),
+      upstreams,
       escalated,
     };
+  }
+
+  // Publishes which of the answers that the history just recorded differ from
+  // the last ones that this pipeline recorded, in one message, and nothing when
+  // none does (ADR 0062).
+  #recorded(
+    connection: Connection<Target>,
+    upstreams: ReadonlyMap<string, Upstream>,
+  ): void {
+    const last = this.#upstreams.getOrInsertComputed(
+      connection,
+      () => new Map(),
+    );
+    const changed = new Map(
+      [...upstreams].filter(
+        ([stream, upstream]) => !isDeepStrictEqual(last.get(stream), upstream),
+      ),
+    );
+    if (changed.size === 0) return;
+    for (const [stream, upstream] of changed) last.set(stream, upstream);
+    passChannels.upstream.publish(new UpstreamChanged(connection, changed));
   }
 
   // The failure type of what the history threw, for the end of a pass that it

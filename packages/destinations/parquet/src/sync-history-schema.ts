@@ -18,8 +18,8 @@ const status = `"status" TEXT NOT NULL DEFAULT 'running' CHECK ("status" IN ('ru
 const copied = `(SELECT k."connector", s."value" AS "stream" FROM ${connectionStreams} k, json_each(k."streams") s)`;
 
 // Records what a source answered of a stream's upstream, a RecordedUpstream of
-// a connector: current_as_of never goes back, and the rest follows the newest
-// answer. max is NULL when one of its arguments is.
+// a connector: current_as_of never goes back, and the rest is the last
+// recorded answer. max is NULL when one of its arguments is.
 export const recordUpstream = `INSERT INTO ${streamUpstreams} ("connector", "stream", "current_as_of", "upstream", "writer_id", "writer_name")
       VALUES (:connector, :stream, :current_as_of, :upstream, :writer_id, :writer_name)
       ON CONFLICT DO UPDATE SET
