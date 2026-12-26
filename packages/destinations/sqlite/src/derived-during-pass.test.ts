@@ -467,6 +467,7 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
     override async reads(): Promise<Reads<SQLiteTable>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -649,7 +650,7 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
           ['after_count', 'current', null],
           ['before_count', 'current', null],
           ['broken', 'failed', 'no such table: extras'],
-          ['reads_broken', 'waiting', null],
+          ['reads_broken', 'skipped', null],
         ]);
         assert.deepEqual(
           events.toSorted(byText),
@@ -701,7 +702,7 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
       ['after_count', 'current', null],
       ['before_count', 'current', null],
       ['broken', 'failed', 'no such table: extras'],
-      ['reads_broken', 'waiting', null],
+      ['reads_broken', 'skipped', null],
     ]);
     assert.deepEqual(
       read('SELECT n FROM reads_broken').map(({ n }) => n),

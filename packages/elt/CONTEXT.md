@@ -285,7 +285,7 @@ A derived dataset that a rule computes on write: one output for each key, as a d
 _Avoid_: Cache, index, materialized view
 
 **Composite dataset**:
-One declaration that makes many derived datasets, its members, for one job, for example a vectorizer. The pipeline refreshes the members in order, after the datasets that one of them reads, and a composite fails as one dataset: the first member that fails stops the members after it.
+One declaration that makes many derived datasets, its members, for one job, for example a vectorizer. The pipeline refreshes the members in order, after the datasets that one of them reads, and a composite fails as one dataset: the first member that fails stops the members after it, which are skipped.
 _Avoid_: Group, pipeline (a pipeline holds the copies too), derived dataset (a composite has no refresh of its own)
 
 **Member**:
@@ -296,12 +296,16 @@ _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row o
 The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed.
 _Avoid_: Rebuild, recompute, sync, update
 
+**Skip**:
+The pipeline does not refresh a derived dataset, because a dataset that it reads failed, directly or through other skipped ones. The dataset keeps its data, its derived status names the failed dataset, and it refreshes when that one recovers. It is no dataset failure.
+_Avoid_: Wait (a dataset waits for a relation that is not there yet), fail, pass over (a refresh for a commit passes over a failed dataset)
+
 **Derived status**:
-What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, while a relation that it reads is not there, `refreshing`, `current` or `failed`, with `as_of`, the time that the last refresh which ended began to read, and the counts and the rule of a computed dataset. A dataset is complete when it is current and, for a computed dataset, no row failed and none is pending. The datasets of a store are complete when there is at least one and each one is complete, so a store with nothing built is not complete.
+What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, while a relation that it reads is not there, `refreshing`, `current`, `failed` or `skipped`, with `as_of`, the time that the last refresh which ended began to read, and the counts and the rule of a computed dataset. A dataset is complete when it is current and, for a computed dataset, no row failed and none is pending. The datasets of a store are complete when there is at least one and each one is complete, so a store with nothing built is not complete.
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:
-A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the other datasets still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed.
+A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed.
 _Avoid_: Crash, error (a rule failure is also an error)
 
 **Escalated failure**:

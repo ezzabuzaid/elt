@@ -18,6 +18,7 @@ import {
   inWarehouse,
   postgresSession,
   rawTable,
+  recordSkipped,
   sameDatabase,
   warehouse,
   warehouseSchema,
@@ -108,6 +109,24 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => name,
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+    signal,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'computed',
+      by,
+      clock,
+      signal,
     });
   }
 

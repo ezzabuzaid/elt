@@ -120,7 +120,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       LEFT JOIN "ended" e ON e."connector" = d."connector" AND e."stream" = d."stream" AND e."rank" = 1
       JOIN "currency" c ON c."connector" = d."connector" AND c."stream" = d."stream"
       WHERE d."rank" = 1 ORDER BY d."connector", d."stream"`,
-  derived_status: `SELECT "dataset", "kind", "state", "as_of", "refreshed_at", "refreshing_since", "error", "inputs", "computed", "empty", "failed", "pending", "rule" FROM ${derivedStatus} ORDER BY "dataset"`,
+  derived_status: `SELECT "dataset", "kind", "state", "as_of", "refreshed_at", "refreshing_since", "error", "skipped_by", "inputs", "computed", "empty", "failed", "pending", "rule" FROM ${derivedStatus} ORDER BY "dataset"`,
 };
 
 // How readers see the sync history: what each pass declared and loaded.
@@ -168,10 +168,11 @@ export const syncHistory = new SqliteDeclaration(
     `CREATE TABLE ${derivedStatus} (
     "dataset" TEXT PRIMARY KEY,
     "kind" TEXT NOT NULL CHECK ("kind" IN ('view', 'computed')),
-    "state" TEXT NOT NULL CHECK ("state" IN ('waiting', 'refreshing', 'current', 'failed')),
+    "state" TEXT NOT NULL CHECK ("state" IN ('waiting', 'refreshing', 'current', 'failed', 'skipped')),
     "as_of" TEXT, "refreshed_at" TEXT, "refreshing_since" TEXT, "error" TEXT,
     "inputs" INTEGER, "computed" INTEGER, "empty" INTEGER, "failed" INTEGER, "pending" INTEGER,
-    "rule" TEXT
+    "rule" TEXT, "skipped_by" TEXT,
+    CHECK (("state" = 'skipped') = ("skipped_by" IS NOT NULL))
   ) STRICT`,
     ...syncHistoryViews.map(viewDefinition),
   ],

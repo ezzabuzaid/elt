@@ -10,8 +10,8 @@ import {
   type RefreshTrigger,
 } from './derived-dataset.ts';
 import type { DerivedGraph } from './derived-graph.ts';
+import { warnUnrecorded } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
-import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
 // No refresh runs, and no dataset waits for a retry.
@@ -63,10 +63,11 @@ type RetryPolicy = {
 // more, so no pass waits on them, as a build watcher keeps one rebuild queued
 // and Spark's default trigger starts the next micro-batch once the last one
 // ended. A dataset failure fails only its dataset, a bulkhead as dbt keeps
-// one when it skips only the models that read a failed one: the other
-// datasets still refresh (ADR 0031). A composite is one dataset in the
-// bulkhead: its first failed member fails it, and the members after that one
-// wait for the next refresh (ADR 0034). A dataset that failed for a transient
+// one: the datasets that read the failed one, also through others, are skipped
+// and keep their data until it recovers, and the others still refresh (ADR
+// 0031, ADR 0061). A composite is one dataset in the bulkhead: its first failed
+// member fails it, and the members after that one are skipped (ADR 0034). A
+// dataset that failed for a transient
 // reason, such as a warehouse it could not reach, is tried again once its
 // retry is due, on the policy's back-off, until it succeeds, fails for
 // another reason or met the limit, as a watch loads a failed copy again
@@ -90,17 +91,37 @@ export class DerivedRefreshes<
   // refresh, for each member of a composite its own; the memory of the
   // passes that run, which ends with them.
   readonly #tried = new Map<DerivedDataset<Target>, Set<string>>();
-  // The error of each declared dataset whose last refresh failed.
-  readonly #failing = new Map<DeclaredDataset<Target>, DerivedDatasetError>();
-  // Each dataset whose last refresh failed for a transient reason: the kind
-  // of that refresh, how many times in a row it failed, and the clock's
-  // performance.now() at which it is tried again. A retry time is a
-  // deadline, which a monotonic clock keeps. A copy of the watch's retries
-  // (docs/copied-retry-deadlines.md).
-  readonly #retries = new Map<
+  // Each declared dataset whose last refresh failed: its error, and the kind of
+  // that refresh.
+  readonly #failing = new Map<
     DeclaredDataset<Target>,
-    { readonly kind: Kind; readonly failures: number; readonly at: number }
+    {
+      readonly error: DerivedDatasetError;
+      readonly kind: Kind;
+    }
   >();
+  // Each dataset whose own last refresh failed, of a composite the member. A
+  // composite still fails while a retry of it goes on past that member.
+  readonly #broken = new Set<DerivedDataset<Target>>();
+  // Each dataset that the last refresh skipped: by, the name of the failed
+  // dataset that is the cause, also through other skipped ones, as dbt names it;
+  // kind, 'pass' once a refresh of that kind skipped it, so the refresh that
+  // follows the recovery does what it missed; recorded, whether its derived
+  // status tells so. It is no failure: a commit refresh does not pass over it,
+  // no run rejects with it and no watch gives it.
+  readonly #skipped = new Map<
+    DerivedDataset<Target>,
+    { readonly by: string; readonly kind: Kind; readonly recorded: boolean }
+  >();
+  // Each dataset that failed and did not succeed since: how many times in a row
+  // it failed for a transient reason, 0 once it waits for the next pass. A skip
+  // does not end the run of failures, so a dataset above that fails every
+  // second time cannot take the limit of the retries away.
+  readonly #failures = new Map<DeclaredDataset<Target>, number>();
+  // The clock's performance.now() at which a dataset that failed for a transient
+  // reason is tried again. A retry time is a deadline, which a monotonic clock
+  // keeps. A copy of the watch's retries (docs/copied-retry-deadlines.md).
+  readonly #retryAt = new Map<DeclaredDataset<Target>, number>();
   // Each dataset that started to fail, until failures() gives it: one for
   // each run of failures, as the watch records a failed change signal once.
   readonly #started: DatasetFailure[] = [];
@@ -136,7 +157,7 @@ export class DerivedRefreshes<
   // The datasets whose last refresh failed, in declared order.
   get failing(): readonly DerivedDatasetError[] {
     return this.#graph.datasets.flatMap(
-      (dataset) => this.#failing.get(dataset) ?? [],
+      (dataset) => this.#failing.get(dataset)?.error ?? [],
     );
   }
 
@@ -199,29 +220,45 @@ export class DerivedRefreshes<
 
   // Every dataset in the order of the graph, each after the ones it reads.
   async #refresh(kind: Kind): Promise<void> {
-    // Every dataset that the order gave before, failed or not, with the
+    // Every dataset that the order gave before, refreshed or not, with the
     // members of each composite in their place.
     const earlier: DerivedDataset<Target>[] = [];
     // The retry time of the datasets that this refresh failed for a
     // transient reason, by how many times in a row each failed: one deadline
     // for them, as for the copies that failed in one pass (ADR 0042).
     const retryAt = new Map<number, number>();
-    for await (const { dataset, circle } of this.#graph.order(this.#signal)) {
-      const members = declaredMembers(dataset);
-      const before = earlier.length;
-      earlier.push(...members);
-      const as = this.#turn(dataset, kind);
-      if (as === undefined) continue;
-      let failure:
-        { readonly error: unknown; readonly type: FailureType } | undefined;
-      for (const [index, member] of members.entries()) {
+    for await (const { dataset, members, circle } of this.#graph.order(
+      this.#signal,
+    )) {
+      const turn = this.#turn(dataset, kind);
+      // The failed member, which skips the members after it.
+      let failed: DerivedDataset<Target> | undefined;
+      for (const { member, reads } of members) {
+        const before = [...earlier];
+        earlier.push(member);
+        // It stays failed until it is tried again, whatever fails above it.
+        if (turn === undefined && this.#broken.has(member)) {
+          failed = member;
+          continue;
+        }
+        const by = this.#cause(reads, before) ?? failed?.name;
+        if (by !== undefined) {
+          await this.#skip(dataset, member, by, turn ?? kind);
+          if (this.#signal?.aborted === true) return;
+          continue;
+        }
+        const skipped = this.#skipped.get(member);
+        // A refresh that passes over a composite still refreshes the members
+        // whose cause is gone.
+        if (turn === undefined && skipped === undefined) continue;
+        const as = skipped?.kind === 'pass' ? 'pass' : (turn ?? kind);
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
         try {
           await member.refresh({
             copies: this.#copies,
             clock: this.#clock,
-            earlier: earlier.slice(0, before + index),
+            earlier: before,
             signal: this.#signal,
             trigger: { kind: as, tried },
           });
@@ -232,30 +269,23 @@ export class DerivedRefreshes<
           // The refresh that tries it again tries again the inputs that the
           // failed refresh took, which no output records.
           this.#tried.delete(member);
-          // A composite names the member that failed, and the members after
-          // it wait, so none reads what the failed one left stale. The
-          // member that failed tells the type of its own error.
-          failure = {
-            error:
-              member === dataset
-                ? error
-                : new DerivedDatasetError(member.name, error, undefined),
-            type: member.failureType(error),
-          };
-          break;
+          this.#fail(dataset, member, as, { error, circle }, retryAt);
+          failed = member;
+          continue;
         }
+        if (this.#signal?.aborted === true) return;
+        this.#broken.delete(member);
+        this.#skipped.delete(member);
+        // The passes it followed ended, and their memory with them.
+        if (as === 'pass') this.#tried.delete(member);
       }
-      // The passes it followed ended, and their memory with them.
-      if (as === 'pass')
-        for (const member of members) this.#tried.delete(member);
-      if (failure === undefined) {
-        if (this.#signal?.aborted !== true) {
-          this.#failing.delete(dataset);
-          this.#retries.delete(dataset);
-        }
-        continue;
-      }
-      this.#fail(dataset, as, { ...failure, circle }, retryAt);
+      if (failed !== undefined || turn === undefined) continue;
+      this.#failing.delete(dataset);
+      this.#retryAt.delete(dataset);
+      // A dataset with a skipped member did not succeed, so its run of failures
+      // goes on.
+      if (members.every(({ member }) => !this.#skipped.has(member)))
+        this.#failures.delete(dataset);
     }
   }
 
@@ -265,49 +295,111 @@ export class DerivedRefreshes<
   // once a pass. One that failed for a transient reason is tried before that
   // once its retry is due, as the kind of refresh that failed.
   #turn(dataset: DeclaredDataset<Target>, kind: Kind): Kind | undefined {
-    if (kind === 'pass' || !this.#failing.has(dataset)) return kind;
-    const retry = this.#retries.get(dataset);
-    return retry === undefined || retry.at > this.#clock.performance.now()
+    const failing = this.#failing.get(dataset);
+    if (kind === 'pass' || failing === undefined) return kind;
+    const at = this.#retryAt.get(dataset);
+    return at === undefined || at > this.#clock.performance.now()
       ? undefined
-      : retry.kind;
+      : failing.kind;
   }
 
-  // Records that a refresh failed a dataset, which it refreshed as the kind
-  // as, and when the dataset is tried again.
+  // The name of the failed dataset that skips a dataset that told that it reads
+  // reads, or undefined when none does. Only a read that the order gave before
+  // counts: else the datasets of a circle, which a link too many can make, would
+  // skip each other for ever.
+  #cause(
+    reads: readonly DerivedDataset<Target>[],
+    before: readonly DerivedDataset<Target>[],
+  ): string | undefined {
+    for (const read of reads) {
+      if (!before.includes(read)) continue;
+      if (this.#broken.has(read)) return read.name;
+      const skipped = this.#skipped.get(read);
+      if (skipped !== undefined) return skipped.by;
+    }
+    return undefined;
+  }
+
+  // Skips a member of a dataset, in a refresh of kind, and records it when by is
+  // another cause than before. When its store refused that, a pass refresh tries
+  // it again: a commit refresh would wait for a store that gives no answer once
+  // for each skipped dataset. A member that failed is tried again now, so its
+  // status tells what the pipeline waits for.
+  async #skip(
+    dataset: DeclaredDataset<Target>,
+    member: DerivedDataset<Target>,
+    by: string,
+    kind: Kind,
+  ): Promise<void> {
+    const failed = this.#broken.delete(member)
+      ? this.#failing.get(dataset)?.kind
+      : undefined;
+    if (failed !== undefined) {
+      this.#failing.delete(dataset);
+      this.#retryAt.delete(dataset);
+    }
+    if (kind === 'pass') this.#tried.delete(member);
+    const before = this.#skipped.get(member);
+    const missed = [kind, failed, before?.kind].includes('pass')
+      ? 'pass'
+      : 'commit';
+    let recorded = before?.by === by && before.recorded;
+    if (before?.by !== by || (!recorded && kind === 'pass'))
+      try {
+        await member.skip({ by, clock: this.#clock, signal: this.#signal });
+        recorded = true;
+      } catch (error) {
+        if (this.#signal?.aborted === true) return;
+        warnUnrecorded('skipped', error);
+      }
+    this.#skipped.set(member, { by, kind: missed, recorded });
+  }
+
+  // Records that a refresh failed a member of a dataset, which it refreshed as
+  // the kind as, and when the dataset is tried again. The error of a composite
+  // names the member, and the member tells the type of its own error.
   #fail(
     dataset: DeclaredDataset<Target>,
+    member: DerivedDataset<Target>,
     as: Kind,
     failure: {
       readonly error: unknown;
-      readonly type: FailureType;
       readonly circle: readonly string[] | undefined;
     },
     retryAt: Map<number, number>,
   ): void {
-    if (!this.#failing.has(dataset)) {
-      this.#started.push({
-        kind: 'refresh',
-        dataset: dataset.name,
-        error: failure.error,
-      });
+    const type = member.failureType(failure.error);
+    const error =
+      member === dataset
+        ? failure.error
+        : new DerivedDatasetError(member.name, failure.error, undefined);
+    const before = this.#failures.get(dataset);
+    if (before === undefined) {
+      this.#started.push({ kind: 'refresh', dataset: dataset.name, error });
       this.#failed.broadcast();
     }
-    this.#failing.set(
-      dataset,
-      new DerivedDatasetError(dataset.name, failure.error, failure.circle),
-    );
+    this.#skipped.delete(member);
+    // The members after it wait for it now, also one that failed before.
+    for (const other of declaredMembers(dataset)) this.#broken.delete(other);
+    this.#broken.add(member);
+    this.#failing.set(dataset, {
+      error: new DerivedDatasetError(dataset.name, error, failure.circle),
+      kind: as,
+    });
     // A failure that is not transient, or the last failure the limit allows,
     // ends the run of retries.
-    const inARow = (this.#retries.get(dataset)?.failures ?? 0) + 1;
-    if (failure.type !== 'transient' || inARow >= this.#retry.limit) {
-      this.#retries.delete(dataset);
+    const inARow = (before ?? 0) + 1;
+    if (type !== 'transient' || inARow >= this.#retry.limit) {
+      this.#failures.set(dataset, 0);
+      this.#retryAt.delete(dataset);
       return;
     }
     const at =
       retryAt.get(inARow) ??
       this.#clock.performance.now() + this.#retry.backoff.duration(inARow - 1);
     retryAt.set(inARow, at);
-    this.#retries.set(dataset, { kind: as, failures: inARow, at });
+    this.#failures.set(dataset, inARow);
+    this.#retryAt.set(dataset, at);
   }
 
   // Refreshes once, and once more while a copy asked for it; then waits for
@@ -334,7 +426,7 @@ export class DerivedRefreshes<
   // Waits for the first retry that is due, or is idle when none is, or when
   // signal aborted.
   #rest(): void {
-    const due = Math.min(...[...this.#retries.values()].map(({ at }) => at));
+    const due = Math.min(...this.#retryAt.values());
     if (!Number.isFinite(due) || this.#signal?.aborted === true) {
       this.#state = new Idle();
       return;

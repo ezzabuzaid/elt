@@ -9,6 +9,7 @@ const row: DerivedStatusRow = {
   state: 'current',
   asOf: '2026-10-01T00:00:00.000Z',
   error: null,
+  skippedBy: null,
   inputs: null,
   computed: null,
   empty: null,

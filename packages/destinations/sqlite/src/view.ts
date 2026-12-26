@@ -13,6 +13,7 @@ import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { type SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { directReads, standIn } from './sqlite-reads.ts';
+import { recordSkipped } from './sqlite-skipped.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import {
   type SQLiteView,
@@ -122,6 +123,21 @@ export class View extends DerivedDataset<SQLiteTable> {
         return { kind: 'unknown' };
       throw error;
     }
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.name,
+      kind: 'view',
+      by,
+      clock,
+    });
   }
 
   override failureType(error: unknown): FailureType {

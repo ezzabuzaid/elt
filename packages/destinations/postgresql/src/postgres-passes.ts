@@ -63,12 +63,12 @@ export async function readPassStatus(url: string): Promise<{
 // What the refreshes of each derived dataset of a database left, by the name
 // of the dataset, which has its schema, such as marts.lengths; not complete,
 // with no datasets, while no history is installed, or one whose derived_status
-// has no rule, which an older version installed (42703, an undefined column).
+// has no skipped_by, which an older version installed (42703, an undefined column).
 export async function readDerivedStatus(url: string): Promise<DerivedStatuses> {
   await using session = new PostgresSession(url, 'elt-derived-status');
   try {
     const rows = await session.sql<Row[]>`
-      SELECT d.dataset, d.kind, d.state, d.as_of, d.error, d.inputs, d.computed,
+      SELECT d.dataset, d.kind, d.state, d.as_of, d.error, d.skipped_by, d.inputs, d.computed,
         d.empty, d.failed, d.pending, d.rule,
         EXISTS (SELECT FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
           WHERE n.nspname || '.' || r.relname = d.dataset) AS relation_exists
@@ -81,6 +81,7 @@ export async function readDerivedStatus(url: string): Promise<DerivedStatuses> {
         state: row.state,
         asOf: optionalInstant(row.as_of),
         error: row.error,
+        skippedBy: row.skipped_by,
         inputs: row.inputs,
         computed: row.computed,
         empty: row.empty,

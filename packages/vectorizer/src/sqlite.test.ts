@@ -244,7 +244,7 @@ const task = (name: string, title: string, body = '', category = 'easy') => ({
   category,
 });
 
-test('a member that the store refuses fails only the vectorizer: the run rejects naming the vectorizer and the member, the members after it wait, the copy and a later view still refresh, and the index keeps the rows of the pass before', async () => {
+test('a member that the store refuses fails only the vectorizer: the run rejects naming the vectorizer and the member, the members after it are skipped by it, the copy and a later view still refresh, and the index keeps the rows of the pass before', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
   let rows = [task('a', 'fix git history'), task('c', 'boom stays')];
   const model = new LetterModel();
@@ -307,6 +307,19 @@ test('a member that the store refuses fails only the vectorizer: the run rejects
     [
       { dataset: 'docs_keywords', state: 'failed' },
       { dataset: 'task_names', state: 'current' },
+    ],
+  );
+  assert.deepEqual(
+    rowsOf(
+      tasks.path,
+      `SELECT "dataset" FROM "derived_status" WHERE "state" = 'skipped' AND "skipped_by" = 'docs_keywords' ORDER BY "dataset"`,
+    ).map(({ dataset }) => dataset),
+    [
+      'docs_embeddings',
+      'docs_passage_texts',
+      'docs_passage_vectors',
+      'docs_passages',
+      'docs_status',
     ],
   );
   assert.equal(
@@ -374,6 +387,123 @@ void test.each(['docs', 'docs_passages'], (name) =>
     assert.deepEqual(rowsOf(tasks.path, tables), rowsOf(applied.path, tables));
   }),
 );
+
+// A pipeline over the tasks with a vectorizer named docs that reads them
+// through the view task_texts, whose title column is the SQL title.
+function belowView({
+  directory,
+  rows,
+  model,
+  title,
+}: {
+  readonly directory: string;
+  readonly rows: () => readonly Task[];
+  readonly model: LetterModel;
+  readonly title: string;
+}) {
+  const path = join(directory, 'tasks.sqlite');
+  const source = new IterableSource({
+    identity: 'tasks',
+    streams: {
+      tasks: {
+        description: 'The tasks that the test gives.',
+        jsonSchema: tasksSchema,
+        primaryKey: ['name'],
+        snapshot: () => rows(),
+      },
+    },
+  });
+  const destination = withWarehouse(new SQLiteDestination({ path }));
+  const texts = new View({
+    into: destination,
+    name: 'task_texts',
+    description: 'The title of each task.',
+    columns: { name: 'Name of the task.', title: 'Title of the task.' },
+    sql: `SELECT "name", ${title} AS "title" FROM "tasks"`,
+  });
+  const vectorizer = new Vectorizer({
+    from: texts,
+    name: 'docs',
+    description: 'The tasks.',
+    key: 'name',
+    loading: { columns: ['title'] },
+    chunking: sizes(),
+    embedding: { model, dimensions: 26, clock: globalThis },
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'tasks',
+        source,
+        destination,
+        steps: [
+          new Copy(source.streams.tasks, destination.table('tasks'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite_dedup',
+          }),
+        ],
+      }),
+    ],
+    derived: [texts, vectorizer],
+    admission: new SemaphoreSlim(1),
+  });
+  return { path, pipeline };
+}
+
+test('a vectorizer below a view that fails is skipped by it with no call to the model, and its status view says skipped, also at the first run; it is up to date after the run that recovers the view', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  let rows = [task('a', 'fix git history')];
+  const below = (title: string) =>
+    belowView({ directory: scratch.path, rows: () => rows, model, title });
+  const failing = below('no_such_column("title")');
+  const right = below('"title"');
+  const refused = { name: 'DerivedDatasetError', dataset: 'task_texts' };
+  const read = () => ({
+    status: rowsOf(right.path, 'SELECT "state" FROM "docs_status"')[0]?.state,
+    skipped: rowsOf(
+      right.path,
+      `SELECT "dataset" FROM "derived_status" WHERE "state" = 'skipped' AND "skipped_by" = 'task_texts' ORDER BY "dataset"`,
+    ).map(({ dataset }) => dataset),
+    embedded: [...model.embedded],
+  });
+
+  await assert.rejects(failing.pipeline.run(), refused);
+  const first = read();
+  await right.pipeline.run();
+  const made = read();
+  rows = [task('a', 'fix git branches')];
+  await assert.rejects(failing.pipeline.run(), refused);
+  const later = read();
+  await right.pipeline.run();
+
+  const skipped = [
+    'docs_chunks',
+    'docs_embeddings',
+    'docs_keywords',
+    'docs_passage_texts',
+    'docs_passage_vectors',
+    'docs_passages',
+  ];
+  assert.deepEqual(first, { status: 'skipped', skipped, embedded: [] });
+  assert.deepEqual(made, {
+    status: 'current',
+    skipped: [],
+    embedded: ['fix git history'],
+  });
+  assert.deepEqual(later, {
+    status: 'skipped',
+    skipped,
+    embedded: ['fix git history'],
+  });
+  assert.deepEqual(read(), {
+    status: 'current',
+    skipped: [],
+    embedded: ['fix git history', 'fix git branches'],
+  });
+});
 
 test('a view after the vectorizer that reads its passages waits while the passages wait', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');

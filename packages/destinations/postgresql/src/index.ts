@@ -3,6 +3,7 @@ export type { PostgresReading } from './postgres-as-of.ts';
 export { PostgresColumn } from './postgres-column.ts';
 export { PostgresColumns } from './postgres-columns.ts';
 export { PostgresDerivedStatus } from './postgres-derived-status.ts';
+export { recordSkipped } from './postgres-skipped.ts';
 export { PostgresDestination, sameDatabase } from './postgres-destination.ts';
 export { rawTable } from './postgres-identifiers.ts';
 export { type Hnsw, type PostgresIndex, hnsw } from './postgres-indexes.ts';

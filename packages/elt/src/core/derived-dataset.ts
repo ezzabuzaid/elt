@@ -30,7 +30,8 @@ export type DatasetFailure = {
 // reads it in a log: the cause alone, such as "no such column: x", does not say
 // which dataset of the pipeline failed. circle names the datasets that read
 // each other, as far as their stores tell, when the pipeline had to refresh
-// this one before one that it reads.
+// this one before one that it reads. The text of a store can end with a full
+// stop of its own, as SQL Server's does.
 export class DerivedDatasetError extends Error {
   override name = 'DerivedDatasetError';
   readonly dataset: string;
@@ -40,8 +41,11 @@ export class DerivedDatasetError extends Error {
     cause: unknown,
     circle: readonly string[] | undefined,
   ) {
+    const failed = `Derived dataset ${dataset} failed: ${errorMessage(cause)}`;
     super(
-      `Derived dataset ${dataset} failed: ${errorMessage(cause)}${circle === undefined ? '' : `. The datasets read each other in a circle: ${circle.join(' -> ')}`}`,
+      circle === undefined
+        ? failed
+        : `${failed.replace(/\.$/, '')}. The datasets read each other in a circle: ${circle.join(' -> ')}`,
       { cause },
     );
     this.dataset = dataset;
@@ -182,6 +186,17 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
     readonly earlier: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
+  }): Promise<void>;
+
+  // Records in the derived status of the dataset that the pipeline did not
+  // refresh it, since by, the name of a dataset, failed and this one reads it,
+  // also through others (ADR 0061). It leaves the data as the last refresh left
+  // it. The pipeline calls it once for a cause, and again at the next refresh
+  // when it rejected, which fails nothing.
+  abstract skip(options: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
   }): Promise<void>;
 
   // What kind of failure an error of refresh is, as the store that the

@@ -1,5 +1,7 @@
 # A dataset failure fails only its dataset, and a watch gives it beside its passes
 
+Superseded in part on 2026-12-26 (#9248) by [ADR 0061](./0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md): "a dataset that reads the failed one reads what the failed one made last" no longer holds. A dataset that told that it reads a failed one is skipped: it keeps its data, and its status says `skipped` with the name of the failed one.
+
 Superseded in part on 2026-12-26 (#9248) for the order of the refreshes. Each derived dataset refreshes after the ones that it reads, and the order of the list decides only between datasets that are ready. elt knows which dataset reads which, so a view that reads a view declared after it does not fail its first refresh ([ADR 0060](./0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)).
 
 Superseded in part on 2026-12-09 (#7647) by [ADR 0042](./0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): "An error that the sync history could not record stops every connection" now holds only for a `config` failure of the history. A `system` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it.

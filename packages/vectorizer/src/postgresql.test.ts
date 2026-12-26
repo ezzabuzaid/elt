@@ -117,6 +117,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   indexing,
   chunking = 'none',
   before = [],
+  from,
 }: {
   readonly url: string;
   readonly name?: string;
@@ -133,6 +134,8 @@ function rowsPipeline<Schema extends StreamSchema>({
   readonly chunking?: ChunkingOptions;
   // The views that the list has before the vectorizer.
   readonly before?: readonly View[];
+  // Where the vectorizer reads the rows, when not from the copy.
+  readonly from?: View;
 }) {
   const source = new IterableSource({
     identity: 'rows',
@@ -141,8 +144,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   const destination = new PostgresDestination({ url });
   const target = destination.table('rows');
   const vectorizer = new Vectorizer({
-    into: destination,
-    from: target,
+    ...(from === undefined ? { into: destination, from: target } : { from }),
     name,
     description: 'The rows.',
     key,
@@ -203,6 +205,7 @@ function tasksPipeline({
   readonly indexing?: { readonly vectors: Hnsw | 'none' };
   readonly chunking?: ChunkingOptions;
   readonly before?: readonly View[];
+  readonly from?: View;
 }) {
   return rowsPipeline({
     url,
@@ -1275,4 +1278,81 @@ test('the status view counts the files whose text the parser failed, and the nex
   assert.deepEqual(await status(), [
     { state: 'current', pending_files: 0, failed_files: 0, failed_sources: 0 },
   ]);
+});
+
+test('a vectorizer below a view that fails is skipped by it with no call to the model, and its status view says skipped, also at the first run; it is up to date after the run that recovers the view', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const query = (sql: string) => rowsOf(url, sql);
+  const model = new LetterModel();
+  let held = [task('a', 'fix git history')];
+  const below = (title: string) => {
+    const from = new View({
+      into: new PostgresDestination({ url }),
+      name: 'task_texts',
+      description: 'The text of each task.',
+      columns: {
+        name: 'Name of the task.',
+        title: 'Title of the task.',
+        body: 'What the task asks.',
+        category: 'Kind of task.',
+      },
+      sql: `SELECT name, ${title} AS title, body, category FROM rows`,
+    });
+    return tasksPipeline({
+      url,
+      rows: () => held,
+      model,
+      from,
+      before: [from],
+    }).pipeline;
+  };
+  const refused = { name: 'DerivedDatasetError', dataset: 'task_texts' };
+  const read = async () => ({
+    status: (await query('SELECT state FROM marts.docs_status')).map(
+      ({ state }) => state,
+    ),
+    skipped: (
+      await query(
+        `SELECT dataset FROM marts.derived_status WHERE state = 'skipped' AND skipped_by = 'task_texts'`,
+      )
+    )
+      .map(({ dataset }) => String(dataset))
+      .toSorted(),
+    embedded: [...model.embedded],
+  });
+
+  await assert.rejects(below('no_such_column').run(), refused);
+  const first = await read();
+  await below('title').run();
+  const made = await read();
+  held = [task('a', 'fix git branches')];
+  await assert.rejects(below('no_such_column').run(), refused);
+  const later = await read();
+  await below('title').run();
+
+  const skipped = [
+    '_warehouse.raw_docs_keywords',
+    'marts.docs_chunks',
+    'marts.docs_embeddings',
+    'marts.docs_passage_texts',
+    'marts.docs_passage_vectors',
+    'marts.docs_passages',
+  ];
+  assert.deepEqual(first, { status: ['skipped'], skipped, embedded: [] });
+  assert.deepEqual(made, {
+    status: ['current'],
+    skipped: [],
+    embedded: ['fix git history'],
+  });
+  assert.deepEqual(later, {
+    status: ['skipped'],
+    skipped,
+    embedded: ['fix git history'],
+  });
+  assert.deepEqual(await read(), {
+    status: ['current'],
+    skipped: [],
+    embedded: ['fix git history', 'fix git branches'],
+  });
 });

@@ -14,7 +14,7 @@
 
 ## The program
 
-The composite `order_report` has three members. The view `paid_orders` reads the copy `orders`. The view `customer_totals` reads `paid_orders`. The computed dataset `customer_labels` reads `customer_totals`. The host view `top_customer` reads `customer_totals`. It is before the composite in `derived`, and the pipeline refreshes it after the composite. The first run declares `customer_totals` with a column that `paid_orders` does not have. The second run declares it correctly, in the same file.
+The composite `order_report` has three members. The view `paid_orders` reads the copy `orders`. The view `customer_totals` reads `paid_orders`. The computed dataset `customer_labels` reads `customer_totals`. The host view `top_customer` reads `customer_totals`. It is after the composite in `derived`. The first run declares `customer_totals` with a column that `paid_orders` does not have. The second run declares it correctly, in the same file.
 
 ```ts title="write-a-composite-dataset.ts"
 import { join } from 'node:path';
@@ -188,6 +188,7 @@ const pipeline = (total: string) =>
       }),
     ],
     derived: [
+      new OrderReport(sqlite, total),
       // A host view that reads a member of the composite refreshes after it.
       new View({
         into: sqlite,
@@ -196,7 +197,6 @@ const pipeline = (total: string) =>
         columns: { customer: 'The customer.' },
         sql: 'SELECT customer FROM customer_totals ORDER BY cents DESC LIMIT 1',
       }),
-      new OrderReport(sqlite, total),
     ],
     admission: new SemaphoreSlim(1),
   });
@@ -210,7 +210,7 @@ const read = (sql: string) => {
 };
 const status = () =>
   read(
-    'SELECT dataset, kind, state, error FROM derived_status ORDER BY dataset',
+    'SELECT dataset, state, skipped_by, error FROM derived_status ORDER BY dataset',
   );
 
 // First run: customer_totals adds up a column that paid_orders does not have.
@@ -250,52 +250,58 @@ node write-a-composite-dataset.ts
 Output:
 
 ```
-derived [ 'top_customer', 'paid_orders', 'customer_totals', 'customer_labels' ]
+derived [ 'paid_orders', 'customer_totals', 'customer_labels', 'top_customer' ]
 failed order_report member customer_totals
 Derived dataset order_report failed: Derived dataset customer_totals failed: no such column: amount
 status [
   {
+    dataset: 'customer_labels',
+    state: 'skipped',
+    skipped_by: 'customer_totals',
+    error: null
+  },
+  {
     dataset: 'customer_totals',
-    kind: 'view',
     state: 'failed',
+    skipped_by: null,
     error: 'no such column: amount'
   },
   {
     dataset: 'paid_orders',
-    kind: 'view',
     state: 'current',
+    skipped_by: null,
     error: null
   },
   {
     dataset: 'top_customer',
-    kind: 'view',
-    state: 'waiting',
+    state: 'skipped',
+    skipped_by: 'customer_totals',
     error: null
   }
 ]
 status [
   {
     dataset: 'customer_labels',
-    kind: 'computed',
     state: 'current',
+    skipped_by: null,
     error: null
   },
   {
     dataset: 'customer_totals',
-    kind: 'view',
     state: 'current',
+    skipped_by: null,
     error: null
   },
   {
     dataset: 'paid_orders',
-    kind: 'view',
     state: 'current',
+    skipped_by: null,
     error: null
   },
   {
     dataset: 'top_customer',
-    kind: 'view',
     state: 'current',
+    skipped_by: null,
     error: null
   }
 ]
@@ -308,10 +314,10 @@ top [ { customer: 'omar' } ]
 
 ## What the output shows
 
-- **`pipeline.derived` gives the members in the place of the composite.** The list has the host view `top_customer`, then `paid_orders`, `customer_totals` and `customer_labels`. It does not have `order_report`.
+- **`pipeline.derived` gives the members in the place of the composite.** The list has `paid_orders`, `customer_totals` and `customer_labels`, then the host view `top_customer`. It does not have `order_report`.
 - **A composite fails as one dataset, and the error names the member.** The run rejects with the `DerivedDatasetError` of `order_report`. Its `cause` is the `DerivedDatasetError` of `customer_totals`, whose cause is the error of SQLite.
-- **The first member that fails stops the members after it.** `paid_orders` is `current`. `customer_totals` is `failed`, with the error. `customer_labels` has no row: it did not refresh, so it did not read a relation that the failed member left out of step.
-- **The composite refreshes before a dataset that reads a member, and the dataset waits while the member has no relation.** `top_customer` reads `customer_totals`, and the failed view is not in the file. Thus `top_customer` is `waiting`, not `failed`, and the run gives one error only.
+- **The first member that fails stops the members after it.** `paid_orders` is `current`. `customer_totals` is `failed`, with the error. `customer_labels` is `skipped`, and `skipped_by` names the failed member: it did not refresh, so it did not read a relation that the failed member left out of step.
+- **A dataset that reads a failed member is skipped too.** `top_customer` reads `customer_totals`. Thus `top_customer` is `skipped`, not `failed`, and the run gives one error only. See [ADR 0061](../adr/0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md).
 - **The next refresh tries the composite again from its first member.** In the second run, each member and `top_customer` are `current`. `customer_labels` reads the totals of `customer_totals`.
 
 ## Things to know

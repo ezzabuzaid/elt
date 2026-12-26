@@ -1,9 +1,15 @@
-import { DerivedDataset, type FailureType, type Reads } from '@eltjs/elt';
+import {
+  DerivedDataset,
+  type FailureType,
+  type Reads,
+  knownReads,
+} from '@eltjs/elt';
 import {
   type SqlServerDestination,
   type SqlServerTable,
   connectDestination,
   inMarts,
+  sameDatabase,
   withdrawView,
 } from '@eltjs/elt-sqlserver';
 
@@ -22,28 +28,48 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
   readonly relations: readonly string[] = [];
   readonly into: SqlServerDestination;
   readonly #tables: readonly string[];
+  readonly #sourceName: string;
 
   // name: the name of the member. tables: the names of the base tables of the
-  // vectorizer in marts.
+  // vectorizer in marts. sourceName: the relation of the source rows, with its
+  // schema.
   constructor({
     into,
     name,
     tables,
+    sourceName,
   }: {
     into: SqlServerDestination;
     name: string;
     tables: readonly string[];
+    sourceName: string;
   }) {
     super();
     this.name = name;
     this.into = into;
     this.#tables = Object.freeze([...tables]);
+    this.#sourceName = sourceName;
     Object.freeze(this);
   }
 
-  override async reads(): Promise<Reads<SqlServerTable>> {
-    return { kind: 'known', datasets: [] };
+  // The source, though no refresh reads its rows: while the source is failed,
+  // the members that make the base tables are skipped, so the views that those
+  // tables replace stay too.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SqlServerTable>[];
+  }): Promise<Reads<SqlServerTable>> {
+    return knownReads({
+      inputs: [{ into: this.into, relations: [this.#sourceName] }],
+      among,
+      sameStore: sameDatabase,
+      key: (name) => name.toLowerCase(),
+    });
   }
+
+  // It has no row in derived_status, since it makes no data.
+  override async skip(): Promise<void> {}
 
   override failureType(error: unknown): FailureType {
     return this.into.failureType(error);

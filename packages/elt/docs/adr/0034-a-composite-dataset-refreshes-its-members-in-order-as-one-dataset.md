@@ -1,5 +1,7 @@
 # A composite dataset refreshes its members in order as one dataset
 
+Extended on 2026-12-26 (#9248) by [ADR 0061](./0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md). The members after the failed one are `skipped` by it in `derived_status`; before, each kept the status of its last refresh, such as `current`, over data that was out of step. When a dataset outside the composite failed, only the members that read it, also through each other, are skipped.
+
 Superseded in part on 2026-12-26 (#9248) for the order of the refreshes. `earlier` holds every member and dataset that refreshed before, not every one declared before, and a composite refreshes after each dataset outside it that a member reads. The members still refresh in the order of `members` ([ADR 0060](./0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)).
 
 A vectorizer of `@eltjs/vectorizer` declares many derived datasets for one job: the chunks of each source row, a keyword index, the passages, the vectors and a status view (elt #5401). A host must not declare each of them by hand. Each one reads the one before it, and a host that forgets one, or puts two in the wrong order, gets passages with no vectors. pgai's `create_vectorizer` is one call for the same job, and LlamaIndex's `IngestionPipeline` is one object.

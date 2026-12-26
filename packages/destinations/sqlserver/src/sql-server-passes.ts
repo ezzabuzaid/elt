@@ -87,7 +87,7 @@ export async function readPassStatus(login: SqlServerLogin): Promise<{
 
 // The collation of the name of a relation can differ from the one of the
 // database, which the dataset column has.
-const derived = `SELECT d.[dataset], d.[kind], d.[state], d.[as_of], d.[error], d.[inputs], d.[computed], d.[empty], d.[failed], d.[pending], d.[rule],
+const derived = `SELECT d.[dataset], d.[kind], d.[state], d.[as_of], d.[error], d.[skipped_by], d.[inputs], d.[computed], d.[empty], d.[failed], d.[pending], d.[rule],
     IIF(EXISTS (SELECT 1 FROM sys.objects AS r
       WHERE CONCAT(SCHEMA_NAME(r.[schema_id]), N'.', r.[name]) COLLATE DATABASE_DEFAULT = d.[dataset]), 1, 0) AS [relation_exists]
   FROM ${inMarts('derived_status')} AS d
@@ -96,7 +96,7 @@ const derived = `SELECT d.[dataset], d.[kind], d.[state], d.[as_of], d.[error], 
 // What the refreshes of each derived dataset of a database left, by the name
 // of the dataset, which has its schema, such as marts.lengths; not complete,
 // with no datasets, while no history is installed, or one whose derived_status
-// has no rule, which an older version installed (error 207, an invalid column
+// has no skipped_by, which an older version installed (error 207, an invalid column
 // name).
 export async function readDerivedStatus(
   login: SqlServerLogin,
@@ -120,6 +120,7 @@ export async function readDerivedStatus(
       state: row.state,
       asOf: optionalInstant(row.as_of),
       error: row.error,
+      skippedBy: row.skipped_by,
       inputs: row.inputs,
       computed: row.computed,
       empty: row.empty,

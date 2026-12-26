@@ -5,8 +5,8 @@ import type { Target as DestinationTarget } from './target.ts';
 // Derived datasets that one declaration makes, such as the passages, vectors
 // and keyword index of a vectorizer, which the pipeline refreshes in order as
 // one dataset: a member's failure fails the composite, and the members after
-// it wait for the next refresh, so none reads what the failed member left
-// stale (ADR 0034). A composite has no refresh of its own, so it is never in
+// it are skipped until the next refresh, so none reads what the failed member
+// left stale (ADR 0034). A composite has no refresh of its own, so it is never in
 // the earlier datasets of a refresh: its members are.
 export abstract class CompositeDataset<Target extends DestinationTarget> {
   abstract readonly name: string;

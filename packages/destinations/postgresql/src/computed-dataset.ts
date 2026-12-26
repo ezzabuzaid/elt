@@ -51,6 +51,7 @@ import {
 } from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
+import { recordSkipped } from './postgres-skipped.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { storedText } from './postgres-text.ts';
 import { View, made } from './view.ts';
@@ -321,6 +322,24 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => identifiers.key(name),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+    signal,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'computed',
+      by,
+      clock,
+      signal,
     });
   }
 

@@ -8,18 +8,28 @@ import {
 import type { DerivedDataset, Reads } from './derived-dataset.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
+// A member of a declared dataset, and the datasets that it told of so far, also
+// of the same composite.
+type MemberReads<Target extends DestinationTarget> = {
+  readonly member: DerivedDataset<Target>;
+  readonly reads: readonly DerivedDataset<Target>[];
+};
+
 // What a declared dataset reads: the declared datasets that it told of so far,
-// and whether it told of all. Of a composite, a member can tell while another
-// one cannot yet.
+// also by member, and whether it told of all. Of a composite, a member can tell
+// while another one cannot yet.
 type NodeReads<Target extends DestinationTarget> = {
   readonly datasets: ReadonlySet<DeclaredDataset<Target>>;
+  readonly members: readonly MemberReads<Target>[];
   readonly complete: boolean;
 };
 
-// A dataset that an order gives. circle names the datasets that read each other
-// when the order gives it while it waits for one of them.
+// A dataset that an order gives, with its members in refresh order. circle names
+// the datasets that read each other when the order gives it while it waits for
+// one of them.
 type Given<Target extends DestinationTarget> = {
   readonly dataset: DeclaredDataset<Target>;
+  readonly members: readonly MemberReads<Target>[];
   readonly circle: readonly string[] | undefined;
 };
 
@@ -93,21 +103,24 @@ export class DerivedGraph<Target extends DestinationTarget> {
     progress: Progress<Target>,
     signal: AbortSignal | undefined,
   ): Promise<Given<Target> | undefined> {
-    const waiting = new Map<
-      DeclaredDataset<Target>,
-      ReadonlySet<DeclaredDataset<Target>>
-    >();
+    const answers = new Map<DeclaredDataset<Target>, NodeReads<Target>>();
     for (const again of ['missing', 'unknown'] as const)
       for (const dataset of left) {
         const reads = await this.#reads(dataset, progress, again, signal);
-        if (!reads.datasets.isDisjointFrom(left))
-          waiting.set(dataset, reads.datasets);
-        else if (reads.complete) return { dataset, circle: undefined };
+        if (reads.complete && reads.datasets.isDisjointFrom(left))
+          return { dataset, members: reads.members, circle: undefined };
+        answers.set(dataset, reads);
       }
-    const [first] = left;
-    return first === undefined
-      ? undefined
-      : { dataset: first, circle: circle(first, waiting) };
+    // In the order of the list.
+    const [first] = answers;
+    if (first === undefined) return undefined;
+    const [dataset, { members }] = first;
+    const waiting = new Map(
+      [...answers]
+        .map(([reader, { datasets }]) => [reader, datasets] as const)
+        .filter(([, datasets]) => !datasets.isDisjointFrom(left)),
+    );
+    return { dataset, members, circle: circle(dataset, waiting) };
   }
 
   // What a member of a composite reads of the composite is no input of it:
@@ -119,10 +132,12 @@ export class DerivedGraph<Target extends DestinationTarget> {
     signal: AbortSignal | undefined,
   ): Promise<NodeReads<Target>> {
     const datasets = new Set<DeclaredDataset<Target>>();
+    const members: MemberReads<Target>[] = [];
     let complete = true;
     for (const member of declaredMembers(dataset)) {
       const reads = await this.#answer(member, progress, again, signal);
       if (reads.kind !== 'known') complete = false;
+      members.push({ member, reads: told(reads) });
       for (const read of told(reads)) {
         const node = this.#nodes.get(read);
         if (
@@ -132,7 +147,7 @@ export class DerivedGraph<Target extends DestinationTarget> {
           datasets.add(node);
       }
     }
-    return { datasets, complete };
+    return { datasets, members, complete };
   }
 
   // The answer that dataset gave, or a new one when it gave none or when a

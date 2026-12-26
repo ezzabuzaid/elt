@@ -3,12 +3,14 @@ import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
+import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 
 import {
+  PostgresDerivedStatus,
   PostgresDestination,
   PostgresSyncHistory,
   postgresSession,
@@ -146,4 +148,60 @@ test('a warehouse without the table of the shapes fails each pass until the host
   );
   assert.deepEqual(kept, [{ id: 'n1' }]);
   assert.deepEqual(await stored(), [{ id: 'n1' }, { id: 'n2' }]);
+});
+
+test('a warehouse with no skipped datasets is stale until the host applies the declaration, which keeps each status, and then takes a skipped one', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, { max: 1, onnotice: () => {} }),
+    (client) => client.end(),
+  );
+  const host = postgresSession(sql);
+  const former = new PostgresDeclaration(
+    warehouse.statements
+      .filter((statement) => !statement.includes('"skipped_by" IS'))
+      .map((statement) =>
+        statement
+          .replace(`'failed', 'skipped')`, `'failed')`)
+          .replace(/, skipped_by text,\n.*IS NOT NULL\)\)/, '')
+          .replace(' skipped_by,', ''),
+      ),
+    { name: '@eltjs/elt-postgresql/warehouse', ledgerSchema: '_warehouse' },
+  );
+  await former.apply(host, { rows: 'keep' });
+  await sql`INSERT INTO _warehouse.derived_status (dataset, kind, state, inputs) VALUES ('marts.kept', 'computed', 'current', 1), ('marts.broken', 'view', 'failed', NULL)`;
+  const stale = await warehouse.check(host).then(
+    () => assert.fail('the former warehouse fits'),
+    (error: unknown) => error,
+  );
+
+  await warehouse.apply(host, { rows: 'keep' });
+  const statuses = async () => [
+    ...(await sql`SELECT dataset, state, inputs, skipped_by FROM marts.derived_status`),
+  ];
+  const kept = await statuses();
+  await new PostgresDerivedStatus(
+    sql,
+    'marts.kept',
+    'computed',
+    globalThis,
+  ).skipped('broken');
+
+  assert.ok(stale instanceof SchemaDriftError, String(stale));
+  const broken = {
+    dataset: 'marts.broken',
+    state: 'failed',
+    inputs: null,
+    skipped_by: null,
+  };
+  const row = { dataset: 'marts.kept', inputs: '1' };
+  assert.deepEqual(kept, [
+    broken,
+    { ...row, state: 'current', skipped_by: null },
+  ]);
+  assert.deepEqual(await statuses(), [
+    broken,
+    { ...row, state: 'skipped', skipped_by: 'broken' },
+  ]);
 });

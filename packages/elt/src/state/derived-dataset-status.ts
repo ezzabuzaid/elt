@@ -11,6 +11,14 @@ type Failed = {
   readonly complete: false;
   readonly error: string;
 };
+// The pipeline did not refresh it, since it reads the dataset skippedBy, which
+// failed, also through others. Its data stays.
+type Skipped = {
+  readonly state: 'skipped';
+  readonly complete: false;
+  readonly error: null;
+  readonly skippedBy: string;
+};
 type Current<Complete extends boolean> = {
   readonly state: 'current';
   readonly complete: Complete;
@@ -23,22 +31,27 @@ type Current<Complete extends boolean> = {
 // that ended current began to read. rule: the fingerprint of the rule in the
 // last refresh that ended current and compared the rows; null before one, and
 // for a dataset that no Rule makes. A computed dataset has no counts until a
-// refresh counted its inputs, so it then waits or failed.
+// refresh counted its inputs, so it then waits, failed or was skipped.
 export type DerivedDatasetStatus = {
   readonly dataset: string;
   readonly asOf: string | null;
 } & (
   | ({ readonly kind: 'view' } & (
-      Unfinished<'waiting' | 'refreshing'> | Failed | Current<true>
+      Unfinished<'waiting' | 'refreshing'> | Failed | Skipped | Current<true>
     ))
   | ({ readonly kind: 'computed'; readonly rule: null } & (
-      Unfinished<'waiting'> | Failed
+      Unfinished<'waiting'> | Failed | Skipped
     ))
   | ({
       readonly kind: 'computed';
       readonly rule: string | null;
     } & DerivedCounts &
-      (Unfinished<'waiting' | 'refreshing'> | Failed | Current<boolean>))
+      (
+        | Unfinished<'waiting' | 'refreshing'>
+        | Failed
+        | Skipped
+        | Current<boolean>
+      ))
 );
 
 // A row of the derived_status view of a destination, with as_of as ISO text,
@@ -49,6 +62,7 @@ export type DerivedStatusRow = {
   readonly state: unknown;
   readonly asOf: string | null;
   readonly error: unknown;
+  readonly skippedBy: unknown;
   readonly inputs: unknown;
   readonly computed: unknown;
   readonly empty: unknown;
@@ -88,22 +102,29 @@ function ruleFingerprint(rule: unknown): string | null {
 
 // A derived_status row as the status that it records; null for a row whose
 // relation is gone, such as one of a dataset that the pipeline no longer
-// declares. A dataset that waits or failed can have no relation yet, so its
-// row always counts.
+// declares. A dataset that waits, failed or was skipped can have no relation
+// yet, so its row always counts.
 function recordedDerivedStatus(
   row: DerivedStatusRow,
 ): DerivedDatasetStatus | null {
   const state = derivedState(row.state);
-  if (!row.relationExists && state !== 'waiting' && state !== 'failed')
+  if (!row.relationExists && (state === 'refreshing' || state === 'current'))
     return null;
   const dataset = { dataset: String(row.dataset), asOf: row.asOf };
   const failure = { complete: false, error: String(row.error) } as const;
+  const skipped = {
+    complete: false,
+    error: null,
+    skippedBy: String(row.skippedBy),
+  } as const;
   const unfinished = { complete: false, error: null } as const;
   if (row.kind === 'view') {
     const view = { ...dataset, kind: 'view' } as const;
     switch (state) {
       case 'failed':
         return { ...view, state, ...failure };
+      case 'skipped':
+        return { ...view, state, ...skipped };
       case 'current':
         return { ...view, state, complete: true, error: null };
       default:
@@ -117,6 +138,8 @@ function recordedDerivedStatus(
     switch (state) {
       case 'failed':
         return { ...uncounted, state, ...failure };
+      case 'skipped':
+        return { ...uncounted, state, ...skipped };
       case 'waiting':
         return { ...uncounted, state, ...unfinished };
       default:
@@ -138,6 +161,8 @@ function recordedDerivedStatus(
   switch (state) {
     case 'failed':
       return { ...counted, state, ...failure };
+    case 'skipped':
+      return { ...counted, state, ...skipped };
     case 'current':
       return {
         ...counted,
@@ -156,6 +181,7 @@ function derivedState(value: unknown): DerivedDatasetStatus['state'] {
     case 'refreshing':
     case 'current':
     case 'failed':
+    case 'skipped':
       return value;
     default:
       throw new TypeError(

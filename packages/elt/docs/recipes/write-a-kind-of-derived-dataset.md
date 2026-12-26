@@ -2,7 +2,7 @@
 
 **Use case.** A host loads notes, and a reader wants one row for each word of the notes, with the number of notes that have the word. A `View` cannot do this, because SQL alone cannot split a text into words. A `ComputedDataset` cannot do it either, because it keeps one output for each key: one row for each note, not one row for each word that many notes share. Without its own kind of derived dataset, the host counts the words after each run, and a reader sees counts that are not in step with the loaded notes.
 
-**What you need.** `DerivedDataset` of `@eltjs/elt`, and the part that elt-sqlite gives a kind in another package, `SQLiteDerivedStatus`, and `quoteIdentifier` of `@zukhruf/sql/sqlite` for its names. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
+**What you need.** `DerivedDataset` of `@eltjs/elt`, and the part that elt-sqlite gives a kind in another package, `SQLiteDerivedStatus` and `recordSkipped`, and `quoteIdentifier` of `@zukhruf/sql/sqlite` for its names. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
 
 ## The steps
 
@@ -13,7 +13,8 @@
 5. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
 6. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
 7. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
-8. Declare the dataset in `derived` of the `Pipeline`.
+8. In `skip({ by, clock })`, write that a dataset that this one reads failed, with `recordSkipped` of elt-sqlite. The pipeline calls it in place of `refresh`, and the dataset keeps its rows.
+9. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
 
@@ -45,6 +46,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  recordSkipped,
   sameFile,
   warehouse,
 } from '@eltjs/elt-sqlite';
@@ -98,6 +100,21 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       among,
       sameStore: sameFile,
       key: (name) => name.toLowerCase(),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.name,
+      kind: 'computed',
+      by,
+      clock,
     });
   }
 

@@ -229,15 +229,16 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
                 `${keyText(column)} = JSON_VALUE(p.[source], '$[${index}]') ${binary}`,
             )
             .join(' AND ');
+    const sourceName =
+      options.from instanceof SqlServerTable
+        ? `${warehouseSchema}.${options.from.raw}`
+        : options.from.qualifiedName;
     const passages = new Passages({
       into,
       name: names.passages,
       parts: rawParts,
       source,
-      sourceName:
-        options.from instanceof SqlServerTable
-          ? `${warehouseSchema}.${options.from.raw}`
-          : options.from.qualifiedName,
+      sourceName,
       join,
       metadata,
       language: options.keywords?.language ?? english,
@@ -287,7 +288,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
       description: `How far the relations of the vectorizer ${name} are in step with their source. ${description}`,
       columns: {
         state:
-          'failed when a relation failed, waiting when one waits for its input, refreshing when one refreshes, else current.',
+          'failed when a relation failed, skipped when one was not refreshed because a dataset that it reads failed, waiting when one waits for its input, refreshing when one refreshes, else current.',
         as_of:
           'The earliest as_of of the relations: the data that every relation holds. NULL until each holds some.',
         pending_sources: 'The source rows that wait for their passages.',
@@ -305,7 +306,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
         .map((member) => `(${literal(member.qualifiedName)})`)
         .join(
           ', ',
-        )}) AS v ([dataset])), [rows] AS (SELECT m.[dataset], COALESCE(d.[state], N'waiting') AS [state], d.[as_of], COALESCE(d.[pending], 0) AS [pending], COALESCE(d.[failed], 0) AS [failed] FROM [members] AS m LEFT JOIN ${inWarehouse('derived_status')} AS d ON d.[dataset] = m.[dataset]) SELECT CASE MAX(CASE [state] WHEN N'failed' THEN 3 WHEN N'waiting' THEN 2 WHEN N'refreshing' THEN 1 ELSE 0 END) WHEN 3 THEN N'failed' WHEN 2 THEN N'waiting' WHEN 1 THEN N'refreshing' ELSE N'current' END AS [state], CASE WHEN COUNT([as_of]) = COUNT(*) THEN MIN([as_of]) END AS [as_of], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [pending_sources], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [pending_vectors], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [failed_sources], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [failed_vectors], COALESCE((SELECT [pending] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [pending_files], COALESCE((SELECT [failed] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [failed_files] FROM [rows]`,
+        )}) AS v ([dataset])), [rows] AS (SELECT m.[dataset], COALESCE(d.[state], N'waiting') AS [state], d.[as_of], COALESCE(d.[pending], 0) AS [pending], COALESCE(d.[failed], 0) AS [failed] FROM [members] AS m LEFT JOIN ${inWarehouse('derived_status')} AS d ON d.[dataset] = m.[dataset]) SELECT CASE MAX(CASE [state] WHEN N'failed' THEN 4 WHEN N'skipped' THEN 3 WHEN N'waiting' THEN 2 WHEN N'refreshing' THEN 1 ELSE 0 END) WHEN 4 THEN N'failed' WHEN 3 THEN N'skipped' WHEN 2 THEN N'waiting' WHEN 1 THEN N'refreshing' ELSE N'current' END AS [state], CASE WHEN COUNT([as_of]) = COUNT(*) THEN MIN([as_of]) END AS [as_of], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [pending_sources], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [pending_vectors], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [failed_sources], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [failed_vectors], COALESCE((SELECT [pending] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [pending_files], COALESCE((SELECT [failed] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [failed_files] FROM [rows]`,
     });
     // First, so no member meets a view of the host at the name of a base
     // table, nor a view over the relations of the chunks that it remakes.
@@ -313,6 +314,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
       into,
       name: names.formerViews,
       tables: [names.passages, names.passageVectors],
+      sourceName,
     });
     this.members = Object.freeze([formerViews, ...leaves, status]);
     this.contract = Object.freeze({

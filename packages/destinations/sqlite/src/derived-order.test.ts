@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -27,6 +28,7 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
+  readDerivedStatus,
 } from './index.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -93,6 +95,8 @@ class Keep extends UniformRule<string, typeof text, readonly ['id', 'text']> {
   readonly reads = ['id', 'text'] as const;
   readonly #name: string;
   readonly #calls: string[];
+  // While set, a refresh of the dataset fails with it.
+  refusal: Error | undefined;
 
   constructor(name: string, calls: string[]) {
     super();
@@ -105,6 +109,7 @@ class Keep extends UniformRule<string, typeof text, readonly ['id', 'text']> {
   }
 
   async madeBy() {
+    if (this.refusal !== undefined) throw this.refusal;
     return 'keep-v1';
   }
 
@@ -139,6 +144,7 @@ function warehouse(directory: string) {
     source,
     notes,
     calls,
+    destination,
     view: (
       name: string,
       sql: string,
@@ -154,13 +160,18 @@ function warehouse(directory: string) {
         columns,
         sql,
       }),
-    computed: (name: string, from: SQLiteTable | View, into = destination) =>
+    computed: (
+      name: string,
+      from: SQLiteTable | View,
+      into = destination,
+      compute = new Keep(name, calls),
+    ) =>
       new ComputedDataset({
         into,
         name,
         description: `The computed dataset ${name}.`,
         from: [from],
-        compute: new Keep(name, calls),
+        compute,
       }),
     pipeline: (derived: readonly DeclaredDataset<SQLiteTable>[]) =>
       new Pipeline({
@@ -795,7 +806,7 @@ test('a stop during an order comes before the next view is asked what it reads, 
   assert.deepEqual(asked, ['view_0']);
 });
 
-test('a view with a column that SQLite cannot name fails alone, and a view that reads it waits', async () => {
+test('a view with a column that SQLite cannot name fails alone, and a view that reads it is skipped', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-order-');
   const { path, notes, view, computed, pipeline } = warehouse(scratch.path);
 
@@ -813,7 +824,7 @@ test('a view with a column that SQLite cannot name fails alone, and a view that 
     [
       { dataset: 'bad', state: 'failed' },
       { dataset: 'good', state: 'current' },
-      { dataset: 'over_bad', state: 'waiting' },
+      { dataset: 'over_bad', state: 'skipped' },
     ],
   );
 });
@@ -873,4 +884,142 @@ test('views that read each other fail in a watch, which goes on and gives the er
     events.toSorted((one, other) => one.localeCompare(other)),
     ['left_view: Error: no such table: right_view', 'pass'],
   );
+});
+
+test('a chain of three below a computed dataset that fails keeps its rows and tells that it was skipped by the failed one, and is up to date after the run that recovers it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-order-');
+  const { path, source, notes, calls, destination, view, computed, pipeline } =
+    warehouse(scratch.path);
+  const keep = new Keep('base', calls);
+  const base = computed('base', notes, destination, keep);
+  const over = view('over_base', 'SELECT id, text FROM base');
+  const middle = computed('middle', over);
+  const top = view('top', 'SELECT id, text FROM middle');
+  const run = () => pipeline([top, middle, over, base]).run();
+  const texts = () =>
+    rows(path, 'SELECT text FROM top UNION ALL SELECT text FROM middle').map(
+      ({ text }) => text,
+    );
+  const recorded = () =>
+    rows(
+      path,
+      'SELECT dataset, state, skipped_by, error, inputs, as_of FROM derived_status ORDER BY dataset',
+    );
+  await run();
+  const [, middleBefore, overBefore, topBefore] = recorded();
+
+  source.rows.set('n1', 'new');
+  keep.refusal = new Error('the model is unreachable');
+  await assert.rejects(run(), { name: 'DerivedDatasetError', dataset: 'base' });
+  const below = {
+    texts: texts(),
+    recorded: recorded(),
+    status: readDerivedStatus(path),
+  };
+  keep.refusal = undefined;
+  await run();
+
+  const skipped = { state: 'skipped', skipped_by: 'base', error: null };
+  assert.deepEqual(below.texts, ['old', 'old']);
+  assert.deepEqual(below.recorded.slice(1), [
+    { ...middleBefore, ...skipped },
+    { ...overBefore, ...skipped },
+    { ...topBefore, ...skipped },
+  ]);
+  assert.equal(below.status.complete, false);
+  assert.deepEqual(
+    below.status.datasets.map((status) => [
+      status.dataset,
+      status.kind,
+      status.complete,
+      status.state === 'skipped' ? status.skippedBy : status.error,
+    ]),
+    [
+      ['base', 'computed', false, 'the model is unreachable'],
+      ['middle', 'computed', false, 'base'],
+      ['over_base', 'view', false, 'base'],
+      ['top', 'view', false, 'base'],
+    ],
+  );
+  assert.deepEqual(texts(), ['new', 'new']);
+  assert.deepEqual(
+    recorded().map(({ state, skipped_by }) => [state, skipped_by]),
+    [
+      ['current', null],
+      ['current', null],
+      ['current', null],
+      ['current', null],
+    ],
+  );
+});
+
+test('datasets below one that fails at the first run have no relation and no counts yet, and tell that they were skipped by it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-order-');
+  const { path, view, computed, pipeline } = warehouse(scratch.path);
+  const base = view('base', 'SELECT id, body AS text FROM notes');
+  const over = view('over_base', 'SELECT id, text FROM base');
+
+  await assert.rejects(pipeline([base, over, computed('kept', over)]).run(), {
+    dataset: 'base',
+  });
+
+  const skipped = {
+    asOf: null,
+    state: 'skipped',
+    complete: false,
+    error: null,
+    skippedBy: 'base',
+  };
+  assert.deepEqual(readDerivedStatus(path).datasets.slice(1), [
+    { dataset: 'kept', kind: 'computed', rule: null, ...skipped },
+    { dataset: 'over_base', kind: 'view', ...skipped },
+  ]);
+});
+
+test('a skip that the file cannot record fails nothing: a warning says why at each refresh, and the dataset below it is skipped too', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-order-');
+  const { path, view, pipeline } = warehouse(scratch.path);
+  {
+    using database = open(path);
+    database.exec(
+      `CREATE TRIGGER refuse BEFORE INSERT ON "_elt_derived_status" WHEN NEW."dataset" = 'over_base' BEGIN SELECT RAISE(ABORT, 'the skip is refused'); END`,
+    );
+  }
+  const warnings: string[] = [];
+  const listener = (warning: NodeJS.ErrnoException & { detail?: string }) => {
+    if (
+      warning.code === 'ELT_UNRECORDED_REFRESH' &&
+      warning.detail === 'the skip is refused'
+    )
+      warnings.push(warning.message);
+  };
+  process.on('warning', listener);
+  try {
+    await assert.rejects(
+      pipeline([
+        view('base', 'SELECT id, body AS text FROM notes'),
+        view('over_base', 'SELECT id, text FROM base'),
+        view('top', 'SELECT id, text FROM over_base'),
+      ]).run(),
+      { name: 'DerivedDatasetError', dataset: 'base' },
+    );
+    // A warning is emitted on the next tick.
+    await nextTurn();
+
+    // The refresh for the commit and the one after the pass.
+    const warned = 'derived_status could not record a skipped refresh';
+    assert.deepEqual(warnings, [warned, warned]);
+    assert.deepEqual(
+      rows(
+        path,
+        'SELECT dataset, state, skipped_by FROM derived_status ORDER BY dataset',
+      ),
+      [
+        { dataset: 'base', state: 'failed', skipped_by: null },
+        { dataset: 'top', state: 'skipped', skipped_by: 'base' },
+      ],
+    );
+  } finally {
+    process.off('warning', listener);
+  }
 });

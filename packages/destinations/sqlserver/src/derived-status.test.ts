@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
+import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -16,6 +18,7 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   ComputedDataset,
+  SqlServerDerivedStatus,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -248,5 +251,64 @@ test(
         { complete: false, datasets: [] },
       ],
     );
+  },
+);
+
+test(
+  'a warehouse with no skipped datasets is stale until the host applies the declaration, which keeps each status, and then takes a skipped one',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch({ applied: false });
+    const { admin } = database;
+    const former = new SqlServerDeclaration(
+      warehouse.statements.map((statement) =>
+        statement
+          .replace(`N'failed', N'skipped')`, `N'failed')`)
+          .replace(/, \[skipped_by\] nvarchar\(300\) NULL,\n.*IS NULL\)\)/, ''),
+      ),
+      { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: '_warehouse' },
+    );
+    await former.apply(admin, { rows: 'keep' });
+    await admin.query(
+      `INSERT INTO [_warehouse].[derived_status] ([dataset], [kind], [state], [error]) VALUES (N'marts.kept', N'computed', N'current', NULL), (N'marts.broken', N'view', N'failed', N'refused')`,
+      {},
+    );
+    const stale = await warehouse.check(admin).then(
+      () => assert.fail('the former warehouse fits'),
+      (error: unknown) => error,
+    );
+
+    await warehouse.apply(admin, { rows: 'keep' });
+    const statuses = async () =>
+      (
+        await admin.query(
+          'SELECT [dataset], [state], [error], [skipped_by] FROM [_warehouse].[derived_status] ORDER BY [dataset]',
+          {},
+        )
+      ).map((row) => ({ ...row }));
+    const kept = await statuses();
+    await new SqlServerDerivedStatus(
+      admin,
+      'marts.kept',
+      'computed',
+      globalThis,
+    ).skipped('broken');
+
+    assert.ok(stale instanceof SchemaDriftError, String(stale));
+    const broken = {
+      dataset: 'marts.broken',
+      state: 'failed',
+      error: 'refused',
+      skipped_by: null,
+    };
+    const row = { dataset: 'marts.kept', error: null };
+    assert.deepEqual(kept, [
+      broken,
+      { ...row, state: 'current', skipped_by: null },
+    ]);
+    assert.deepEqual(await statuses(), [
+      broken,
+      { ...row, state: 'skipped', skipped_by: 'broken' },
+    ]);
   },
 );

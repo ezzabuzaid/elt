@@ -5,6 +5,7 @@ export { SqlServerColumn } from './sql-server-column.ts';
 export { SqlServerColumns } from './sql-server-columns.ts';
 export type { SqlServerLogin } from './sql-server-connection.ts';
 export { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
+export { recordSkipped } from './sql-server-skipped.ts';
 export {
   SqlServerDestination,
   connectDestination,

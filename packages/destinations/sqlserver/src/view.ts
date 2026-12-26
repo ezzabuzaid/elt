@@ -19,6 +19,7 @@ import {
 import { failureType } from './sql-server-failure-type.ts';
 import { identifiers } from './sql-server-identifiers.ts';
 import { marts, warehouse } from './sql-server-schemas.ts';
+import { recordSkipped } from './sql-server-skipped.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import {
   type SqlServerView,
@@ -129,6 +130,21 @@ export class View extends DerivedDataset<SqlServerTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => identifiers.key(name),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'view',
+      by,
+      clock,
     });
   }
 

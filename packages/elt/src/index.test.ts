@@ -27,14 +27,17 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Catalog,
   type ChangeSignal,
+  CompositeDataset,
   Connection,
   Copy,
   CopyConfiguration,
   type CopyOutcome,
   CopyProgress,
   type DeclaredCopy,
+  type DeclaredDataset,
   DerivedDataset,
   DerivedDatasetError,
+  DerivedDatasetsError,
   Destination,
   type DocumentFile,
   DocumentParser,
@@ -4075,6 +4078,7 @@ test('under a watch, a dataset that fails while the watch waits for a change is 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4147,6 +4151,7 @@ test('a stop that ends a refresh is no dataset failure: a watch yields none and 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4227,6 +4232,7 @@ void test.each(
             },
           );
         }
+        override async skip(): Promise<void> {}
         override failureType(): FailureType {
           return 'system';
         }
@@ -4264,6 +4270,7 @@ test('an error that a dataset throws while it tells what it reads rejects the ru
     override async reads(): Promise<Reads<NamedTarget>> {
       throw broken;
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4302,6 +4309,7 @@ class Told extends DerivedDataset<NamedTarget> {
   override async reads(): Promise<Reads<NamedTarget>> {
     return this.#reads();
   }
+  override async skip(): Promise<void> {}
   override failureType(): FailureType {
     return 'system';
   }
@@ -4581,7 +4589,500 @@ void test.each(
     }),
 );
 
-test('a refresh for a commit passes over a dataset that failed, and still refreshes the one that reads it, listed before it', async (t) => {
+// A dataset that notes in events each refresh, with its kind, and each skip, with
+// its cause. It cannot tell what it reads when reads gives undefined. It fails
+// its first refreshes as outcomes says, and none after them.
+class Noted extends DerivedDataset<NamedTarget> {
+  readonly name: string;
+  readonly into = new DrainingDestination();
+  readonly relations: readonly string[] = [];
+  readonly #events: string[];
+  readonly #reads: () => Reads<NamedTarget>;
+  readonly #outcomes: (FailureType | 'refreshed')[];
+  constructor(
+    name: string,
+    {
+      events,
+      reads = () => [],
+      outcomes = [],
+    }: {
+      events: string[];
+      reads?: () => readonly DerivedDataset<NamedTarget>[] | undefined;
+      outcomes?: readonly (FailureType | 'refreshed')[];
+    },
+  ) {
+    super();
+    this.name = name;
+    this.#events = events;
+    this.#reads = () => {
+      const datasets = reads();
+      return datasets === undefined
+        ? { kind: 'unknown' }
+        : { kind: 'known', datasets };
+    };
+    this.#outcomes = [...outcomes];
+  }
+  override async reads(): Promise<Reads<NamedTarget>> {
+    return this.#reads();
+  }
+  override async skip({ by }: { readonly by: string }): Promise<void> {
+    this.#events.push(`${this.name} skipped by ${by}`);
+  }
+  override failureType(error: unknown): FailureType {
+    assert.ok(Error.isError(error));
+    return error.cause === 'transient' ? 'transient' : 'system';
+  }
+  override async refresh({
+    trigger,
+  }: {
+    readonly trigger: RefreshTrigger;
+  }): Promise<void> {
+    const outcome = this.#outcomes.shift() ?? 'refreshed';
+    if (outcome === 'refreshed') {
+      this.#events.push(`${this.name} ${trigger.kind}`);
+      return;
+    }
+    this.#events.push(`${this.name} failed`);
+    throw new Error('the store refused it', { cause: outcome });
+  }
+}
+
+// Many datasets that the pipeline refreshes as one.
+class NotedTogether extends CompositeDataset<NamedTarget> {
+  readonly name: string;
+  readonly members: CompositeDataset<NamedTarget>['members'];
+  constructor(name: string, members: CompositeDataset<NamedTarget>['members']) {
+    super();
+    this.name = name;
+    this.members = members;
+  }
+}
+
+// A clock that is at the time of a retry as soon as something waits for it, so a
+// run goes through its retries with no wait.
+function leapingClock() {
+  let leaps = 0;
+  return {
+    Date: globalThis.Date,
+    performance: { now: () => globalThis.performance.now() + leaps },
+    setTimeout: (callback: () => void, ms: number) => {
+      // The limit of each discovery is no wait of a retry (ADR 0048).
+      if (ms === 10 * 60_000)
+        return globalThis.setTimeout(callback, ms).unref();
+      if (ms < 1_000) return globalThis.setTimeout(callback, ms);
+      leaps += ms;
+      return globalThis.setTimeout(callback, 0);
+    },
+    clearTimeout: globalThis.clearTimeout,
+  };
+}
+
+// A run over one commit, so its derived datasets refresh for the commit, then
+// after the pass, and then for each retry.
+const runOnce = (derived: readonly DeclaredDataset<NamedTarget>[]) =>
+  new Pipeline({
+    clock: leapingClock(),
+    history: new MemoryHistory(),
+    connections: [leftOnly('noted', new ContextSource())],
+    derived,
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+test('each dataset of a chain below one that fails is skipped once by the failed one, and refreshes in the retry that recovers it, as the refresh after the pass that it missed', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', {
+    events,
+    outcomes: ['transient', 'transient'],
+  });
+  const first = new Noted('first', { events, reads: () => [base] });
+  const second = new Noted('second', { events, reads: () => [first] });
+  const third = new Noted('third', { events, reads: () => [second] });
+
+  await runOnce([third, second, first, base]);
+
+  assert.deepEqual(events, [
+    'base failed',
+    'first skipped by base',
+    'second skipped by base',
+    'third skipped by base',
+    'base failed',
+    'base pass',
+    'first pass',
+    'second pass',
+    'third pass',
+  ]);
+});
+
+test('a dataset with two failed inputs is skipped by the other one once the first recovers', async () => {
+  const events: string[] = [];
+  const one = new Noted('one', { events, outcomes: ['system'] });
+  const other = new Noted('other', { events, outcomes: ['system', 'system'] });
+  const reader = new Noted('reader', { events, reads: () => [one, other] });
+
+  await assert.rejects(runOnce([one, other, reader]), { dataset: 'other' });
+
+  assert.deepEqual(events, [
+    'one failed',
+    'other failed',
+    'reader skipped by one',
+    'one pass',
+    'other failed',
+    'reader skipped by other',
+  ]);
+});
+
+test('of datasets that tell a circle, the first one of the list is tried again after it failed, and the others then refresh, so none is skipped for ever', async () => {
+  const events: string[] = [];
+  const list: Noted[] = [];
+  const a = new Noted('a', {
+    events,
+    reads: () => list,
+    outcomes: ['system'],
+  });
+  const b = new Noted('b', { events, reads: () => [a] });
+  list.push(b);
+
+  await runOnce([a, b]);
+
+  assert.deepEqual(events, ['a failed', 'b skipped by a', 'a pass', 'b pass']);
+});
+
+test('the members after the failed one of a composite are skipped by it, so is a dataset that reads one of them, and a dataset that reads only the member before it refreshes', async () => {
+  const events: string[] = [];
+  const before = new Noted('before', { events });
+  const failing = new Noted('failing', {
+    events,
+    outcomes: ['system', 'system'],
+  });
+  const after = new Noted('after', { events });
+  const readsBefore = new Noted('reads_before', {
+    events,
+    reads: () => [before],
+  });
+  const readsAfter = new Noted('reads_after', { events, reads: () => [after] });
+
+  await assert.rejects(
+    runOnce([
+      new NotedTogether('together', [before, failing, after]),
+      readsBefore,
+      readsAfter,
+    ]),
+    { name: 'DerivedDatasetError', dataset: 'together' },
+  );
+
+  assert.deepEqual(events, [
+    'before commit',
+    'failing failed',
+    'after skipped by failing',
+    'reads_before commit',
+    'reads_after skipped by failing',
+    'before pass',
+    'failing failed',
+    'reads_before pass',
+  ]);
+});
+
+test('of a composite below a failed dataset, the members that read it are skipped by it, also through each other, and a member that reads none of them refreshes', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', { events, outcomes: ['system'] });
+  const reader = new Noted('reader', { events, reads: () => [base] });
+  const below = new Noted('below', { events, reads: () => [reader] });
+  const beside = new Noted('beside', { events });
+
+  await runOnce([base, new NotedTogether('together', [reader, below, beside])]);
+
+  assert.deepEqual(events, [
+    'base failed',
+    'reader skipped by base',
+    'below skipped by base',
+    'beside commit',
+    'base pass',
+    'reader pass',
+    'below pass',
+    'beside pass',
+  ]);
+});
+
+test('a dataset that failed is skipped once one that it reads fails too, and the run rejects with that one alone', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', { events, outcomes: ['refreshed', 'system'] });
+  const reader = new Noted('reader', {
+    events,
+    reads: () => [base],
+    outcomes: ['transient'],
+  });
+
+  await assert.rejects(runOnce([base, reader]), {
+    name: 'DerivedDatasetError',
+    dataset: 'base',
+  });
+
+  assert.deepEqual(events, [
+    'base commit',
+    'reader failed',
+    'base failed',
+    'reader skipped by base',
+  ]);
+});
+
+test('a dataset that failed and waits for the next pass stays failed when one that it reads fails in a retry, and the run rejects with both', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', {
+    events,
+    outcomes: ['refreshed', 'refreshed', 'system'],
+  });
+  const reader = new Noted('reader', {
+    events,
+    reads: () => [base],
+    outcomes: ['refreshed', 'system'],
+  });
+  const retried = new Noted('retried', {
+    events,
+    outcomes: ['refreshed', 'transient'],
+  });
+
+  await assert.rejects(
+    runOnce([base, reader, retried]),
+    (error) =>
+      error instanceof DerivedDatasetsError &&
+      error.errors.map(({ dataset }) => dataset).join() === 'base,reader',
+  );
+
+  assert.deepEqual(events.slice(3), [
+    'base pass',
+    'reader failed',
+    'retried failed',
+    'base failed',
+    'retried pass',
+  ]);
+});
+
+test('once a dataset recovers while a composite below it waits for the next pass, a member before the failed one refreshes, and a member after it is skipped by the failed one', async () => {
+  const events: string[] = [];
+  const base = new Noted('base', {
+    events,
+    outcomes: ['refreshed', 'transient'],
+  });
+  const early = new Noted('early', { events, reads: () => [base] });
+  const broken = new Noted('broken', {
+    events,
+    outcomes: ['refreshed', 'system'],
+  });
+  const late = new Noted('late', { events, reads: () => [base] });
+
+  await assert.rejects(
+    runOnce([base, new NotedTogether('together', [early, broken, late])]),
+    { name: 'DerivedDatasetError', dataset: 'together' },
+  );
+
+  assert.deepEqual(events.slice(4), [
+    'base failed',
+    'early skipped by base',
+    'broken failed',
+    'late skipped by base',
+    'base pass',
+    'early pass',
+    'late skipped by broken',
+  ]);
+});
+
+test('a dataset that always fails is tried as often as the limit allows, also when one that it reads fails every second time', async () => {
+  const always = Array.from({ length: 100 }, () => 'transient' as const);
+  const alone: string[] = [];
+  const below: string[] = [];
+  const base = new Noted('base', {
+    events: below,
+    outcomes: always.map((failed, at) => (at % 2 === 0 ? failed : 'refreshed')),
+  });
+
+  await assert.rejects(
+    runOnce([new Noted('reader', { events: alone, outcomes: always })]),
+    { name: 'DerivedDatasetError', dataset: 'reader' },
+  );
+  await assert.rejects(
+    runOnce([
+      base,
+      new Noted('reader', {
+        events: below,
+        reads: () => [base],
+        outcomes: always,
+      }),
+    ]),
+    { name: /^DerivedDatasets?Error$/ },
+  );
+
+  const tries = (events: readonly string[]) =>
+    events.filter((event) => event === 'reader failed').length;
+  assert.ok(
+    tries(below) <= tries(alone),
+    `${tries(below)} tries, ${tries(alone)} alone`,
+  );
+});
+
+test('a skip that the store refuses to record is tried again after the pass, and not in each refresh before the next one', async () => {
+  const events: string[] = [];
+  class Unrecorded extends Noted {
+    override async skip(options: { readonly by: string }): Promise<void> {
+      await super.skip(options);
+      throw new Error('the store gives no answer');
+    }
+  }
+  const base = new Noted('base', { events, outcomes: ['system', 'system'] });
+  const reader = new Unrecorded('reader', { events, reads: () => [base] });
+  const retried = new Noted('retried', {
+    events,
+    outcomes: ['refreshed', 'transient', 'transient', 'transient'],
+  });
+
+  await assert.rejects(runOnce([base, reader, retried]), { dataset: 'base' });
+
+  assert.deepEqual(events, [
+    'base failed',
+    'reader skipped by base',
+    'retried commit',
+    'base failed',
+    'reader skipped by base',
+    'retried failed',
+    'retried failed',
+    'retried failed',
+    'retried pass',
+  ]);
+});
+
+test('the error of a dataset in a circle has one full stop after the text of its store, whether that text ends with one or not', () => {
+  const messages = ['no such table: b', "Invalid object name 'b'."].map(
+    (text) =>
+      new DerivedDatasetError('a', new Error(text), ['a', 'b', 'a']).message,
+  );
+
+  assert.deepEqual(messages, [
+    'Derived dataset a failed: no such table: b. The datasets read each other in a circle: a -> b -> a',
+    "Derived dataset a failed: Invalid object name 'b'. The datasets read each other in a circle: a -> b -> a",
+  ]);
+});
+
+test('over a list in a right order whose datasets fail and recover, no dataset refreshes after a failed or skipped one that it told it reads, each skip names one that is failed, and at the end each refreshed after all that it really reads', async () => {
+  for (let seed = 0; seed < 500; seed += 1) {
+    const pick = seeded(seed);
+    const events: string[] = [];
+    const right: Noted[] = [];
+    const really = new Map<string, readonly Noted[]>();
+    const wrongly = new Map<string, readonly Noted[]>();
+    const silent = new Set<string>();
+    const size = 2 + pick(7);
+    for (let index = 0; index < size; index += 1) {
+      const name = `d${index}`;
+      const real = right.filter(() => pick(3) === 0);
+      really.set(name, real);
+      if (pick(5) === 0) silent.add(name);
+      right.push(
+        new Noted(name, {
+          events,
+          reads: () =>
+            silent.has(name)
+              ? undefined
+              : [...real, ...(wrongly.get(name) ?? [])],
+          outcomes: Array.from({ length: pick(4) }, () =>
+            pick(2) === 0 ? 'transient' : 'refreshed',
+          ),
+        }),
+      );
+    }
+    for (const { name } of right)
+      wrongly.set(
+        name,
+        right.filter(() => pick(6) === 0),
+      );
+
+    await runOnce(right);
+
+    const shown = `seed ${seed}: ${events.join(', ')}`;
+    // What each event left of its dataset, and when each last refreshed.
+    const left = new Map<string, 'refreshed' | 'failed' | 'skipped'>();
+    const last = new Map<string, number>();
+    for (const [at, event] of events.entries()) {
+      const [name = '', what, , by = ''] = event.split(' ');
+      if (what === 'failed') left.set(name, 'failed');
+      else if (what === 'skipped') {
+        assert.equal(left.get(by), 'failed', `${shown}: at ${at}`);
+        left.set(name, 'skipped');
+      } else {
+        left.set(name, 'refreshed');
+        last.set(name, at);
+        if (!silent.has(name))
+          for (const read of really.get(name) ?? [])
+            assert.equal(
+              left.get(read.name),
+              'refreshed',
+              `${shown}: ${name} at ${at} really reads ${read.name}`,
+            );
+      }
+    }
+    for (const [name, reads] of really)
+      for (const read of reads)
+        assert.ok(
+          Number(last.get(read.name)) < Number(last.get(name)),
+          `${shown}: ${name} is older than ${read.name}, which it really reads`,
+        );
+  }
+});
+
+test('however datasets and members of composites fail, a run ends, and each one that is skipped at its end names one that is failed', async () => {
+  for (let seed = 0; seed < 500; seed += 1) {
+    const pick = seeded(seed);
+    const events: string[] = [];
+    const noted: Noted[] = [];
+    const declared: DeclaredDataset<NamedTarget>[] = [];
+    const size = 2 + pick(4);
+    for (let index = 0; index < size; index += 1) {
+      const member = (at: number) => {
+        const reads = noted.filter(() => pick(3) === 0);
+        const one = new Noted(`d${index}m${at}`, {
+          events,
+          reads: () => reads,
+          outcomes: Array.from({ length: pick(6) }, () => {
+            const outcome = pick(4);
+            if (outcome === 0) return 'system';
+            return outcome === 1 ? 'transient' : 'refreshed';
+          }),
+        });
+        noted.push(one);
+        return one;
+      };
+      const first = member(0);
+      const others = Array.from({ length: pick(3) }, (_, at) => member(at + 1));
+      declared.push(
+        others.length === 0
+          ? first
+          : new NotedTogether(`d${index}`, [first, ...others]),
+      );
+    }
+
+    await runOnce(declared).catch((error: unknown) => {
+      assert.ok(
+        error instanceof DerivedDatasetError ||
+          error instanceof DerivedDatasetsError,
+        `seed ${seed}: ${String(error)}`,
+      );
+    });
+
+    const left = new Map(
+      events.map((event) => {
+        const [name = '', what, , by] = event.split(' ');
+        return [name, { what, by }];
+      }),
+    );
+    for (const [name, { what, by }] of left)
+      if (what === 'skipped')
+        assert.equal(
+          left.get(String(by))?.what,
+          'failed',
+          `seed ${seed}: ${name} in ${events.join(', ')}`,
+        );
+  }
+});
+
+test('a refresh for a commit passes over a dataset that failed, and skips the one that reads it, listed before it, once for all commits', async (t) => {
   const refreshed: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
@@ -4590,6 +5091,7 @@ test('a refresh for a commit passes over a dataset that failed, and still refres
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4599,22 +5101,16 @@ test('a refresh for a commit passes over a dataset that failed, and still refres
     }
   }
   const refused = new Refused();
-  class Reader extends DerivedDataset<NamedTarget> {
-    readonly name = 'reader';
-    readonly into = new DrainingDestination();
-    readonly relations: readonly string[] = [];
-    override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [refused] };
-    }
-    override failureType(): FailureType {
-      return 'system';
-    }
-    override async refresh(): Promise<void> {
-      refreshed.push(this.name);
-    }
-  }
+  const reader = new Noted('reader', {
+    events: refreshed,
+    reads: () => [refused],
+  });
+  const beside = new Told('beside', refreshed, () => ({
+    kind: 'known',
+    datasets: [],
+  }));
   // Two commits, each held until the refresh that it asked for reached the
-  // reader.
+  // dataset beside the failed one.
   class Committing extends ContextSource {
     protected override async *extract(
       configuration: CopyConfiguration,
@@ -4626,7 +5122,7 @@ test('a refresh for a commit passes over a dataset that failed, and still refres
         await waitFor(
           () =>
             assert.ok(
-              refreshed.filter((name) => name === 'reader').length >= at,
+              refreshed.filter((name) => name === 'beside').length >= at,
             ),
           { signal: t.signal, interval: 1 },
         );
@@ -4651,7 +5147,7 @@ test('a refresh for a commit passes over a dataset that failed, and still refres
         ],
       }),
     ],
-    derived: [new Reader(), refused],
+    derived: [reader, refused, beside],
     admission: new SemaphoreSlim(1),
   });
 
@@ -4662,10 +5158,11 @@ test('a refresh for a commit passes over a dataset that failed, and still refres
 
   assert.deepEqual(refreshed, [
     'refused',
-    'reader',
-    'reader',
+    'reader skipped by refused',
+    'beside',
+    'beside',
     'refused',
-    'reader',
+    'beside',
   ]);
 });
 
@@ -4678,6 +5175,7 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4697,6 +5195,7 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4774,6 +5273,7 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4789,6 +5289,7 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -4841,6 +5342,7 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       throw broken;
     }
@@ -5263,6 +5765,7 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'transient';
     }
@@ -5285,6 +5788,7 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }
@@ -5303,9 +5807,10 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     derived: [new Dropped(), new Long()],
     admission: new SemaphoreSlim(1),
   });
-  const warnings: string[] = [];
+  // The tests of a file share the process, so another one can warn meanwhile.
+  let warned = false;
   const listener = (warning: Error) => {
-    warnings.push(warning.name);
+    warned ||= warning.name === 'TimeoutNegativeWarning';
   };
   process.on('warning', listener);
 
@@ -5315,8 +5820,8 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     await setImmediate();
 
     assert.deepEqual(
-      { tries, waits, warnings },
-      { tries: ['pass', 'pass'], waits: [0], warnings: [] },
+      { tries, waits, warned },
+      { tries: ['pass', 'pass'], waits: [0], warned: false },
     );
   } finally {
     process.off('warning', listener);
@@ -5335,6 +5840,7 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
     override async reads(): Promise<Reads<NamedTarget>> {
       return { kind: 'known', datasets: [] };
     }
+    override async skip(): Promise<void> {}
     override failureType(): FailureType {
       return 'system';
     }

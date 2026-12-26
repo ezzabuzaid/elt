@@ -28,6 +28,7 @@ test('record writes an ordinary failure of a refresh as failed, with its message
       state: 'failed',
       refreshing_since: null,
       error: 'the model is unreachable',
+      skipped_by: null,
     },
   ]);
 });

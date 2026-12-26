@@ -1,5 +1,7 @@
 # Each derived dataset tells readers how current it is
 
+Extended on 2026-12-26 (#9248) by [ADR 0061](./0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md): a fifth state, `skipped`, with the name of the failed dataset in `skipped_by`.
+
 ADR 0017 asks for a refresh at each commit, and leaves the completeness of derived data to the reader. A probe on 2026-11-09 (#4201) showed what a reader then saw: when `sync_status` said `succeeded`, a computed dataset of vectors held 112 of 600 rows, and a view gave `no such table` for 1.13 seconds longer. With the model down, each of the 600 rows failed, and `sync_status` still said `succeeded`. Before the first attempt, `sync_status` is empty. Datahub's MCP reads the warehouse with no other source, so it must say "still loading" or "as of" (backlog #4207).
 
 The leading systems give a reader one row for each derived object:

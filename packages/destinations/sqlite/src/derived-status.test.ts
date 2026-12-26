@@ -21,6 +21,7 @@ import {
 
 import {
   ComputedDataset,
+  SQLiteDerivedStatus,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -449,4 +450,50 @@ test('a warehouse that an elt-sqlite with no rule in derived_status made reads a
   upstream.ids = ['a', 'b', 'c'];
   await run();
   assert.deepEqual(shoutedRule(), [[true, 'shout-1']]);
+});
+
+test('a warehouse of an elt-sqlite with no skipped datasets reads as not complete until the host applies the declaration, which keeps each status, and then takes a skipped one', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-status-');
+  const { path, pipeline, shouted, chosen } = notes(scratch.path);
+  const former = new SqliteDeclaration(
+    warehouse.statements.map((statement) =>
+      statement
+        .replace(`'failed', 'skipped')`, `'failed')`)
+        .replace(/, "skipped_by" TEXT,\n.*IS NOT NULL\)\)/, '')
+        .replace(' "skipped_by",', ''),
+    ),
+    { name: '@eltjs/elt-sqlite/warehouse' },
+  );
+  await pipeline(chosen, shouted()).run();
+  const before = readDerivedStatus(path);
+  {
+    using database = open(path);
+    former.apply(database, { rows: 'keep' });
+  }
+  const columns = storedRows(
+    path,
+    `SELECT name FROM pragma_table_info('_elt_derived_status') WHERE name = 'skipped_by'`,
+  );
+  const unread = readDerivedStatus(path);
+
+  using database = open(path);
+  warehouse.apply(database, { rows: 'keep' });
+  const kept = readDerivedStatus(path);
+  await new SQLiteDerivedStatus(
+    database,
+    'shouted',
+    'computed',
+    globalThis,
+  ).skipped('chosen');
+
+  assert.deepEqual(columns, []);
+  assert.deepEqual(unread, { complete: false, datasets: [] });
+  assert.deepEqual(kept, before);
+  assert.deepEqual(
+    storedRows(
+      path,
+      `SELECT state, skipped_by FROM derived_status WHERE dataset = 'shouted'`,
+    ),
+    [{ state: 'skipped', skipped_by: 'chosen' }],
+  );
 });

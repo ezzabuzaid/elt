@@ -16,6 +16,7 @@ import {
   SQLiteDerivedStatus,
   type SQLiteDestination,
   type SQLiteTable,
+  recordSkipped,
   sameFile,
 } from '@eltjs/elt-sqlite';
 
@@ -134,6 +135,21 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       among,
       sameStore: sameFile,
       key: (name) => name.toLowerCase(),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.name,
+      kind: 'computed',
+      by,
+      clock,
     });
   }
 

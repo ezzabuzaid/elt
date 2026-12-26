@@ -50,7 +50,7 @@ _Avoid_: Reader view, materialized view
 
 **Wait**:
 A derived dataset waits while a relation that it reads is not there, and its refresh does not fail. A view waits for what a copy of the pipeline, or a derived dataset before it, has not made yet: a reader view, a raw table, or a relation that the derived dataset names as its own, such as one of the parts of a computed dataset or the FTS5 table of a keyword index. The refresh then makes no view. A computed dataset waits for each table and view of its `from`, and keeps the output rows that it made.
-_Avoid_: Skip (a view that waits appears at a later refresh), pending
+_Avoid_: Skip (the pipeline skips a dataset that reads a failed one, which then keeps its data), pending
 
 **Computed dataset**:
 A derived dataset that keeps one output row for each key in the table `raw_<name>`. Readers query it through the view `<name>`. Each refresh is a load of the SQLite file, so its commits have numbers and its table has a history.

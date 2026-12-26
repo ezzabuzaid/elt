@@ -20,6 +20,7 @@ import {
   inWarehouse,
   marts,
   quote,
+  recordSkipped,
   sameDatabase,
   warehouseSchema,
 } from '@eltjs/elt-sqlserver';
@@ -147,6 +148,21 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => name.toLowerCase(),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'computed',
+      by,
+      clock,
     });
   }
 

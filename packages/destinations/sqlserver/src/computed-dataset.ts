@@ -68,6 +68,7 @@ import {
   warehouse,
 } from './sql-server-schemas.ts';
 import { forgetShapes } from './sql-server-shapes.ts';
+import { recordSkipped } from './sql-server-skipped.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import { View, made } from './view.ts';
 
@@ -331,6 +332,21 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => identifiers.key(name),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'computed',
+      by,
+      clock,
     });
   }
 

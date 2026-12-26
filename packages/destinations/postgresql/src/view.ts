@@ -20,6 +20,7 @@ import { failureType } from './postgres-failure-type.ts';
 import { identifiers } from './postgres-identifiers.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSession, Stopping } from './postgres-session.ts';
+import { recordSkipped } from './postgres-skipped.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
   type PostgresView,
@@ -134,6 +135,24 @@ export class View extends DerivedDataset<PostgresTable> {
       among,
       sameStore: sameDatabase,
       key: (name) => identifiers.key(name),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+    signal,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.qualifiedName,
+      kind: 'view',
+      by,
+      clock,
+      signal,
     });
   }
 

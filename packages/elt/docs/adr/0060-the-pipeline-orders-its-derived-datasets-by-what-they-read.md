@@ -62,7 +62,7 @@ Rules 1 and 2 are safe in a right list too: what a dataset told, when it told al
 
 So the questions of an order grow with the datasets and not with their square. 40 datasets that all miss a table that nothing loads are 40 questions, 40 that never can tell are 79, and 20 that never can tell with 20 that each read one of them are 59. A stop of the run or the watch ends the order before the next question, and also in a question, whatever error `reads` rejects with. A turn of the event loop comes before each one, because SQLite answers in the turn that asks it.
 
-A dataset that failed, or that a commit refresh passes over, counts as refreshed for the order. The datasets that read it still refresh, as [ADR 0031](./0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md) says.
+A dataset that failed, or that a commit refresh passes over, counts as refreshed for the order. The datasets that told that they read a failed one are given in their place too, and are skipped there ([ADR 0061](./0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md)).
 
 ## Precedents
 

@@ -28,6 +28,7 @@ import {
   type SqlServerTable,
   View,
   warehouse as declaration,
+  readDerivedStatus,
 } from './index.ts';
 
 const sqlServer = new SqlServer({ environment: process.env });
@@ -222,14 +223,14 @@ test(
 
 void test.each(
   [
-    ['on a new database', () => [], "Invalid object name 'right_view'.."],
+    ['on a new database', () => [], "Invalid object name 'right_view'."],
     [
       'on a database that holds both',
       ({ view }: ReturnType<typeof warehouse>) => [
         view('left_view', 'SELECT id, text FROM notes'),
         view('right_view', 'SELECT id, text FROM left_view'),
       ],
-      'The statement terminated. The maximum recursion 100 has been exhausted before statement completion..',
+      'The statement terminated. The maximum recursion 100 has been exhausted before statement completion.',
     ],
   ] as const,
   ([where, held, refusal]) =>
@@ -759,5 +760,78 @@ test(
     assert.deepEqual(await database.rows('SELECT id, text FROM marts.high'), [
       { id: 'n1', text: 'old' },
     ]);
+  },
+);
+
+test(
+  'datasets below a view that fails keep their rows and tell that they were skipped by it, and are up to date after the run that recovers it',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { loaded, view, computed, pipeline } = warehouse(database.login);
+    const base = (text: string) =>
+      view('base', `SELECT id, ${text} AS text FROM notes`);
+    const over = view('over_base', 'SELECT id, text FROM base');
+    const kept = computed('kept', over);
+    const top = view('last', 'SELECT id, text FROM kept');
+    const run = (text: string) => pipeline([base(text), over, kept, top]).run();
+    const below = async () => ({
+      top: await database.rows('SELECT text FROM marts.last'),
+      status: await database.rows(
+        `SELECT dataset, state, skipped_by, error, inputs, as_of FROM marts.derived_status WHERE dataset <> 'marts.base' ORDER BY dataset`,
+      ),
+    });
+    await run('text');
+    const before = await below();
+
+    loaded.set('n1', 'new');
+    await assert.rejects(run('no_such_column'), {
+      name: 'DerivedDatasetError',
+      dataset: 'base',
+    });
+    const skipped = await below();
+    const read = await readDerivedStatus(database.login);
+    await run('text');
+    const after = await below();
+
+    assert.deepEqual(before.top, [{ text: 'old' }]);
+    assert.deepEqual(skipped, {
+      top: before.top,
+      status: before.status.map((row) => ({
+        ...row,
+        state: 'skipped',
+        skipped_by: 'base',
+      })),
+    });
+    assert.deepEqual(
+      read.datasets.map((status) => [
+        status.dataset,
+        status.state,
+        status.state === 'skipped' ? status.skippedBy : null,
+      ]),
+      [
+        ['marts.base', 'failed', null],
+        ['marts.kept', 'skipped', 'base'],
+        ['marts.last', 'skipped', 'base'],
+        ['marts.over_base', 'skipped', 'base'],
+      ],
+    );
+    assert.deepEqual(
+      {
+        top: after.top,
+        status: after.status.map(({ state, skipped_by }) => [
+          state,
+          skipped_by,
+        ]),
+      },
+      {
+        top: [{ text: 'new' }],
+        status: [
+          ['current', null],
+          ['current', null],
+          ['current', null],
+        ],
+      },
+    );
   },
 );

@@ -282,7 +282,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
       description: `How far the relations of the vectorizer ${name} are in step with their source. ${description}`,
       columns: {
         state:
-          'failed when a relation failed, waiting when one waits for its input, refreshing when one refreshes, else current.',
+          'failed when a relation failed, skipped when one was not refreshed because a dataset that it reads failed, waiting when one waits for its input, refreshing when one refreshes, else current.',
         as_of:
           'The earliest as_of of the relations: the data that every relation holds. NULL until each holds some.',
         pending_sources: 'The source rows that wait for their passages.',
@@ -300,7 +300,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
         .map(({ name: member }) => `(${literal(member)})`)
         .join(
           ', ',
-        )}), "rows" AS (SELECT m."dataset", coalesce(d."state", 'waiting') AS "state", d."as_of", coalesce(d."pending", 0) AS "pending", coalesce(d."failed", 0) AS "failed" FROM "members" AS m LEFT JOIN "derived_status" AS d ON d."dataset" = m."dataset") SELECT CASE max(CASE "state" WHEN 'failed' THEN 3 WHEN 'waiting' THEN 2 WHEN 'refreshing' THEN 1 ELSE 0 END) WHEN 3 THEN 'failed' WHEN 2 THEN 'waiting' WHEN 1 THEN 'refreshing' ELSE 'current' END AS "state", CASE WHEN count("as_of") = count(*) THEN min("as_of") END AS "as_of", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(names.chunks)}) AS "pending_sources", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(names.embeddings)}) AS "pending_vectors", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(names.chunks)}) AS "failed_sources", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(names.embeddings)}) AS "failed_vectors", coalesce((SELECT "pending" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "pending_files", coalesce((SELECT "failed" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "failed_files" FROM "rows"`,
+        )}), "rows" AS (SELECT m."dataset", coalesce(d."state", 'waiting') AS "state", d."as_of", coalesce(d."pending", 0) AS "pending", coalesce(d."failed", 0) AS "failed" FROM "members" AS m LEFT JOIN "derived_status" AS d ON d."dataset" = m."dataset") SELECT CASE max(CASE "state" WHEN 'failed' THEN 4 WHEN 'skipped' THEN 3 WHEN 'waiting' THEN 2 WHEN 'refreshing' THEN 1 ELSE 0 END) WHEN 4 THEN 'failed' WHEN 3 THEN 'skipped' WHEN 2 THEN 'waiting' WHEN 1 THEN 'refreshing' ELSE 'current' END AS "state", CASE WHEN count("as_of") = count(*) THEN min("as_of") END AS "as_of", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(names.chunks)}) AS "pending_sources", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(names.embeddings)}) AS "pending_vectors", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(names.chunks)}) AS "failed_sources", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(names.embeddings)}) AS "failed_vectors", coalesce((SELECT "pending" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "pending_files", coalesce((SELECT "failed" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "failed_files" FROM "rows"`,
     });
     this.members = Object.freeze([...leaves, status]);
     this.contract = Object.freeze({

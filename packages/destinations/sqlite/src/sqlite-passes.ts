@@ -91,6 +91,7 @@ export function readDerivedStatus(path: string): DerivedStatuses {
         state: row.state,
         asOf: text(row.as_of),
         error: row.error,
+        skippedBy: row.skipped_by,
         inputs: row.inputs,
         computed: row.computed,
         empty: row.empty,

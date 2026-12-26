@@ -138,10 +138,11 @@ export const warehouse = new PostgresDeclaration(
     `CREATE TABLE ${derivedStatus} (
       dataset text PRIMARY KEY,
       kind text NOT NULL CHECK (kind IN ('view', 'computed')),
-      state text NOT NULL CHECK (state IN ('waiting', 'refreshing', 'current', 'failed')),
+      state text NOT NULL CHECK (state IN ('waiting', 'refreshing', 'current', 'failed', 'skipped')),
       as_of timestamptz, refreshed_at timestamptz, refreshing_since timestamptz, error text,
       inputs bigint, computed bigint, empty bigint, failed bigint, pending bigint,
-      rule text
+      rule text, skipped_by text,
+      CHECK ((state = 'skipped') = (skipped_by IS NOT NULL))
     )`,
     // How the database numbers its commits. The epoch names the numbering:
     // the first load of a database writes its row, so a database made again

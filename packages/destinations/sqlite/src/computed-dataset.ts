@@ -43,6 +43,7 @@ import {
   ruleValue,
   storedRuleValues,
 } from './sqlite-rule-columns.ts';
+import { recordSkipped } from './sqlite-skipped.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import { publishSQLiteViews } from './sqlite-views.ts';
 import { View } from './view.ts';
@@ -243,6 +244,21 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       among,
       sameStore: sameFile,
       key: (name) => identifiers.key(name),
+    });
+  }
+
+  override async skip({
+    by,
+    clock,
+  }: {
+    readonly by: string;
+    readonly clock: PipelineClock;
+  }): Promise<void> {
+    await recordSkipped(this.into, {
+      dataset: this.name,
+      kind: 'computed',
+      by,
+      clock,
     });
   }
 

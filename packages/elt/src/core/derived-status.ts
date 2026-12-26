@@ -27,13 +27,18 @@ export abstract class DerivedStatus {
   }
 
   waiting(): Promise<void> {
-    return this.write({ state: 'waiting', refreshing_since: null });
+    return this.write({
+      state: 'waiting',
+      refreshing_since: null,
+      skipped_by: null,
+    });
   }
 
   refreshing(counts: DerivedCounts): Promise<void> {
     return this.write({
       state: 'refreshing',
       refreshing_since: this.#since,
+      skipped_by: null,
       ...counts,
     });
   }
@@ -51,7 +56,20 @@ export abstract class DerivedStatus {
       refreshed_at: this.#now(),
       refreshing_since: null,
       error: null,
+      skipped_by: null,
       ...refreshed,
+    });
+  }
+
+  // The pipeline did not refresh the dataset, since by, the name of a dataset,
+  // failed and the dataset reads it, also through others (ADR 0061). It keeps
+  // its data, so as_of, the counts and the rule stay.
+  skipped(by: string): Promise<void> {
+    return this.write({
+      state: 'skipped',
+      refreshing_since: null,
+      error: null,
+      skipped_by: by,
     });
   }
 
@@ -72,21 +90,19 @@ export abstract class DerivedStatus {
         try {
           await this.#failed(errorMessage(error));
         } catch (unrecorded) {
-          process.emitWarning(
-            'derived_status could not record a failed refresh',
-            {
-              type: 'UnrecordedRefreshWarning',
-              code: 'ELT_UNRECORDED_REFRESH',
-              detail: errorMessage(unrecorded),
-            },
-          );
+          warnUnrecorded('failed', unrecorded);
         }
       throw error;
     }
   }
 
   #failed(error: string): Promise<void> {
-    return this.write({ state: 'failed', refreshing_since: null, error });
+    return this.write({
+      state: 'failed',
+      refreshing_since: null,
+      error,
+      skipped_by: null,
+    });
   }
 
   // Writes the row of the dataset with these columns, keeping the others.
@@ -97,4 +113,17 @@ export abstract class DerivedStatus {
   #now(): string {
     return new Date(this.#clock.Date.now()).toISOString();
   }
+}
+
+// Warns that derived_status does not tell how a refresh of a dataset ended, for
+// error, such as on a lost connection.
+export function warnUnrecorded(
+  ended: 'failed' | 'skipped',
+  error: unknown,
+): void {
+  process.emitWarning(`derived_status could not record a ${ended} refresh`, {
+    type: 'UnrecordedRefreshWarning',
+    code: 'ELT_UNRECORDED_REFRESH',
+    detail: errorMessage(error),
+  });
 }

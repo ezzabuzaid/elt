@@ -22,6 +22,7 @@ import {
   PostgresSyncHistory,
   type PostgresTable,
   View,
+  readDerivedStatus,
 } from './index.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
@@ -149,7 +150,10 @@ function warehouse(url: string) {
   };
 }
 
-async function rows(url: string, sql: string) {
+async function rows(
+  url: string,
+  sql: string,
+): Promise<Record<string, unknown>[]> {
   await using client = postgres(url, { max: 1, onnotice: () => {} });
   return (await client.unsafe(sql)).map((row) => Object.assign({}, row));
 }
@@ -521,4 +525,72 @@ test('a view whose database refuses the TLS of its URL fails alone and by name, 
   assert.deepEqual(await rows(url, 'SELECT id, text FROM marts.beside'), [
     { id: 'n1', text: 'old' },
   ]);
+});
+
+test('datasets below a view that fails keep their rows and tell that they were skipped by it, and are up to date after the run that recovers it', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const { loaded, view, computed, pipeline } = warehouse(url);
+  const base = (text: string) =>
+    view('base', `SELECT id, ${text} AS text FROM notes`);
+  const over = view('over_base', 'SELECT id, text FROM base');
+  const kept = computed('kept', over);
+  const top = view('top', 'SELECT id, text FROM kept');
+  const run = (text: string) => pipeline([base(text), over, kept, top]).run();
+  const below = async () => ({
+    top: await rows(url, 'SELECT text FROM marts.top'),
+    status: await rows(
+      url,
+      `SELECT dataset, state, skipped_by, error, inputs, as_of FROM marts.derived_status WHERE dataset <> 'marts.base' ORDER BY dataset`,
+    ),
+  });
+  await run('text');
+  const before = await below();
+
+  loaded.set('n1', 'new');
+  await assert.rejects(run('no_such_column'), {
+    name: 'DerivedDatasetError',
+    dataset: 'base',
+  });
+  const skipped = await below();
+  const read = await readDerivedStatus(url);
+  await run('text');
+  const after = await below();
+
+  assert.deepEqual(before.top, [{ text: 'old' }]);
+  assert.deepEqual(skipped, {
+    top: before.top,
+    status: before.status.map((row) => ({
+      ...row,
+      state: 'skipped',
+      skipped_by: 'base',
+    })),
+  });
+  assert.deepEqual(
+    read.datasets.map((status) => [
+      status.dataset,
+      status.state,
+      status.state === 'skipped' ? status.skippedBy : null,
+    ]),
+    [
+      ['marts.base', 'failed', null],
+      ['marts.kept', 'skipped', 'base'],
+      ['marts.over_base', 'skipped', 'base'],
+      ['marts.top', 'skipped', 'base'],
+    ],
+  );
+  assert.deepEqual(
+    {
+      top: after.top,
+      status: after.status.map(({ state, skipped_by }) => [state, skipped_by]),
+    },
+    {
+      top: [{ text: 'new' }],
+      status: [
+        ['current', null],
+        ['current', null],
+        ['current', null],
+      ],
+    },
+  );
 });

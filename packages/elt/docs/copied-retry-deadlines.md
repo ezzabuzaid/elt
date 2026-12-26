@@ -10,25 +10,26 @@ Paths are in `packages/elt/src/core`. Line numbers are those of the commit that 
 
 **`Pipeline.#watch` in `pipeline.ts` → `DerivedRefreshes` in `derived-refreshes.ts`.**
 
-| Part                                                                                                                                       | Watch (`pipeline.ts`) | Copy (`derived-refreshes.ts`) |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ----------------------------- |
-| A map of each thing whose last try failed: how many times in a row, and the deadline on `clock.performance.now()` of its next try          | `retries`, :399-407   | `#retries`, :94-102           |
-| One deadline for the things that one try failed together, keyed by how many times in a row each failed (`retryAt`), so they retry together | :621-625              | :206-209                      |
-| `inARow`, the failures in a row so far plus this one                                                                                       | :633                  | :279                          |
-| The limit: a retry only while `inARow` is below 5; else the run of retries ends                                                            | :644                  | :280                          |
-| The deadline: `retryAt.get(inARow) ?? now + backoff.duration(inARow - 1)`, then `retryAt.set(inARow, at)`                                  | :646-650              | :281-286                      |
-| A success, another type of failure or the limit deletes the entry                                                                          | :651                  | :264, :287                    |
-| The next wait ends at the smallest deadline: `Math.min(...[...retries.values()].map(({ at }) => at))`                                      | :596                  | :315                          |
-| A deadline already past waits 0 ms, not a negative time: `Math.max(0, due - now)` (#9188)                                                  | :790                  | :337                          |
+| Part                                                                                                                                       | Watch (`pipeline.ts`) | Copy (`derived-refreshes.ts`)                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ---------------------------------------------- |
+| A map of each thing whose last try failed: how many times in a row, and the deadline on `clock.performance.now()` of its next try          | `retries`, :399-407   | `#failures`, `#retryAt`                        |
+| One deadline for the things that one try failed together, keyed by how many times in a row each failed (`retryAt`), so they retry together | :621-625              | `#refresh`, `retryAt`                          |
+| `inARow`, the failures in a row so far plus this one                                                                                       | :633                  | `#fail`, `inARow`                              |
+| The limit: a retry only while `inARow` is below 5; else the run of retries ends                                                            | :644                  | `#fail`                                        |
+| The deadline: `retryAt.get(inARow) ?? now + backoff.duration(inARow - 1)`, then `retryAt.set(inARow, at)`                                  | :646-650              | `#fail`                                        |
+| A success, another type of failure or the limit deletes the entry                                                                          | :651                  | `#refresh`, `#fail`                            |
+| The next wait ends at the smallest deadline: `Math.min(...[...retries.values()].map(({ at }) => at))`                                      | :596                  | `#rest`: `Math.min(...this.#retryAt.values())` |
+| A deadline already past waits 0 ms, not a negative time: `Math.max(0, due - now)` (#9188)                                                  | :790                  | `#wait`                                        |
 
 The limit and the back-off are the same values: the watch reads the module constants `retryLimit` and `retryBackoff` of `pipeline.ts`, and the pipeline gives the same two to `DerivedRefreshes` as its `RetryPolicy`.
 
 ## What differs, and why
 
 - **The key.** The watch keys an entry by the name of the stream, since a change signal names streams. `DerivedRefreshes` keys it by the declared dataset, since a composite is one dataset in the bulkhead (ADR 0034).
-- **The kind of the refresh.** An entry of `DerivedRefreshes` also keeps the kind of the refresh that failed (`commit` or `pass`). The retry runs as that kind, so a pass refresh that failed tries its inputs again too. A copy has no such kind.
+- **The kind of the refresh.** `DerivedRefreshes` also keeps the kind of the refresh that failed (`commit` or `pass`), beside the error in `#failing`. The retry runs as that kind, so a pass refresh that failed tries its inputs again too. A copy has no such kind.
 - **Which failures retry.** The watch retries a copy after a `system` or a `transient` failure (ADR 0011), and never a copy that a newer claim of its checkpoint fenced. `DerivedRefreshes` retries a dataset only after a `transient` failure: a dataset that failed for another reason waits for the refresh after the next pass (ADR 0031). A dataset has no checkpoint, so nothing fences it.
 - **How the wait runs.** The watch waits in its own loop, with a timer of the clock that wakes a `Cond`, and checks every deadline when it wakes. `DerivedRefreshes` has no loop: after a refresh, it moves to a `Waiting` state and runs one `delay` to the smallest deadline, which a request, a dispose or the signal ends.
+- **A skip deletes the time and keeps the count.** A dataset whose retry is due while one that it reads is failed is skipped, and it refreshes when that one recovers (ADR 0061). Its run of failures ends only when it succeeds, so the count (`#failures`) and the time (`#retryAt`) are two maps here. A copy reads no other copy.
 
 ## Not counted
 

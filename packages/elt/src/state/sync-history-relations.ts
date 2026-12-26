@@ -109,13 +109,13 @@ export const syncHistoryRelations = {
   derived_status: {
     name: 'derived_status',
     description:
-      'One row per derived dataset, a view or a computed dataset, and what its refreshes left: whether it waits for its inputs, refreshes, is current or failed, as of when, and for a computed dataset how many of its inputs it computed, found empty, failed on or has still to compute. sync_status can say succeeded while a computed dataset still computes, or failed on each of its inputs; judge derived data here. A dataset is caught up when its state is current, its pending is 0, and its as_of is at or after the start of the last pass of the connections it reads, in sync_status. No row means that no refresh of the dataset ran yet.',
+      'One row per derived dataset, a view or a computed dataset, and what its refreshes left: whether it waits for its inputs, refreshes, is current, failed or was skipped, as of when, and for a computed dataset how many of its inputs it computed, found empty, failed on or has still to compute. sync_status can say succeeded while a computed dataset still computes, or failed on each of its inputs; judge derived data here. A dataset is caught up when its state is current, its pending is 0, and its as_of is at or after the start of the last pass of the connections it reads, in sync_status. No row means that no refresh of the dataset ran yet.',
     columns: {
       dataset:
         'Name of the view or computed dataset that readers query, as the pipeline declares it.',
       kind: 'view: Postgres or SQLite computes it from its SQL on each read. computed: a rule computes one output row for each input, which readers query with its status.',
       state:
-        'waiting: a relation that it reads is not made yet, so it holds no data; refreshing: a refresh runs since refreshing_since; current: the last refresh ended with no failure of the dataset; failed: the last refresh failed, and error says why. A refresh that a stopped process left stays refreshing until the next refresh.',
+        'waiting: a relation that it reads is not made yet, so it holds no data; refreshing: a refresh runs since refreshing_since; current: the last refresh ended with no failure of the dataset; failed: the last refresh failed, and error says why; skipped: it was not refreshed, because the dataset skipped_by failed, so it holds the data of as_of until that dataset recovers. A refresh that a stopped process left stays refreshing until the next refresh.',
       as_of:
         'When the last refresh that ended with no failure began to read its inputs: the derived data shows what the copies had committed then. NULL if no refresh ended so.',
       refreshed_at:
@@ -124,6 +124,8 @@ export const syncHistoryRelations = {
         'When the refresh that runs began; NULL while none runs.',
       error:
         'Why the last refresh failed, such as SQL that the database refused, or NULL. A rule that fails on one input is not a failure of the dataset: that output row has status failed, and failed counts it.',
+      skipped_by:
+        'Name of the failed dataset, as the pipeline declares it, while the state is skipped; else NULL. This dataset reads it, directly or through other datasets, or is a member after it of one composite dataset. Its own row, in the store that it writes, says why it failed.',
       inputs:
         'How many inputs the computed dataset read in its last refresh; NULL for a view.',
       computed:

@@ -136,7 +136,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
         ORDER BY s.completed_at DESC, s.id DESC LIMIT 1
       ) success ON true
       ORDER BY latest.connector, latest.stream`,
-  derived_status: `SELECT dataset, kind, state, as_of, refreshed_at, refreshing_since, error, inputs, computed, empty, failed, pending, rule FROM ${warehouse}.derived_status ORDER BY dataset`,
+  derived_status: `SELECT dataset, kind, state, as_of, refreshed_at, refreshing_since, error, skipped_by, inputs, computed, empty, failed, pending, rule FROM ${warehouse}.derived_status ORDER BY dataset`,
 };
 
 // What the descriptions of the views that join ended add to elt's own.
