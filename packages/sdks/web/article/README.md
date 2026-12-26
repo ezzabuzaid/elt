@@ -84,7 +84,7 @@ The reader does not guess `.md` paths, and it uses no browser and no model.
 
 `HTMLExtraction` reads `text/html` and `application/xhtml+xml`. For each page it does these steps:
 
-1. jsdom decodes the bytes by their charset and builds a new DOM. Every attempt starts from the original bytes. Each formula gets one TeX ([ADR 0013](./docs/adr/0013-a-formula-is-written-once-as-tex-between-dollar-signs.md)), and the text of the declared `article` and `main` elements is noted for `omitted` ([ADR 0014](./docs/adr/0014-an-article-tells-what-it-leaves-out-and-whether-its-page-is-free.md)).
+1. jsdom decodes the bytes by their charset and builds a new DOM. Every attempt starts from the original bytes. Each formula gets one TeX, or none when its MathML is broken ([ADR 0013](./docs/adr/0013-a-formula-is-written-once-as-tex-between-dollar-signs.md)), and the text of the declared `article` and `main` elements is noted for `omitted` ([ADR 0014](./docs/adr/0014-an-article-tells-what-it-leaves-out-and-whether-its-page-is-free.md)).
 2. The navigation landmarks `nav` and `[role="navigation"]` are removed.
 3. Defuddle selects the content ([ADR 0001](./docs/adr/0001-defuddle-selects-the-content-and-readability-gives-the-metadata.md)). Its cleanup follows the markup of the page ([ADR 0002](./docs/adr/0002-defuddle-cleanup-is-off-inside-declared-article-boundaries.md)).
 4. The `dateline` hints are removed ([ADR 0007](./docs/adr/0007-the-dateline-hint-is-removed-before-readability-reads-the-page.md)), a JSON-LD `@context` array becomes its schema.org IRI ([ADR 0009](./docs/adr/0009-a-json-ld-context-array-is-given-to-readability-as-its-schema-org-iri.md)), and Readability reads the metadata.

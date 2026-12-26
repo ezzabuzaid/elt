@@ -88,7 +88,7 @@ export class ArticleExtractor extends RecordExtractor {
     free: {
       type: ['boolean', 'null'],
       description:
-        'Whether the page declares that it is free to read (schema.org isAccessibleForFree); null when it declares nothing. When false, the text can be a preview.',
+        'Whether the page declares that it is free to read (schema.org isAccessibleForFree, of its article before any other item); null when it declares neither true nor false. When false, the text can be a preview.',
     },
     omitted: {
       type: ['array', 'null'],
