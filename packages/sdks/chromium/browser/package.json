@@ -11,6 +11,6 @@
   },
   "dependencies": {
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/fs": "^0.8.805"
+    "@zukhruf/fs": "^0.8.806"
   }
 }
