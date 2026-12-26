@@ -152,12 +152,13 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
   // pipeline refreshes, this one and each member of a composite too. A dataset
   // of among makes a relation that this one reads when it writes the store
   // that this one reads and the name is the same there, both as that store
-  // tells. A dataset too many costs no right order, and one too few leaves the
-  // order to the list. The pipeline keeps a known answer. It asks again after
-  // a missing one once the maker refreshed, and after an unknown one before it
-  // refreshes the dataset, if another one refreshed since. A failure of the
-  // store is unknown too: the refresh meets it and fails the dataset alone,
-  // while an error that reads throws stops the run or the watch.
+  // tells. A dataset too many costs no right order. One too few in a known
+  // answer can, so an answer that can lack one is unknown. The pipeline keeps a
+  // known answer. It asks again after a missing one once the maker refreshed,
+  // and after an unknown one before it refreshes the dataset, if another one
+  // refreshed since. A failure of the store is unknown too: the refresh meets
+  // it and fails the dataset alone, while an error that reads throws stops the
+  // run or the watch.
   abstract reads(options: {
     readonly among: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;
