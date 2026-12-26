@@ -471,6 +471,38 @@ void test.each(
     }),
 );
 
+void test.each(
+  [
+    ['with row level security', 'of_policy'],
+    ['of another server', 'foreign_base'],
+  ] as const,
+  ([kind, table]) =>
+    test(`a view that reads a table of the host ${kind}, which can give rows of a dataset, tells that it cannot tell`, async () => {
+      await using database = await databases.database();
+      const url = database.connectionString;
+      const { notes, view, computed, pipeline } = warehouse(url);
+      const base = computed('base', notes);
+      await pipeline([base]).run();
+      await rows(
+        url,
+        `CREATE TABLE marts.of_policy (id text, text text);
+        ALTER TABLE marts.of_policy ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY known_ids ON marts.of_policy USING (id IN (SELECT id FROM marts.base));
+        CREATE EXTENSION postgres_fdw;
+        CREATE SERVER same FOREIGN DATA WRAPPER postgres_fdw;
+        CREATE FOREIGN TABLE marts.foreign_base (id text, text text)
+          SERVER same OPTIONS (schema_name 'marts', table_name 'base')`,
+      );
+
+      assert.deepEqual(
+        await view('reader', `SELECT id, text FROM ${table}`).reads({
+          among: [base],
+        }),
+        { kind: 'unknown' },
+      );
+    }),
+);
+
 test('a view whose database refuses the TLS of its URL fails alone and by name, and the dataset after it refreshes', async () => {
   await using database = await databases.database();
   const url = database.connectionString;

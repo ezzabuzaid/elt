@@ -160,10 +160,12 @@ const questionTimeout = '250ms';
 // The relations that a query reads in the search path of a publication,
 // schema-qualified as Postgres stores them: those that it names, and those
 // below a view that none of made is, since no dataset stands for that view.
-// Undefined when Postgres cannot tell all of them, since the query calls a
-// function that can read a table: Postgres keeps the function and not what it
-// reads. A function declared IMMUTABLE reads none, as Postgres asks of it. The
-// transaction is the question's own, since its settings stay until the end.
+// Undefined when Postgres cannot tell all of them, since the query reads a
+// foreign table, or a table whose row security policies can read another one,
+// or calls a function that can read a table: Postgres keeps the function and
+// not what it reads. A function declared IMMUTABLE reads none, as Postgres asks
+// of it. The transaction is the question's own, since its settings stay until
+// the end.
 export async function readRelations(
   sql: postgres.TransactionSql,
   { query, made }: { query: string; made: readonly string[] },
@@ -187,13 +189,16 @@ export async function readRelations(
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE read.name <> ALL ($1::text[])
       )
-      SELECT name, name <> ALL ($1::text[]) AND EXISTS (
+      SELECT name, name <> ALL ($1::text[]) AND (EXISTS (
+        SELECT FROM pg_class c
+        WHERE c.oid = read.oid AND (c.relrowsecurity OR c.relkind = 'f')
+      ) OR EXISTS (
         SELECT FROM pg_rewrite r
         JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass
           AND d.objid = r.oid AND d.refclassid = 'pg_proc'::regclass
         JOIN pg_proc p ON p.oid = d.refobjid
         WHERE r.ev_class = read.oid AND p.provolatile <> 'i'
-      ) AS opaque FROM read`,
+      )) AS opaque FROM read`,
       [made],
       fixedText,
     );
