@@ -4069,6 +4069,7 @@ test('under a watch, a dataset that fails while the watch waits for a change is 
   const refused = new Error('the store refused the derived SQL');
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4136,6 +4137,7 @@ test('a stop that ends a refresh is no dataset failure: a watch yields none and 
   // does, and then throws the reason; a refresh for a commit ends at once.
   class Reading extends DerivedDataset<NamedTarget> {
     readonly name = 'reading';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4191,6 +4193,7 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
   const tries: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4205,6 +4208,7 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
   }
   class After extends DerivedDataset<NamedTarget> {
     readonly name = 'after';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4277,6 +4281,7 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   const refreshed: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4287,6 +4292,7 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   }
   class After extends DerivedDataset<NamedTarget> {
     readonly name = 'after';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4334,6 +4340,7 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
   const broken = new Error('failureType has a bug');
   class Misclassifying extends DerivedDataset<NamedTarget> {
     readonly name = 'misclassifying';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       throw broken;
     }
@@ -4751,6 +4758,7 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
   const tries: string[] = [];
   class Dropped extends DerivedDataset<NamedTarget> {
     readonly name = 'dropped';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'transient';
     }
@@ -4768,6 +4776,7 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
   }
   class Long extends DerivedDataset<NamedTarget> {
     readonly name = 'long';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }
@@ -4813,6 +4822,7 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
   const events: string[] = [];
   class Held extends DerivedDataset<NamedTarget> {
     readonly name = 'held';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }

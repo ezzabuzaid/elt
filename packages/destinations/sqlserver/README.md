@@ -553,7 +553,8 @@ A package can declare its own kind of derived dataset for a SQL Server database,
 - `literal(text)` gives a Unicode string literal of T-SQL: in `N''`, with each `'` inside doubled, for text that a statement cannot take as a parameter, such as the text of a view or of `EXEC`.
 - `withdrawView(session, name)` removes the view `marts.<name>` and every view over it, deepest first, in a transaction of its own under the lock of `marts`, as a `View` does when its inputs are gone. Call it outside a transaction of the session. A kind that keeps a base table in `marts` calls it when a view stands at the name of its table, for example the `View` that a host declared before the passages of `@eltjs/vectorizer`: `DROP TABLE` of a view fails with error 3705.
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `[marts].[docs_passages]`.
-- A relation that the kind makes for readers is in `marts`. When the kind has a `qualifiedName` such as `marts.docs_passages`, a `View` after it waits while that relation is missing.
+
+A relation that the kind makes for readers is in `marts`. The `relations` of the kind name each relation that it makes, with its schema and without brackets, for example `marts.docs_passages`. A `View` after it that reads one waits while it is missing.
 
 ## Sync history
 

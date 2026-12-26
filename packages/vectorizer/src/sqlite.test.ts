@@ -403,6 +403,34 @@ test('a view after the vectorizer that reads its passages waits while the passag
   );
 });
 
+test('a view after the vectorizer that reads its FTS5 index alone waits while the index waits', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => {
+      throw new Error('the host cannot give its rows');
+    },
+    after: (destination) => [
+      new View({
+        into: destination,
+        name: 'indexed_texts',
+        description: 'The text of each indexed passage.',
+        columns: { text: 'Text of the passage.' },
+        sql: 'SELECT "text" FROM "docs_passages_fts"',
+      }),
+    ],
+  });
+
+  await assert.rejects(tasks.pipeline.run(), PipelineError);
+  assert.equal(
+    rowsOf(
+      tasks.path,
+      `SELECT "state" FROM "derived_status" WHERE "dataset" = 'indexed_texts'`,
+    )[0]?.state,
+    'waiting',
+  );
+});
+
 test('a vector search through the contract gives the passage with its id, source, seq, offsets, text and metadata, and each member keeps its own derived status', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
   const model = new LetterModel();

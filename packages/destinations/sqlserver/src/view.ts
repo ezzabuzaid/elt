@@ -8,7 +8,6 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
-import { ComputedDataset } from './computed-dataset.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import {
   SqlServerDestination,
@@ -62,6 +61,10 @@ export class View extends DerivedDataset<SqlServerTable> {
     return `${marts}.${this.name}`;
   }
 
+  get relations(): readonly string[] {
+    return [this.qualifiedName];
+  }
+
   override validate({
     copies,
   }: {
@@ -99,7 +102,7 @@ export class View extends DerivedDataset<SqlServerTable> {
       awaited: new Set([
         ...made(copies, this.into),
         ...earlier
-          .flatMap(derivedRelations)
+          .flatMap(({ relations }) => relations)
           .map((relation) => identifiers.key(relation)),
       ]),
       withdraw: () => withdrawView(dataSource, this.name),
@@ -145,15 +148,4 @@ export function made(
         : [],
     ),
   );
-}
-
-// The relations that a derived dataset makes, schema-qualified: each one of a
-// computed dataset, else the one that a kind names.
-function derivedRelations(
-  dataset: DerivedDataset<SqlServerTable>,
-): readonly string[] {
-  if (dataset instanceof ComputedDataset) return dataset.relations;
-  return 'qualifiedName' in dataset && typeof dataset.qualifiedName === 'string'
-    ? [dataset.qualifiedName]
-    : [];
 }

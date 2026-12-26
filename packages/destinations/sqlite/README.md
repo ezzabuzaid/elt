@@ -493,6 +493,8 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - `quoteIdentifier(name)` of `@zukhruf/sql/sqlite` quotes a name for SQL, as elt-sqlite quotes its own: in double quotes, with each double quote inside doubled. A name that holds a NUL throws a `RangeError`, as SQLite ends the SQL text at a NUL.
 - `sqliteFailureType(error)` gives the [failure type](../../elt/README.md#failure-types) of an error of a SQLite file as elt-sqlite gives it. A dataset that writes its own SQLite file classifies its errors with it.
 
+The `relations` of the kind name each table and view that it makes, for example the table and the FTS5 table of the keyword index. A `View` after it that reads one waits while it is missing.
+
 ## When something fails
 
 - **A rule failure** gives an output row with the status `failed` and the reason in `error`. The run continues, and the refresh after the next pass tries the input again.

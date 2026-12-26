@@ -66,6 +66,12 @@ export class DerivedDatasetsError extends AggregateError {
 export abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
 
+  // Each relation that a refresh makes for readers and for the datasets after
+  // it, as its store names it, with its schema where the store has schemas; a
+  // View after the dataset waits while one that it reads is not there. Empty
+  // for a dataset that makes none.
+  abstract readonly relations: readonly string[];
+
   // Refuses, without I/O, a declaration that the pipeline's copies cannot
   // feed. copies holds each copy that the pipeline declares, and configured
   // those whose streams this run knows: a copy that is only in copies fails

@@ -1830,12 +1830,13 @@ The `ComputedDataset` of elt-sqlite, elt-postgresql and elt-sqlserver takes a `R
 
 A rule gives one output row for each key. When the output of a dataset is not one row for each key, write a kind of derived dataset that makes its data itself. For example, the `KeywordIndex` of [`@eltjs/vectorizer`](../vectorizer/README.md) keeps an FTS5 index of the passages in one transaction (`packages/vectorizer/src/sqlite/keyword-index.ts`), and the `Reports` of what-is-going-on put each crawled article in an event again at each refresh. A kind is a class that extends `DerivedDataset<Target>` (`src/core/derived-dataset.ts`):
 
-| Member                                                 | Gives                                                                                     |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `name`                                                 | the name of the dataset, which a failure gives                                            |
-| `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed |
-| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat              |
-| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells |
+| Member                                                 | Gives                                                                                                                                    |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                                                 | the name of the dataset, which a failure gives                                                                                           |
+| `relations`                                            | each relation that a refresh makes for readers and for the datasets after it, as its store names it. Empty for a dataset that makes none |
+| `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed                                                |
+| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat                                                             |
+| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells                                                |
 
 The pipeline calls `validate` at the start of each run and each watch, also when a source cannot describe its streams:
 
@@ -1846,7 +1847,7 @@ The arguments of `refresh`:
 
 - `copies` is the same list of every declared copy. A kind finds in it the copies that make the relations that it reads. A copy that failed, or that the run could not configure, is in it too: its table keeps what earlier runs loaded, or is not there yet.
 - `clock` is the clock of the pipeline. It gives the time of each change that the refresh makes.
-- `earlier` holds the derived datasets that this refresh follows, in the order of the list. Thus a dataset that reads one of them can tell an input that still waits from an input that the pipeline never makes.
+- `earlier` holds the derived datasets that this refresh follows, in the order of the list. Thus a dataset that reads one of their `relations` can tell an input that still waits from an input that the pipeline never makes.
 - `signal` is the signal of the run or the watch. A refresh that a stop ended is not a failure.
 - `trigger` is a `RefreshTrigger`, why the pipeline refreshes: `{ kind: 'commit', tried }` after a commit of a copy, or `{ kind: 'pass', tried }` after the passes. `tried` holds the keys that the commit refreshes of these passes tried. A commit refresh adds to it. A pass refresh tries again what failed, except these keys, which wait for the next pass. Thus a failing input is tried at most once for each pass. A kind with no keys does not read it.
 
@@ -2664,6 +2665,7 @@ type DocumentFile = {
 // Derived datasets
 abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
+  abstract readonly relations: readonly string[];
   validate(options: {
     readonly copies: readonly ConnectionCopy<Target>[];
     readonly configured: readonly ConfiguredCopy<Target>[];

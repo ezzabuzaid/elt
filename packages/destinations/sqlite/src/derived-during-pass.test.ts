@@ -460,6 +460,7 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
   // can wait for the refresh that it means.
   class Refreshes extends DerivedDataset<ReturnType<typeof destination.table>> {
     readonly name = 'refreshes';
+    readonly relations: readonly string[] = [];
     override failureType(): FailureType {
       return 'system';
     }

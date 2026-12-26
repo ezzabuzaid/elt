@@ -117,6 +117,10 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
     Object.freeze(this);
   }
 
+  get relations(): readonly string[] {
+    return [this.qualifiedName];
+  }
+
   override validate({
     copies,
   }: {
