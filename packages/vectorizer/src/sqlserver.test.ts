@@ -131,12 +131,15 @@ function tasksPipeline({
   model = new LetterModel(),
   language,
   vectors = 'none',
+  before = [],
 }: {
   readonly login: SqlServerLogin;
   readonly rows: () => readonly Task[];
   readonly model?: LetterModel;
   readonly language?: number;
   readonly vectors?: DiskAnn | 'none';
+  // The views that the list has before the vectorizer.
+  readonly before?: readonly View[];
 }) {
   const source = new IterableSource({
     identity: 'tasks',
@@ -180,7 +183,7 @@ function tasksPipeline({
         ],
       }),
     ],
-    derived: [vectorizer],
+    derived: [...before, vectorizer],
     admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer, destination };
@@ -310,6 +313,50 @@ test(
           ['c:0', 'docs'],
         ],
       },
+    );
+  },
+);
+
+test(
+  'once a vectorizer was made, each of its members tells what it reads, and a view over its passages that is listed before it refreshes after it',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    const rows = () => [deploy];
+    await tasksPipeline({ login, rows }).pipeline.run();
+    const over = new View({
+      into: new SqlServerDestination({ login }),
+      name: 'passage_count',
+      description: 'How many passages there are.',
+      columns: { n: 'Number of passages.' },
+      sql: 'SELECT count(*) AS n FROM docs_passages',
+    });
+    const { pipeline, vectorizer } = tasksPipeline({
+      login,
+      rows,
+      before: [over],
+    });
+    const among = [over, ...vectorizer.members];
+
+    await pipeline.run();
+
+    const reads = await Promise.all(
+      vectorizer.members.map((member) => member.reads({ among })),
+    );
+    assert.deepEqual([...new Set(reads.map(({ kind }) => kind))], ['known']);
+    assert.deepEqual(await over.reads({ among }), {
+      kind: 'known',
+      datasets: vectorizer.members.filter(
+        ({ name }) => name === 'docs_passages',
+      ),
+    });
+    const refreshed = await database.rows(
+      'SELECT TOP (1) [dataset] FROM marts.derived_status ORDER BY [refreshed_at] DESC',
+    );
+    assert.deepEqual(
+      refreshed.map((row) => ({ ...row })),
+      [{ dataset: 'marts.passage_count' }],
     );
   },
 );

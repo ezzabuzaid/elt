@@ -6,6 +6,7 @@ import {
   type FailureType,
   type PipelineClock,
   type Reads,
+  knownReads,
   refreshView,
 } from '@eltjs/elt';
 
@@ -15,15 +16,22 @@ import {
   connectDestination,
   sameDatabase,
 } from './sql-server-destination.ts';
+import { failureType } from './sql-server-failure-type.ts';
 import { identifiers } from './sql-server-identifiers.ts';
 import { marts, warehouse } from './sql-server-schemas.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import {
   type SqlServerView,
   publishViews,
+  readRelations,
   withdrawView,
 } from './sql-server-views.ts';
 import { warehouse as declaration } from './sql-server-warehouse.ts';
+
+// The databases that the last question of a view could not reach. A host that
+// never answers holds each connection for 15 s, so no view asks there again
+// until a refresh of a view reached the database.
+const unreached = new Set<SqlServerDestination>();
 
 // A view over what the pipeline loads into one SQL Server database: derived
 // data that SQL Server computes on each read, as a dbt model materialized as
@@ -77,10 +85,51 @@ export class View extends DerivedDataset<SqlServerTable> {
       );
   }
 
-  // The database does not tell yet (#9248 step 2c), so the views keep their
-  // declared order among each other.
-  override async reads(): Promise<Reads<SqlServerTable>> {
-    return { kind: 'unknown' };
+  // SQL Server tells from its catalog which relations the SQL reads, while
+  // each one that it names is there; else which one is missing. A question
+  // that fails in any other way is unknown: the refresh meets the same error,
+  // and it fails this view alone and names it.
+  override async reads({
+    among,
+    signal,
+  }: {
+    readonly among: readonly DerivedDataset<SqlServerTable>[];
+    readonly signal?: AbortSignal;
+  }): Promise<Reads<SqlServerTable>> {
+    if ([...unreached].some((into) => sameDatabase(into, this.into)))
+      return { kind: 'unknown' };
+    const here = among.filter(({ into }) => sameDatabase(into, this.into));
+    let relations: string[] | undefined;
+    try {
+      await using dataSource = connectDestination(this.into);
+      relations = await readRelations(
+        dataSource,
+        {
+          query: this.#view.query,
+          made: here.flatMap(({ relations }) => relations),
+        },
+        signal,
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      const relation = missingRelation(error);
+      if (relation !== undefined)
+        return {
+          kind: 'missing',
+          maker: here.find(({ relations }) =>
+            relations.some((name) => identifiers.key(name) === relation),
+          ),
+        };
+      if (failureType(error) === 'transient') unreached.add(this.into);
+      return { kind: 'unknown' };
+    }
+    if (relations === undefined) return { kind: 'unknown' };
+    return knownReads({
+      inputs: [{ into: this.into, relations }],
+      among,
+      sameStore: sameDatabase,
+      key: (name) => identifiers.key(name),
+    });
   }
 
   override failureType(error: unknown): FailureType {
@@ -100,6 +149,8 @@ export class View extends DerivedDataset<SqlServerTable> {
   }): Promise<void> {
     await using dataSource = connectDestination(this.into);
     await declaration.check(dataSource);
+    for (const into of unreached)
+      if (sameDatabase(into, this.into)) unreached.delete(into);
     await refreshView({
       publish: () =>
         dataSource.transaction((transaction) =>

@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
+
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { ReaderRelation } from '@eltjs/elt';
 
-import { takeLock } from './sql-server-connection.ts';
+import { takeLock, waitingAtMost } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { inMarts, marts } from './sql-server-schemas.ts';
@@ -84,6 +86,65 @@ async function stored(
     view.definition.replace(/^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+/i, '') ===
       `${relation} AS ${query}`
   );
+}
+
+// The relations that a query reads as a view of marts, schema-qualified: those
+// that it names, and those below a view or a function that none of made is,
+// since no dataset stands for it. Undefined when SQL Server cannot tell all of
+// them: the query reads another database, a synonym, an object whose text the
+// login cannot see, or a table that reads more than its rows, by a computed
+// column or a security policy. So it is when a bare name finds a table of dbo
+// while the one of marts, which a dataset makes, is not there yet.
+// The query is made as a view with a name of its own, as two sessions that
+// make one name wait for each other. One batch makes it, reads its references
+// and takes it back, so nothing holds its locks while the client is away. It
+// waits for no lock (error 1222): a question that waited 250 ms at most made
+// loads the victims of deadlocks with it (probe of 2026-12-26). queryable is
+// outside any transaction.
+export async function readRelations(
+  queryable: SqlServerQueryable,
+  { query, made }: { query: string; made: readonly string[] },
+  signal: AbortSignal | undefined,
+): Promise<string[] | undefined> {
+  const candidate = inMarts(`_elt_candidate_${randomUUID()}`);
+  const read = await waitingAtMost(0, queryable).query(
+    `BEGIN TRANSACTION;
+     EXEC sys.sp_executesql @create;
+     DECLARE @read TABLE ([id] int, [name] nvarchar(257), [kind] varchar(4), [round] int);
+     DECLARE @round int = 0;
+     INSERT @read VALUES (OBJECT_ID(@candidate), N'', 'code', @round);
+     WHILE @@ROWCOUNT > 0
+     BEGIN
+       SET @round += 1;
+       INSERT @read
+       SELECT DISTINCT o.[object_id], n.[name], CASE
+         WHEN n.[name] IN (SELECT [value] COLLATE DATABASE_DEFAULT FROM OPENJSON(@made)) THEN 'end'
+         WHEN d.[referenced_schema_name] IS NULL AND N'${marts}.' + o.[name] IN (SELECT [value] COLLATE DATABASE_DEFAULT FROM OPENJSON(@made)) THEN NULL
+         WHEN o.[type] = 'U' AND NOT EXISTS (SELECT 1 FROM sys.tables AS t WHERE t.[object_id] = o.[object_id] AND t.[is_external] = 1)
+           AND NOT EXISTS (SELECT 1 FROM sys.computed_columns AS c WHERE c.[object_id] = o.[object_id] AND COLUMNPROPERTY(c.[object_id], c.[name], 'UserDataAccess') = 1)
+           AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS s WHERE s.[target_object_id] = o.[object_id]) THEN 'end'
+         WHEN o.[type] IN ('V', 'IF', 'TF', 'FN') AND OBJECT_DEFINITION(o.[object_id]) IS NOT NULL THEN 'code'
+       END, @round
+       FROM @read AS r
+       CROSS APPLY sys.dm_sql_referenced_entities(QUOTENAME(OBJECT_SCHEMA_NAME(r.[id])) + N'.' + QUOTENAME(OBJECT_NAME(r.[id])), N'OBJECT') AS d
+       LEFT JOIN sys.objects AS o ON o.[object_id] = d.[referenced_id] AND d.[referenced_class] = 1
+         AND (d.[referenced_database_name] IS NULL OR d.[referenced_database_name] = DB_NAME())
+       OUTER APPLY (SELECT SCHEMA_NAME(o.[schema_id]) + N'.' + o.[name] AS [name]) AS n
+       WHERE r.[round] = @round - 1 AND r.[kind] = 'code' AND d.[referenced_minor_id] = 0
+         AND NOT EXISTS (SELECT 1 FROM @read AS s WHERE s.[id] = o.[object_id]);
+     END;
+     ROLLBACK;
+     SELECT [name], [kind] FROM @read WHERE [round] > 0;`,
+    {
+      create: `CREATE VIEW ${candidate} AS ${query}`,
+      candidate,
+      made: JSON.stringify(made),
+    },
+    { signal },
+  );
+  return read.some(({ kind }) => kind === null)
+    ? undefined
+    : read.map(({ name }) => String(name));
 }
 
 // Removes the view marts.<name> and each view over it, deepest first, in a
