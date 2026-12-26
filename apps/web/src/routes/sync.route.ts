@@ -1,3 +1,4 @@
+import { FlightFailedError } from '@zukhruf/single-flight/socket';
 import type { Hono } from 'hono';
 
 import activity from '../activity.ts';
@@ -33,7 +34,9 @@ export default function (router: Hono) {
         await (await pipeline()).clear();
       });
     } catch (error) {
-      return c.json({ error: String(error) }, 500);
+      // A Clear that joined a failed one answers what that one answers.
+      const failure = error instanceof FlightFailedError ? error.cause : error;
+      return c.json({ error: String(failure) }, 500);
     }
     return c.body(null, 204);
   });

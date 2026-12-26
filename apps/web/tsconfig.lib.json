@@ -15,6 +15,7 @@
     "frontend/src/**/*.tsx",
     "frontend/vite.config.mts"
   ],
+  "exclude": ["src/**/*.test.ts"],
   "references": [
     {
       "path": "../../packages/sdks/web/crawler/tsconfig.lib.json"
