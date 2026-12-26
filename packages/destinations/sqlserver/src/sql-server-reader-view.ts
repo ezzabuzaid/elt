@@ -107,8 +107,9 @@ export class TargetReaderView {
   }
 
   // CREATE VIEW must be the only statement of its batch, so it runs in a
-  // nested sp_executesql: a swap sets the lock timeout of each statement
-  // before it (waitingAtMost of sql-server-connection.ts).
+  // nested sp_executesql: a swap, or a change of shape in place, sets the lock
+  // timeout of each statement before it (waitingAtMost of
+  // sql-server-connection.ts).
   async #define(
     connection: SqlServerQueryable,
     verb: 'CREATE' | 'CREATE OR ALTER',
