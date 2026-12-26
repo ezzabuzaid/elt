@@ -52,6 +52,10 @@ _Avoid_: Companion, fallback (a fallback is the HTML-only request after unusable
 The part of an HTML page that Defuddle takes as the article body.
 _Avoid_: Extraction (an extraction does more than select), parse
 
+**Omitted text**:
+The text blocks of the `article` or `main` that a page declares which are not in the article's content (`omitted`), such as a date row or a footer.
+_Avoid_: Removed text (a step can also not select a block), clutter (some of it is part of the article)
+
 **Normalized fields**:
 `content`, `textContent` and `length`: the sanitized HTML of the selection, its text and the length of the text.
 _Avoid_: Clean fields

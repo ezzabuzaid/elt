@@ -60,14 +60,14 @@ The publisher and the URL selection in the example belong to the caller.
 - `new WebArticle(extractions, got)` takes the extraction chain and a Got client. An empty chain is not valid. Use `got.extend(...)` for timeouts, retries and request hooks.
 - `fetch(url, signal)` downloads a page and returns its article, or null when the page has no article.
 - `download(url, signal)` and `read(response, signal)` return a lazy extraction: a `fingerprint` and an `extract()` function. The reader requests every response that the extraction needs before it gives the fingerprint, and the fingerprint covers all of them. `extract()` makes no request. Compare the fingerprint with your committed state before you extract ([ADR 0008](./docs/adr/0008-the-fingerprint-is-known-before-extraction.md)).
-- `negotiation` tells how to request a page that you download yourself and give to `read()`. Send its `accept` as the Accept header, and add its `afterResponse` to the `afterResponse` hooks of a client that follows no redirect, such as a crawler's: it marks the context of a redirect that `Accept` chose with the URL that asked, and the crawler carries the context to the request of the redirect target. Without the hook, `read()` cannot see an Accept redirect.
+- `negotiation` tells how to request a page that you download yourself and give to `read()`. Send its `accept` as the Accept header, and add one hook. On a client that follows redirects, add its `beforeRedirect` to the `beforeRedirect` hooks. On a client that follows none, such as a crawler's, add its `afterResponse` to the `afterResponse` hooks. The hook marks the context of a redirect that `Accept` chose with the URL that asked, and a crawler carries the context to the request of the redirect target. Without the hook, `read()` cannot see an Accept redirect.
 - The client that you give is the client of every request that `WebArticle` makes itself: the HTML companion, the advertised alternatives and the request as a browser asks. Give `Origins.http` of `@eltjs/sdk-web-crawler`, so each of them passes the `robots.txt`, the delay and the block of its origin, as a crawl's request does.
 
 Got owns HTTP: redirects, decompression, retries, deadlines, cancellation and the HTTP cache. When Got revalidates a cached response and gets a 304, it gives back the cached body, so the page reads as an identical 200.
 
 ## The extraction chain
 
-The order of the extractions sets the Accept header: each media type gets a lower `q` value than the one before it. `WebArticle` gives each representation to the extractions in order, and the first article ends the chain. When no extraction finds an article, the result is null.
+The order of the extractions sets the Accept header: each media type gets a lower `q` value than the one before it. `WebArticle` gives each representation to the extractions in order, and the first article ends the chain. When no extraction finds an article, the result is null. A page of a type that no extraction reads, such as a PDF, is a failure.
 
 With Markdown first, the reader asks for `text/markdown` before HTML.
 
@@ -84,7 +84,7 @@ The reader does not guess `.md` paths, and it uses no browser and no model.
 
 `HTMLExtraction` reads `text/html` and `application/xhtml+xml`. For each page it does these steps:
 
-1. jsdom decodes the bytes by their charset and builds a new DOM. Every attempt starts from the original bytes.
+1. jsdom decodes the bytes by their charset and builds a new DOM. Every attempt starts from the original bytes. Each formula gets one TeX ([ADR 0013](./docs/adr/0013-a-formula-is-written-once-as-tex-between-dollar-signs.md)), and the text of the declared `article` and `main` elements is noted for `omitted` ([ADR 0014](./docs/adr/0014-an-article-tells-what-it-leaves-out-and-whether-its-page-is-free.md)).
 2. The navigation landmarks `nav` and `[role="navigation"]` are removed.
 3. Defuddle selects the content ([ADR 0001](./docs/adr/0001-defuddle-selects-the-content-and-readability-gives-the-metadata.md)). Its cleanup follows the markup of the page ([ADR 0002](./docs/adr/0002-defuddle-cleanup-is-off-inside-declared-article-boundaries.md)).
 4. The `dateline` hints are removed ([ADR 0007](./docs/adr/0007-the-dateline-hint-is-removed-before-readability-reads-the-page.md)), a JSON-LD `@context` array becomes its schema.org IRI ([ADR 0009](./docs/adr/0009-a-json-ld-context-array-is-given-to-readability-as-its-schema-org-iri.md)), and Readability reads the metadata.
@@ -120,6 +120,8 @@ The exported `Article` type is the contract for every extraction. `HTMLExtractio
 | `inferredPublished`                  | Defuddle's date, ISO 8601 UTC or null; it can be a guess ([ADR 0011](./docs/adr/0011-the-inferred-publication-time-is-defuddles-date-in-its-own-field.md))                                                                                     |
 | `excerpt`, `siteName`, `lang`, `dir` | Readability's description, publisher, language and text direction                                                                                                                                                                              |
 | `list`                               | The page lists other pages of its origin, such as a category or an archive ([ADR 0010](./docs/adr/0010-a-page-that-lists-pages-is-labeled-not-rejected.md))                                                                                    |
+| `free`                               | Whether the page declares that it is free to read, else null; when false, the text can be a preview                                                                                                                                            |
+| `omitted`                            | The text blocks that `content` leaves out of the declared `article` or `main`; null when the page declares none that holds it ([ADR 0014](./docs/adr/0014-an-article-tells-what-it-leaves-out-and-whether-its-page-is-free.md))                |
 
 For native Markdown, `markdown` is the body of the publisher. It can hold navigation, footer text or raw HTML even when `content` and `textContent` are clean, so sanitize it before you render it. Relative URLs resolve against the representation that gives the content.
 
@@ -150,6 +152,7 @@ For native Markdown, `markdown` is the body of the publisher. It can hold naviga
 | DOMPurify 3.4.17                 | Final HTML sanitization using its native policy                                    |
 | html-to-text 10.0.1              | Paragraph boundaries, text conversion and data-table formatting                    |
 | node-html-markdown 2.0.0         | Markdown conversion through its public `NodeHtmlMarkdown.translate` API            |
+| mathml-to-latex 1.8.0            | TeX of a formula whose page gives only MathML                                      |
 | Marked 18.1.1                    | Native Markdown parsing, including GFM tables and fenced code                      |
 | gray-matter 4.0.3, YAML 2.9.0    | Front-matter splitting and YAML 1.2 metadata without date coercion                 |
 | Feedscout 2.2.1                  | Advertised alternate representations in HTTP Link headers and HTML                 |
@@ -168,3 +171,6 @@ For native Markdown, `markdown` is the body of the publisher. It can hold naviga
 - [ADR 0009: A JSON-LD context array is given to Readability as its schema.org IRI](./docs/adr/0009-a-json-ld-context-array-is-given-to-readability-as-its-schema-org-iri.md)
 - [ADR 0010: A page that lists pages is labeled, not rejected](./docs/adr/0010-a-page-that-lists-pages-is-labeled-not-rejected.md)
 - [ADR 0011: The inferred publication time is Defuddle's date, in its own field](./docs/adr/0011-the-inferred-publication-time-is-defuddles-date-in-its-own-field.md)
+- [ADR 0012: An Accept redirect that gives no Markdown is asked again as a browser asks](./docs/adr/0012-an-accept-redirect-that-gives-no-markdown-is-asked-again-as-a-browser-asks.md)
+- [ADR 0013: A formula is written once, as TeX between dollar signs](./docs/adr/0013-a-formula-is-written-once-as-tex-between-dollar-signs.md)
+- [ADR 0014: An article tells what it leaves out, and whether its page is free to read](./docs/adr/0014-an-article-tells-what-it-leaves-out-and-whether-its-page-is-free.md)

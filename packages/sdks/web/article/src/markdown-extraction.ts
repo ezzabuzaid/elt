@@ -98,6 +98,8 @@ export class MarkdownExtraction extends Extraction {
         textContent,
         length: textContent.length,
         list: listsPages(content, page.url) !== null,
+        free: null,
+        omitted: [],
       };
     } finally {
       dom.window.close();

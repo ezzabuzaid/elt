@@ -32,6 +32,10 @@ export type Article = {
   readonly length: number;
   /** The page lists other pages, such as a category, an archive or a blog index, rather than being one article. */
   readonly list: boolean;
+  /** Whether the page declares that it is free to read (schema.org isAccessibleForFree); null when it declares nothing. False means that content can be a preview. */
+  readonly free: boolean | null;
+  /** The text blocks that content leaves out of the article or main that the page declares, such as a date row, in the order of the page; null when the page declares none that holds the content, so nothing tells what belongs to it. */
+  readonly omitted: readonly string[] | null;
 };
 
 export abstract class Extraction {

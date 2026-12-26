@@ -85,6 +85,17 @@ export class ArticleExtractor extends RecordExtractor {
       description:
         'The page lists other pages, such as a category, an archive or a blog index, rather than being one article: it declares a schema.org CollectionPage, or its content is two or more linked article cards that hold most of its words, or, when it declares no type, more than a third of its words link two or more pages of its origin.',
     },
+    free: {
+      type: ['boolean', 'null'],
+      description:
+        'Whether the page declares that it is free to read (schema.org isAccessibleForFree); null when it declares nothing. When false, the text can be a preview.',
+    },
+    omitted: {
+      type: ['array', 'null'],
+      items: { type: 'string' },
+      description:
+        'The text blocks that content leaves out of the article or main that the page declares, such as a date row or a footer, in the order of the page; null when the page declares none that holds the content.',
+    },
   } as const;
 
   open(http: Got): ExtractorRun {

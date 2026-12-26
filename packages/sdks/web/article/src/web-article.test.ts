@@ -14,7 +14,13 @@ import {
   PaginationReader,
 } from '@eltjs/sdk-web-crawler';
 
-import { ArticleError, HTMLExtraction, WebArticle } from './index.ts';
+import {
+  ArticleError,
+  type Extraction,
+  HTMLExtraction,
+  MarkdownExtraction,
+  WebArticle,
+} from './index.ts';
 
 // These pages are served locally because live publishers cannot provide stable
 // content, controlled failure responses, or a deterministic cancellation point.
@@ -337,6 +343,51 @@ test('HTTP, transport and unsupported content failures identify the failed URL',
     );
   }
 });
+
+test('a Markdown page is read by the extraction that reads Markdown, also behind one that reads HTML', async (t) => {
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/markdown; charset=utf-8');
+    response.end('# Field observations\n\nThe probe stayed dry.');
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle(
+    [new HTMLExtraction(), new MarkdownExtraction()],
+    got,
+  ).fetch(upstream.origin, t.signal);
+
+  assert.equal(article?.title, 'Field observations');
+});
+
+const chains: readonly {
+  readonly name: string;
+  readonly extractions: readonly Extraction[];
+}[] = [
+  { name: 'HTML', extractions: [new HTMLExtraction()] },
+  { name: 'Markdown', extractions: [new MarkdownExtraction()] },
+  {
+    name: 'Markdown and HTML',
+    extractions: [new MarkdownExtraction(), new HTMLExtraction()],
+  },
+];
+
+void test.each(chains, ({ name, extractions }) =>
+  test(`a page of a type that no extraction reads fails with the type in the reason: ${name}`, async (t) => {
+    await using upstream = await new HttpServer((_request, response) => {
+      response.setHeader('content-type', 'application/pdf');
+      response.end('%PDF-1.7');
+    }).serve(new TcpEndpoint());
+
+    await assert.rejects(
+      new WebArticle(extractions, got).fetch(upstream.origin, t.signal),
+      (error: unknown) => {
+        assert.ok(error instanceof ArticleError);
+        assert.ok(Error.isError(error.cause));
+        assert.match(error.cause.message, /application\/pdf/);
+        return true;
+      },
+    );
+  }),
+);
 
 test('truncated and corrupt response bodies fail instead of returning partial article text', async (t) => {
   await using upstream = await new HttpServer((request, response) => {

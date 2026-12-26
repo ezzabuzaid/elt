@@ -281,6 +281,29 @@ test('a page of several posts is not taken for its first post', async (t) => {
   assert.match(article.textContent, /moved the second probe to the shade/);
 });
 
+test('a page of several posts is not taken for the only one of them that carries a post class', async (t) => {
+  // simonwillison.net's home page, trimmed: one entry among links, quotes and notes.
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<html><head><title>Field weblog</title></head><body><div id="primary">
+      <h2 class="overband">Recent</h2>
+      <div class="quote segment"><blockquote><p>The best probe is the one that somebody still reads in the middle of the winter.</p></blockquote><p>— Lina Haddad, at the yearly meeting of the garden trust</p></div>
+      <div class="note segment"><p>The north beds dried faster than the south beds, so we moved the second probe into the shade of the wall.</p></div>
+      <div class="entry segment"><h3><a href="/2026/first">First visit</a></h3><p>We measured the soil in every plot of the garden and found the moisture lower than in the spring.</p></div>
+      <div class="blogmark segment"><p><strong><a href="https://sensors.example.org/">A sensor that logs without power</a></strong> It stores a month of readings in a chip that needs no battery, which makes it useful for the far plots.</p></div>
+    </div></body></html>`);
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+    upstream.origin,
+    t.signal,
+  );
+  assert.ok(article);
+  assert.match(article.textContent, /moisture lower than in the spring/);
+  assert.match(article.textContent, /moved the second probe into the shade/);
+  assert.match(article.textContent, /stores a month of readings/);
+});
+
 void test.each(['entry', 'h-entry', 'hentry'], (postClass) =>
   test(`a short post excludes surrounding sponsorship, recommendations and site footer: ${postClass}`, async (t) => {
     await using upstream = await new HttpServer((_request, response) => {

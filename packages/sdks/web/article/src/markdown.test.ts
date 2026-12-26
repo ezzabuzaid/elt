@@ -153,3 +153,82 @@ void test.each(
         );
     }),
 );
+
+void test.each(
+  [
+    {
+      name: 'arXiv gives TeX in alttext and in an annotation',
+      math: '<math id="S1.p1.m1" class="ltx_Math" alttext="k" display="inline" intent=":literal"><semantics><mi>k</mi><annotation encoding="application/x-tex">k</annotation></semantics></math>',
+      written: '$k$',
+    },
+    {
+      name: 'KaTeX gives TeX in an annotation, beside a drawing of the formula',
+      math: '<span class="katex"><span class="katex-mathml"><math><semantics><mrow><mo>(</mo><mi>ϵ</mi><mo>)</mo></mrow><annotation encoding="application/x-tex">(\\epsilon)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="mopen">(</span><span class="mord mathit">ϵ</span><span class="mclose">)</span></span></span>',
+      written: '$(\\epsilon)$',
+    },
+    {
+      name: 'a formula of its own line',
+      math: '<math display="block"><semantics><mfrac><mi>D</mi><mi>n</mi></mfrac><annotation encoding="application/x-tex">t=\\frac{D}{n}</annotation></semantics></math>',
+      written: '$$t=\\frac{D}{n}$$',
+    },
+    {
+      name: 'Wikipedia gives no TeX',
+      math: '<math class="mwe-math-element mwe-math-element-inline" xmlns="http://www.w3.org/1998/Math/MathML"><mi>a</mi><msup><mi>x</mi><mn>2</mn></msup><mo>=</mo><mn>0</mn></math>',
+      written: '$a x^{2} = 0$',
+    },
+  ],
+  ({ name, math, written }) =>
+    test(`a formula is written once, as TeX between dollar signs: ${name}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        response.end(`<html><head><title>Rankings</title></head><body><article>
+          <h1>Rankings</h1>
+          <p>A search engine gives a ranking that is abstracted as a list of ${math} and that a judge reads from the top to the bottom.</p>
+          <p>Each judgment covers one document, and the judges never see the ranking of the engine before they answer.</p>
+        </article></body></html>`);
+      }).serve(new TcpEndpoint());
+
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+
+      const sentence = `abstracted as a list of ${written} and that a judge`;
+      assert.ok(article);
+      assert.ok(article.markdown.includes(sentence), article.markdown);
+      assert.ok(article.textContent.includes(sentence), article.textContent);
+    }),
+);
+
+test('a formula in a table cell or in a link is TeX too, and a bar in it does not end the cell', async (t) => {
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<html><head><title>Sizes</title></head><body><article>
+      <h1>Sizes</h1>
+      <p>The table gives the measured size of each set, as <a href="/proof">the proof for <math alttext="k_1"><msub><mi>k</mi><mn>1</mn></msub></math></a> needs it in its second step.</p>
+      <table><thead><tr><th>Set</th><th>Size</th></tr></thead><tbody>
+        <tr><td><math alttext="|A\\cap B|"><mi>A</mi><mo>∩</mo><mi>B</mi></math></td><td>3</td></tr>
+        <tr><td><math alttext="\\|v\\|"><mi>v</mi></math></td><td>5</td></tr>
+      </tbody></table>
+    </article></body></html>`);
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+    upstream.origin,
+    t.signal,
+  );
+
+  assert.ok(article);
+  const rendered = JSDOM.fragment(await marked.parse(article.markdown));
+  assert.equal(rendered.querySelector('a')?.textContent, 'the proof for $k_1$');
+  assert.deepEqual(
+    [...rendered.querySelectorAll('tr')].map((row) =>
+      [...row.children].map((cell) => cell.textContent),
+    ),
+    [
+      ['Set', 'Size'],
+      [String.raw`$\vert A\cap B\vert$`, '3'],
+      [String.raw`$\Vert v\Vert$`, '5'],
+    ],
+  );
+});

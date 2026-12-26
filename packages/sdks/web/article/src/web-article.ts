@@ -59,7 +59,7 @@ function noteAcceptRedirect(
   )
     context[acceptRedirect] = response.requestUrl.href;
 }
-// A redirect that Got follows, as for a page this class downloads itself.
+// A redirect that Got follows.
 const beforeRedirect: BeforeRedirectHook = (options, response) =>
   noteAcceptRedirect(options.context, response);
 // A redirect that a crawler does not follow but requests as a URL of its own,
@@ -116,9 +116,10 @@ function fingerprint(parts: readonly (Response | string)[]) {
 }
 
 export class WebArticle {
-  /** How to request a page downloaded elsewhere and given to read(): its Accept header, and the hook that notes a redirect Accept chose on a client that follows no redirect. */
+  /** How to request a page downloaded elsewhere and given to read(): its Accept header, and the hook that notes a redirect Accept chose, beforeRedirect on a client that follows redirects and afterResponse on one that does not. */
   readonly negotiation: {
     readonly accept: string;
+    readonly beforeRedirect: BeforeRedirectHook;
     readonly afterResponse: AfterResponseHook;
   };
   readonly #extractions: readonly Extraction[];
@@ -143,6 +144,7 @@ export class WebArticle {
         : undefined;
     this.negotiation = {
       accept: acceptHeader(this.#mediaTypes),
+      beforeRedirect,
       afterResponse,
     };
   }
@@ -428,7 +430,17 @@ export class WebArticle {
         signal.throwIfAborted();
       }
     }
-    return this.#extract(page(response), signal, this.#extractions);
+    const article = await this.#extract(
+      page(response),
+      signal,
+      this.#extractions,
+    );
+    // No article in a page is an answer; a page that nobody read, such as a
+    // PDF, is a failure.
+    const type = mediaType(response.headers['content-type']);
+    if (article === null && type !== null && !this.#mediaTypes.includes(type))
+      throw new TypeError(`No extraction reads ${type}`);
+    return article;
   }
 
   async #extract(

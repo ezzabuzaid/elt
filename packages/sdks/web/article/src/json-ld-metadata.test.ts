@@ -85,3 +85,47 @@ test('a JSON-LD script that is not JSON leaves the article and the date of a val
   assert.equal(article.publishedTime, '2026-10-26T21:03:24-00:00');
   assert.match(article.textContent, /Shipments have lagged/);
 });
+
+void test.each(
+  [
+    {
+      name: 'an article for subscribers',
+      declared:
+        '{"@context":"https://schema.org","@type":"NewsArticle","isAccessibleForFree":false}',
+      free: false,
+    },
+    {
+      name: 'a value written as text, in a graph',
+      declared:
+        '{"@context":"https://schema.org","@graph":[{"@type":"WebSite"},{"@type":"NewsArticle","isAccessibleForFree":"False"}]}',
+      free: false,
+    },
+    {
+      name: 'a free article',
+      declared:
+        '{"@context":"https://schema.org","@type":"NewsArticle","isAccessibleForFree":true}',
+      free: true,
+    },
+    {
+      name: 'no declaration',
+      declared: '{"@context":"https://schema.org","@type":"NewsArticle"}',
+      free: null,
+    },
+  ],
+  ({ name, declared, free }) =>
+    test(`an article tells whether its page declares that it is free to read: ${name}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        response.end(`<html><head><title>Dry beds</title>
+          <script type="application/ld+json">${declared}</script></head><body>
+          <article><h1>Dry beds</h1><p>The north beds dried faster than the south beds in the first week of the trial.</p></article></body></html>`);
+      }).serve(new TcpEndpoint());
+
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+
+      assert.equal(article?.free, free);
+    }),
+);

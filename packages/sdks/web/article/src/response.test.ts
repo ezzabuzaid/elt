@@ -211,3 +211,37 @@ test('cancellation of a supplied response preserves the exact reason', async (t)
   );
   await assert.rejects(download.extract(), (error) => error === reason);
 });
+
+test('a page that the caller downloads with a client that follows redirects is asked again as a browser asks', async (t) => {
+  // linear.app answered a Markdown request with a redirect to its app shell.
+  await using upstream = await new HttpServer((request, response) => {
+    if (request.url === '/doc' && request.headers.accept?.includes('markdown'))
+      return void response
+        .writeHead(302, { location: '/shell', vary: 'Accept' })
+        .end();
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(
+      request.url === '/doc'
+        ? '<html><body><article><h1>Probes</h1><p>Each probe reads the soil once an hour.</p></article></body></html>'
+        : '<html><body><div id="app"></div></body></html>',
+    );
+  }).serve(new TcpEndpoint());
+  const reader = new WebArticle(
+    [new MarkdownExtraction(), new HTMLExtraction()],
+    got,
+  );
+  const { accept, beforeRedirect } = reader.negotiation;
+
+  const response = await got(`${upstream.origin}/doc`, {
+    signal: t.signal,
+    responseType: 'buffer',
+    headers: { accept },
+    hooks: { beforeRedirect: [beforeRedirect] },
+  });
+  const article = await (await reader.read(response, t.signal)).extract();
+
+  assert.match(
+    article?.textContent ?? '',
+    /Each probe reads the soil once an hour/,
+  );
+});

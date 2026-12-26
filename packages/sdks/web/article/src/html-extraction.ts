@@ -1,3 +1,5 @@
+import { MIMEType } from 'node:util';
+
 import { Readability } from '@mozilla/readability';
 import { Defuddle } from 'defuddle/node';
 import createDOMPurify from 'dompurify';
@@ -11,12 +13,14 @@ import {
   linkDeclarations,
   uniqueVersions,
 } from './declarations.ts';
+import { DeclaredText } from './declared-text.ts';
 import {
   type Article,
   type ArticlePage,
   Extraction,
   type LocalizedVersion,
 } from './extraction.ts';
+import { nameFormulas, withoutFormulas } from './formulas.ts';
 import { listsPages } from './list-page.ts';
 
 export type ArticleSelection = Omit<
@@ -28,6 +32,7 @@ export type ArticleSelection = Omit<
   /** The language copies that the head declares with <link rel="alternate" hreflang>. */
   readonly localizedVersions: readonly LocalizedVersion[];
   readonly inferredPublished: string | null;
+  readonly free: boolean | null;
   /** What the page declares itself, or null when it declares neither. */
   readonly declared: 'live blog' | 'article' | 'list' | null;
 };
@@ -71,6 +76,12 @@ export class HTMLExtraction extends Extraction {
     signal: AbortSignal,
   ): Promise<Article | null> {
     signal.throwIfAborted();
+    if (
+      page.contentType !== undefined &&
+      page.contentType !== '' &&
+      !this.mediaTypes.includes(new MIMEType(page.contentType).essence)
+    )
+      return null;
     // jsdom's own console writes its errors, such as a stylesheet it cannot
     // parse, to the host's console.
     const dom = new JSDOM(page.body, {
@@ -81,6 +92,8 @@ export class HTMLExtraction extends Extraction {
         : { contentType: page.contentType }),
     });
     try {
+      nameFormulas(dom.window.document);
+      const declaredText = new DeclaredText(dom.window.document);
       const selection = await this.select(dom, signal);
       signal.throwIfAborted();
       if (!selection) return null;
@@ -95,35 +108,46 @@ export class HTMLExtraction extends Extraction {
           // single-quoted attribute, is kept as text and parsed below.
           continueOnParseError: true,
         }),
-        { FORBID_TAGS: ['footer'], ADD_FORBID_CONTENTS: ['footer'] },
+        {
+          ADD_ATTR: ['alttext'],
+          FORBID_TAGS: ['footer'],
+          ADD_FORBID_CONTENTS: ['footer'],
+        },
       );
       const prose = JSDOM.fragment(content);
+      const omitted = declaredText.missingFrom(prose, article.title);
       for (const link of prose.querySelectorAll(
         'a[href]:not(article a, [role="article"] a, table a)',
       ))
         link.remove();
       if (!prose.textContent.trim()) return null;
       const shape = listsPages(content, page.url);
-      const textContent = convert(content, {
-        wordwrap: false,
-        selectors: [{ selector: 'table', format: 'dataTable' }],
-      });
+      const { html, write } = withoutFormulas(content);
+      const textContent = write(
+        convert(html, {
+          wordwrap: false,
+          selectors: [{ selector: 'table', format: 'dataTable' }],
+        }),
+      );
       return {
         ...article,
         content,
-        markdown: NodeHtmlMarkdown.translate(content, {
-          codeBlockStyle: 'indented',
-          // In prose, an & that starts an entity and a < that starts a tag
-          // or a comment would read as HTML; a CommonMark backslash escape
-          // keeps each literal, and every other & and < stays as it reads.
-          // The converter leaves code spans and blocks alone.
-          textReplace: [
-            [/&(?=#?[0-9a-z]+;)/gi, '\\&'],
-            [/<(?=[a-z/!?])/gi, '\\<'],
-          ],
-        }),
+        markdown: write(
+          NodeHtmlMarkdown.translate(html, {
+            codeBlockStyle: 'indented',
+            // In prose, an & that starts an entity and a < that starts a tag
+            // or a comment would read as HTML; a CommonMark backslash escape
+            // keeps each literal, and every other & and < stays as it reads.
+            // The converter leaves code spans and blocks alone.
+            textReplace: [
+              [/&(?=#?[0-9a-z]+;)/gi, '\\&'],
+              [/<(?=[a-z/!?])/gi, '\\<'],
+            ],
+          }),
+        ),
         textContent,
         length: textContent.length,
+        omitted,
         url: page.url,
         // The head declares first; the Link header adds what it does not.
         canonicalUrl: article.canonicalUrl ?? header.canonicalUrl,
@@ -174,14 +198,25 @@ export class HTMLExtraction extends Extraction {
     );
     // Post-class hints apply only where semantic article/main markup is
     // absent, and only on a page of one post: the first of several posts is
-    // not the page's content. An .entry inside a .post is the same post.
+    // not the page's content. An .entry inside a .post is the same post. A
+    // post beside others of its kind is one of several, also when it is the
+    // only one with a hint: simonwillison.net marks its entries, but not the
+    // links, quotes and notes between them.
     const postSelector =
       'body:not(:has(article, main, [role="article"], [role="main"])) :is(.h-entry, .hentry, .entry, .post)';
     const posts = [...dom.window.document.querySelectorAll(postSelector)];
     const outermostPosts = posts.filter(
       (post) => !posts.some((other) => other !== post && other.contains(post)),
     );
-    const markedPost = outermostPosts.length === 1;
+    const [post] = outermostPosts;
+    const markedPost =
+      post !== undefined &&
+      outermostPosts.length === 1 &&
+      ![...(post.parentElement?.children ?? [])].some(
+        (sibling) =>
+          sibling !== post &&
+          [...post.classList].some((name) => sibling.classList.contains(name)),
+      );
     // Declared content boundaries can contain editorial asides, embedded posts
     // and short sections, which these cleanups take for clutter.
     const unmarked =
@@ -278,13 +313,21 @@ export class HTMLExtraction extends Extraction {
     // Defuddle gives the top-level JSON-LD objects of the page, whatever their @context, and a
     // script whose top level is an array (theguardian.com) as that array.
     const data: unknown = extracted.schemaOrgData;
-    const types = [data]
+    const items = [data]
       .flat(2)
-      .flatMap((item: unknown) =>
-        typeof item === 'object' && item !== null && '@type' in item
-          ? [item['@type']].flat()
-          : [],
+      .filter(
+        (item: unknown): item is object =>
+          typeof item === 'object' && item !== null,
       );
+    const types = items.flatMap((item) =>
+      '@type' in item ? [item['@type']].flat() : [],
+    );
+    // schema.org writes a Boolean as true, "True" or "https://schema.org/True".
+    const freeFlags = items.flatMap((item) =>
+      'isAccessibleForFree' in item
+        ? [/true$/i.test(String(item.isAccessibleForFree))]
+        : [],
+    );
     const declares = (names: ReadonlySet<string>) =>
       types.some((type) => typeof type === 'string' && names.has(type));
     let declared: ArticleSelection['declared'] = null;
@@ -311,6 +354,7 @@ export class HTMLExtraction extends Extraction {
       inferredPublished: Number.isNaN(published)
         ? null
         : new Date(published).toISOString(),
+      free: freeFlags.length === 0 ? null : !freeFlags.includes(false),
       declared,
     };
   }

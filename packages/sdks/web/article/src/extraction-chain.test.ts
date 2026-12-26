@@ -46,6 +46,8 @@ test('a non-HTML extraction receives response bytes and returns its article unch
     textContent: 'Café report\n\nA short post.',
     length: 26,
     list: false,
+    free: null,
+    omitted: [],
   };
   // A test-local extraction verifies the public extension receives untouched bytes.
   class MarkdownExtraction extends Extraction {

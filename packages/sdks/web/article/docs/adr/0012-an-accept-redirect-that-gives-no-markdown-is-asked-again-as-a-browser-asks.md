@@ -4,7 +4,7 @@ A server can answer a Markdown request with a redirect to another URL. When the 
 
 Thus a hook notes each Accept redirect. When a Markdown request had an Accept redirect and the result is not Markdown, the reader makes a browser request: it asks the original URL again with the HTML media types of the chain. It reads that answer in the usual way, so the advertised Markdown alternatives stay preferred, and the article has the URL of that answer. An Accept header is only a preference (RFC 9110, section 12.1), and a temporary redirect does not change the URL of the page (section 15.4.8).
 
-Got gives the headers of a redirect only to a `beforeRedirect` hook. The hook marks the request in the Got `context`, and `read()` reads the mark. `negotiation` gives the Accept header and the hook together, so a caller that downloads a page and gives it to `read()` cannot send one without the other.
+Got gives the headers of a redirect only to a `beforeRedirect` hook. The hook marks the request in the Got `context`, and `read()` reads the mark. `negotiation` gives the Accept header and the hook together, as `beforeRedirect` for a client that follows redirects and as `afterResponse` for one that does not, so a caller that downloads a page and gives it to `read()` cannot send one without the other.
 
 ## Considered Options
 
