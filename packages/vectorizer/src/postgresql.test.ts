@@ -50,6 +50,7 @@ import {
   type Hnsw,
   PostgresDestination,
   PostgresSyncHistory,
+  View,
   warehouse as declaration,
   postgresSession,
 } from '@eltjs/elt-postgresql';
@@ -115,6 +116,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   keywords,
   indexing,
   chunking = 'none',
+  before = [],
 }: {
   readonly url: string;
   readonly name?: string;
@@ -129,6 +131,8 @@ function rowsPipeline<Schema extends StreamSchema>({
   readonly keywords?: { readonly configuration?: string };
   readonly indexing?: { readonly vectors: Hnsw | 'none' };
   readonly chunking?: ChunkingOptions;
+  // The views that the list has before the vectorizer.
+  readonly before?: readonly View[];
 }) {
   const source = new IterableSource({
     identity: 'rows',
@@ -175,7 +179,7 @@ function rowsPipeline<Schema extends StreamSchema>({
         ],
       }),
     ],
-    derived: [vectorizer],
+    derived: [...before, vectorizer],
     admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer };
@@ -198,6 +202,7 @@ function tasksPipeline({
   readonly keywords?: { readonly configuration?: string };
   readonly indexing?: { readonly vectors: Hnsw | 'none' };
   readonly chunking?: ChunkingOptions;
+  readonly before?: readonly View[];
 }) {
   return rowsPipeline({
     url,
@@ -359,6 +364,45 @@ test('a vector search through the contract gives the passage with its id, source
       )
     ).map((row) => Object.assign({}, row)),
     [{ state: 'current', as_of: true, pending_sources: 0, pending_vectors: 0 }],
+  );
+});
+
+test('once a vectorizer was made, each of its members tells what it reads, and a view over its passages that is listed before it refreshes after it', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const rows = () => [task('one', 'alpha')];
+  await tasksPipeline({ url, rows }).pipeline.run();
+  const over = new View({
+    into: new PostgresDestination({ url }),
+    name: 'passage_count',
+    description: 'How many passages there are.',
+    columns: { n: 'Number of passages.' },
+    sql: 'SELECT count(*)::int AS n FROM docs_passages',
+  });
+  const { pipeline, vectorizer } = tasksPipeline({
+    url,
+    rows,
+    before: [over],
+  });
+  const among = [over, ...vectorizer.members];
+
+  await pipeline.run();
+
+  const reads = await Promise.all(
+    vectorizer.members.map((member) => member.reads({ among })),
+  );
+  assert.deepEqual([...new Set(reads.map(({ kind }) => kind))], ['known']);
+  assert.deepEqual(await over.reads({ among }), {
+    kind: 'known',
+    datasets: vectorizer.members.filter(({ name }) => name === 'docs_passages'),
+  });
+  const refreshed = await rowsOf(
+    url,
+    'SELECT dataset FROM marts.derived_status ORDER BY refreshed_at DESC LIMIT 1',
+  );
+  assert.deepEqual(
+    refreshed.map((row) => Object.assign({}, row)),
+    [{ dataset: 'marts.passage_count' }],
   );
 });
 

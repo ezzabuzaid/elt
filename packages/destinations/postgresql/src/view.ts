@@ -6,6 +6,7 @@ import {
   type FailureType,
   type PipelineClock,
   type Reads,
+  knownReads,
   refreshView,
 } from '@eltjs/elt';
 
@@ -15,6 +16,8 @@ import {
   type PostgresDestination,
   sameDatabase,
 } from './postgres-destination.ts';
+import { failureType } from './postgres-failure-type.ts';
+import { identifiers } from './postgres-identifiers.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSession, Stopping } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -22,9 +25,16 @@ import {
   type PostgresView,
   checkView,
   publishPostgresViews,
+  readRelations,
   withdrawPostgresView,
 } from './postgres-views.ts';
 import { warehouse as declaration } from './postgres-warehouse.ts';
+
+// The URLs of the databases that the last question of a view could not reach.
+// A host that never answers holds each connection for connect_timeout, 30 s
+// unless the URL sets it, so no view asks there again until a refresh of a
+// view reached the database.
+const unreached = new Set<string>();
 
 // A view over what the pipeline loads into one Postgres database: derived
 // data that Postgres computes on each read, as a dbt model materialized as a
@@ -78,10 +88,53 @@ export class View extends DerivedDataset<PostgresTable> {
       );
   }
 
-  // The database does not tell yet (#9248 step 2b), so the views keep their
-  // declared order among each other.
-  override async reads(): Promise<Reads<PostgresTable>> {
-    return { kind: 'unknown' };
+  // Postgres tells from its catalog which relations the SQL reads, while each
+  // one that it names is there; else which one is missing. A question that
+  // fails in any other way is unknown: the refresh meets the same error, and
+  // it fails this view alone and names it.
+  override async reads({
+    among,
+    signal,
+  }: {
+    readonly among: readonly DerivedDataset<PostgresTable>[];
+    readonly signal?: AbortSignal;
+  }): Promise<Reads<PostgresTable>> {
+    if (unreached.has(this.into.url)) return { kind: 'unknown' };
+    const here = among.filter(({ into }) => sameDatabase(into, this.into));
+    let relations: string[] | undefined;
+    try {
+      await using session = new PostgresSession(this.into.url, 'elt-derived');
+      // The signal ends the wait for the connection too.
+      relations = await session.sql
+        .begin((transaction) =>
+          readRelations(
+            transaction,
+            {
+              query: this.#view.query,
+              made: here.flatMap(({ relations }) => relations),
+            },
+            signal,
+          ),
+        )
+        .signal(signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      const relation = missingRelation(error);
+      if (relation !== undefined)
+        return {
+          kind: 'missing',
+          maker: here.find(({ relations }) => relations.includes(relation)),
+        };
+      if (failureType(error) === 'transient') unreached.add(this.into.url);
+      return { kind: 'unknown' };
+    }
+    if (relations === undefined) return { kind: 'unknown' };
+    return knownReads({
+      inputs: [{ into: this.into, relations }],
+      among,
+      sameStore: sameDatabase,
+      key: (name) => identifiers.key(name),
+    });
   }
 
   override failureType(error: unknown): FailureType {
@@ -107,6 +160,7 @@ export class View extends DerivedDataset<PostgresTable> {
     // marts and derived_status are the warehouse declaration's, which the
     // host applied.
     await declaration.check(postgresSession(session.sql), { signal });
+    unreached.delete(this.into.url);
     await refreshView({
       publish: async () => {
         await session.sql.begin((transaction) =>

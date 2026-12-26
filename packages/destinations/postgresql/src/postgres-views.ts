@@ -67,11 +67,7 @@ export async function publishPostgresViews(
     const [{ path } = { path: '' }] = await stopping.unsafe<{ path: string }[]>(
       "SELECT current_setting('search_path') AS path",
     );
-    await stopping.unsafe(
-      "SELECT set_config('search_path', $1, true)",
-      [quoteIdentifier(marts)],
-      fixedText,
-    );
+    await setSearchPath(stopping, quoteIdentifier(marts));
     const changed: PostgresView[] = [];
     for (const view of views)
       if (!(await stored(transaction, view, signal))) changed.push(view);
@@ -107,21 +103,26 @@ export async function publishPostgresViews(
         },
       );
     for (const view of views) await describe(stopping, view);
-    await stopping.unsafe(
-      "SELECT set_config('search_path', $1, true)",
-      [path],
-      fixedText,
-    );
+    await setSearchPath(stopping, path);
   });
 }
 
-// Whether the view in marts has the definition that its query makes now. The
-// query is made as a TEMP view, which the savepoint takes back, because
-// Postgres keeps a view's definition as it normalizes it, not as its text. A
-// query that Postgres refuses counts as changed, so the publication fails with
-// its error. The statements in the savepoint are its own, so the failure they
-// expect does not fail the transaction around it; each stops when signal
-// aborts.
+// Where the bare names of the SQL that follows are found, until the
+// transaction ends.
+async function setSearchPath(sql: Queries, path: string): Promise<void> {
+  await sql.unsafe(
+    "SELECT set_config('search_path', $1, true)",
+    [path],
+    fixedText,
+  );
+}
+
+// The view of asCandidate, as its catalog query names it.
+const candidate = `'pg_temp."_elt_candidate"'::regclass`;
+
+// Whether the view in marts has the definition that its query makes now,
+// which Postgres keeps as it normalizes it, not as its text. A query that
+// Postgres refuses counts as changed, so the publication fails with its error.
 async function stored(
   sql: postgres.TransactionSql,
   view: PostgresView,
@@ -137,24 +138,92 @@ async function stored(
     fixedText,
   );
   if (existing?.definition == null) return false;
-  return await sql.savepoint(async (candidate) => {
-    const statements = new Stopping(candidate, signal);
+  try {
+    return await asCandidate(sql, view.query, signal, async (statements) => {
+      const [made] = await statements.unsafe<{ definition: string }[]>(
+        `SELECT pg_get_viewdef(${candidate}) AS definition`,
+      );
+      return made?.definition === existing.definition;
+    });
+  } catch (error) {
+    if (error instanceof postgres.PostgresError) return false;
+    throw error;
+  }
+}
+
+// How long each statement of a question runs, the wait for a load that changes
+// a table of the query included: less than the second after which Postgres
+// looks for a deadlock (deadlock_timeout), so the load is never the one that a
+// deadlock with a question ends. A lock timeout would count for each table.
+const questionTimeout = '250ms';
+
+// The relations that a query reads in the search path of a publication,
+// schema-qualified as Postgres stores them: those that it names, and those
+// below a view that none of made is, since no dataset stands for that view.
+// Undefined when Postgres cannot tell all of them, since the query calls a
+// function that can read a table: Postgres keeps the function and not what it
+// reads. A function declared IMMUTABLE reads none, as Postgres asks of it. The
+// transaction is the question's own, since its settings stay until the end.
+export async function readRelations(
+  sql: postgres.TransactionSql,
+  { query, made }: { query: string; made: readonly string[] },
+  signal: AbortSignal | undefined,
+): Promise<string[] | undefined> {
+  const stopping = new Stopping(sql, signal);
+  await stopping.unsafe(`SET LOCAL statement_timeout = '${questionTimeout}'`);
+  await setSearchPath(stopping, quoteIdentifier(marts));
+  return await asCandidate(sql, query, signal, async (statements) => {
+    const read = await statements.unsafe<{ name: string; opaque: boolean }[]>(
+      `WITH RECURSIVE read AS (
+        SELECT ${candidate}::oid AS oid, '' COLLATE "C" AS name
+        UNION
+        SELECT c.oid, n.nspname || '.' || c.relname
+        FROM read
+        JOIN pg_rewrite r ON r.ev_class = read.oid
+        JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass
+          AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjid <> r.ev_class
+        JOIN pg_class c ON c.oid = d.refobjid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE read.name <> ALL ($1::text[])
+      )
+      SELECT name, name <> ALL ($1::text[]) AND EXISTS (
+        SELECT FROM pg_rewrite r
+        JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass
+          AND d.objid = r.oid AND d.refclassid = 'pg_proc'::regclass
+        JOIN pg_proc p ON p.oid = d.refobjid
+        WHERE r.ev_class = read.oid AND p.provolatile <> 'i'
+      ) AS opaque FROM read`,
+      [made],
+      fixedText,
+    );
+    return read.some(({ opaque }) => opaque)
+      ? undefined
+      : read.map(({ name }) => name);
+  });
+}
+
+// What read gives of the view that a query would be: the query is made as a
+// TEMP view, which the savepoint takes back. The statements in the savepoint
+// are its own, so a query that Postgres refuses does not fail the transaction
+// around it; each stops when signal aborts.
+async function asCandidate<Told>(
+  sql: postgres.TransactionSql,
+  query: string,
+  signal: AbortSignal | undefined,
+  read: (statements: Queries) => Promise<Told>,
+): Promise<Told> {
+  return await sql.savepoint(async (savepoint) => {
+    const statements = new Stopping(savepoint, signal);
     try {
       // Extended protocol accepts one statement, so a query cannot append
       // DDL.
-      await statements.unsafe(
-        `CREATE TEMP VIEW "_elt_candidate" AS ${view.query}`,
-        { simple: false },
-      );
-      const [made] = await statements.unsafe<{ definition: string }[]>(
-        `SELECT pg_get_viewdef('pg_temp."_elt_candidate"'::regclass) AS definition`,
-      );
-      return made?.definition === existing.definition;
-    } catch (error) {
-      if (error instanceof postgres.PostgresError) return false;
-      throw error;
+      await statements.unsafe(`CREATE TEMP VIEW "_elt_candidate" AS ${query}`, {
+        simple: false,
+      });
+      return await read(statements);
     } finally {
-      await candidate.rollback();
+      await savepoint.rollback();
     }
   });
 }

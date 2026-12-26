@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
-import { Proxy, ResetPeer } from '@zukhruf/chaos';
+import { Proxy, ResetPeer, Timeout, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -224,6 +224,145 @@ test('under a watch, a computed dataset that met a warehouse that refuses its co
   }
 
   assert.deepEqual(events.toSorted(), ['pass', 'refresh']);
+});
+
+// A link that gives no answer, and how many connections were opened on it.
+class Silent extends Timeout {
+  connections = 0;
+
+  constructor() {
+    super({ stream: 'upstream', timeout: 0 });
+  }
+
+  override pipe(chunks: AsyncIterable<Buffer>, stub: ToxicStub): Promise<void> {
+    this.connections += 1;
+    return super.pipe(chunks, stub);
+  }
+}
+
+// A pipeline that copies the files into a database, and three views there,
+// each before the one that it reads, which reach it through a proxy that the
+// test can make silent. refused hears of each failure of a view.
+async function viewsBehindProxy({
+  connectTimeout,
+  refused,
+}: {
+  connectTimeout: number;
+  refused: () => void;
+}) {
+  await using stack = new AsyncDisposableStack();
+  const database = stack.use(await databases.database());
+  const proxy = stack.use(
+    new Proxy(
+      { host: database.host, port: database.port },
+      { clock: globalThis },
+    ),
+  );
+  const hop = stack.use(
+    await new Server(proxy.forward, { allowHalfOpen: true }).serve(
+      new TcpEndpoint(),
+    ),
+  );
+  const sql = stack.adopt(
+    postgres(database.connectionString, { max: 1, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const url = new URL(database.connectionString);
+  url.hostname = hop.address.address;
+  url.port = String(hop.address.port);
+  url.searchParams.set('connect_timeout', String(connectTimeout));
+  const into = new (class extends PostgresDestination {
+    override failureType(error: unknown): FailureType {
+      refused();
+      return super.failureType(error);
+    }
+  })({ url: url.href });
+  const source = filesSource();
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  const reading = (name: string, from: string) =>
+    new View({
+      into,
+      name,
+      description: `The view ${name}.`,
+      columns: { ref: 'The file.' },
+      sql: `SELECT ref FROM ${from}`,
+    });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({
+        name: 'files',
+        source,
+        destination,
+        steps: [new Copy(source.streams.files, destination.table('files'))],
+      }),
+    ],
+    derived: [
+      reading('top', 'middle'),
+      reading('middle', 'low'),
+      reading('low', 'files'),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const resources = stack.move();
+  return {
+    pipeline,
+    proxy,
+    top: async () => [...(await sql`SELECT ref FROM marts.top ORDER BY ref`)],
+    [Symbol.asyncDispose]: () => resources.disposeAsync(),
+  };
+}
+
+test('while the database of three views gives no answer, one question waits for it beside their three refreshes, and once it answers they refresh in the order of what they read', async () => {
+  const silent = new Silent();
+  // Aborts once each view failed, so the run does not wait for its retries.
+  const stop = new AbortController();
+  let failures = 0;
+  let opened = 0;
+  await using views = await viewsBehindProxy({
+    connectTimeout: 1,
+    refused: () => {
+      if (++failures !== 3) return;
+      opened = silent.connections;
+      stop.abort();
+    },
+  });
+
+  {
+    using _silent = views.proxy.add(silent);
+    await assert.rejects(views.pipeline.run({ signal: stop.signal }), {
+      name: 'DerivedDatasetsError',
+    });
+  }
+  await views.pipeline.run();
+
+  assert.equal(opened, 4);
+  assert.deepEqual(await views.top(), [{ ref: 'a.txt' }, { ref: 'bb.txt' }]);
+});
+
+test('a run stopped while the question of a view waits for a database that gives no answer settles before the connection times out', async (t) => {
+  const silent = new Silent();
+  await using views = await viewsBehindProxy({
+    connectTimeout: 3600,
+    refused: () => assert.fail('a refresh failed'),
+  });
+  using _silent = views.proxy.add(silent);
+  const controller = new AbortController();
+  const running = views.pipeline.run({ signal: controller.signal });
+  await waitFor(async () => assert.equal(silent.connections, 1), {
+    signal: t.signal,
+  });
+
+  controller.abort();
+  const results = await untilAborted(running, t.signal);
+
+  assert.deepEqual(
+    results.map(({ count }) => count),
+    [2],
+  );
 });
 
 // A pipeline that copies the files into the database of url, with one

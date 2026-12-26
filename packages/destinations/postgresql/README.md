@@ -414,9 +414,18 @@ Give the view to the pipeline in `derived`. The view is `marts.unread_count`: ea
 
 - A view that has the name of a reader view of a copy into the database of `into` is refused before the pipeline reads.
 - A view names no inputs. Its SQL reads them, as in [elt-sqlite](../sqlite/docs/adr/0001-a-view-names-no-inputs.md).
+- The view refreshes after the derived datasets that its SQL reads, wherever they are in `derived` ([elt ADR 0060](../../elt/docs/adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). Postgres tells which ones: the view makes its SQL as a TEMP view in a transaction that it takes back, and reads from `pg_depend` which relations that view reads (`src/postgres-views.ts`). So the name of a CTE is not a read, a name with its schema or in quotes is, and a view of another database is not, whatever its name. A read through a stored view that the pipeline does not declare counts too. While a relation that the SQL reads is not there, the view refreshes after the dataset that makes it.
+- A view that calls a function of the host or of an extension cannot tell what it reads, as `SELECT * FROM my_function()`, because Postgres does not say which tables the function reads. Put the datasets that it reads before it in `derived`. A function that is declared `IMMUTABLE` reads no table, so a view that calls only such functions tells. Declare a helper so when it uses only its arguments.
+- elt cannot see that the view reads a dataset in the cases below. The view can then refresh before the dataset, and a computed dataset that reads the view can keep rows of an earlier refresh.
+  - The host replaces a stored view that the pipeline does not declare while the process runs. Start the process again after such a change.
+  - The table is read by a function that is declared `IMMUTABLE` and reads it in spite of that, by the function of an operator, a cast or an aggregate of the host, or by a function of Postgres that takes SQL as a text, such as `query_to_xml`.
+- The view asks once in a process, because the pipeline keeps an answer that holds all that the view reads. A view that cannot tell asks again at each refresh of the derived datasets, at most twice. A question opens a session of its own. 40 questions took about 0.3 s on a local Postgres 18, beside 1.2 s to 2.3 s for the run. Each question writes some rows of the system catalogs and rolls them back.
+- A question locks the relations of the SQL as a reader does. It waits at most 250 ms for the loads that change them, and then the view does not tell. So a load does not wait longer than that for a question, and Postgres does not end the load for a deadlock with it.
+- When a question cannot reach the database, no view asks that database again until a refresh of a view reached it. Thus an outage costs one wait of `connect_timeout` (30 s unless the URL sets it), and not one for each view.
+- A question needs the rights that a refresh needs, and no more: `USAGE` on the schemas that the SQL reads, and `TEMP` on the database, which a load needs for its stages. With no `TEMP`, the view cannot tell, and the list decides its order.
 - The view appears when its query compiles. Thus a reader never finds a view that fails.
 - While the SQL reads a raw table or a reader view that a copy of the pipeline has not made yet, the view waits. It appears at the refresh after that copy loads. Postgres tells which relation is missing (`42P01`), and the view waits only when the pipeline makes that relation.
-- While the SQL reads a view or a computed dataset that comes before it in `derived` and that still waits, also through the raw table of the dataset or a relation of its parts, the view waits too, as dbt skips a model whose upstream model was skipped.
+- While the SQL reads a view or a computed dataset that refreshed before it and that still waits, also through the raw table of the dataset or a relation of its parts, the view waits too, as dbt skips a model whose upstream model was skipped.
 - While a view waits, `marts` has no view of its name: the refresh drops the view that an earlier declaration made with `DROP VIEW IF EXISTS ... CASCADE`, as dbt's `postgres__drop_view` does. Each view over it goes too: a view of the pipeline waits or is made again by its own refresh, and a view that someone made over it must be made again.
 - Any other error of the query, for example a misspelled table, is a dataset failure. It fails the run with the error of Postgres.
 - The columns must be the same as the columns that the query gives. `marts.catalog` lists them with their descriptions.
@@ -868,7 +877,7 @@ src/
   postgres-rule-columns.ts        the type and the value of a rule column, a vector included
   postgres-text.ts                storedText: a string without NUL, which Postgres text and jsonb cannot hold
   postgres-indexes.ts             hnsw, PostgresIndex, and the declared indexes of a table
-  postgres-views.ts               the publication of views, for View and the sync history
+  postgres-views.ts               the publication of views, for View and the sync history, and readRelations: what a query reads
   postgres-dependents.ts          the views over a table, made again over its change
   postgres-privileges.ts          the privileges of a relation, kept across its change
   postgres-derived-status.ts      PostgresDerivedStatus: the status that each derived dataset keeps of itself

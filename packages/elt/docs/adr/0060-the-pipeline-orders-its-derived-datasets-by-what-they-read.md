@@ -1,6 +1,6 @@
 # The pipeline orders its derived datasets by what they read
 
-Status: Accepted 2026-12-26 (backlog #9248, step 2).
+Status: Accepted 2026-12-26 (backlog #9248, step 2). Extended the same day with Postgres (step 2b).
 
 Decision-makers: Ezz approved the design on 2026-12-26, in three steps. This is the second one, with SQLite as the first store that tells what a view reads.
 
@@ -30,7 +30,9 @@ type Reads<Target> =
 - SQLite also reports what each stored view below the SQL reads, with that view as the reader. The view leaves out the reads whose reader is a relation of `among`, because it reads that relation and not what is below it. Every other read counts, so a read through a stored view that the pipeline does not declare counts, and so does `main.<name>` in a CTE.
 - A relation whose columns SQLite cannot read or name has no TEMP table, such as a stored view over a table that was dropped, or a view with a NUL in the name of a column. That is no fault of the view that asks.
 - SQLite reports a CTE of which no column is read in the same way as `count(*)` of a TEMP table. So such a CTE with the name of a dataset is a link too many.
-- A `View` of elt-postgresql and of elt-sqlserver gives `unknown` until the next steps of #9248.
+- A `View` of elt-postgresql asks Postgres. It makes its SQL as a TEMP view in a transaction that it takes back, with the `search_path` of a publication, and reads the relations of that view from `pg_depend`. Postgres resolves the names itself and gives the direct relations only, so no CTE is a read. Below a view that no dataset of `among` makes, the question goes on to what that view reads, as in elt-sqlite. It needs each relation in the database. When one is not there, the error `42P01` names the first one, and the answer is `missing`. When only a column is not there, the answer is `unknown`. It is `unknown` too when the view calls a function of the host or of an extension, because Postgres keeps the function and not the tables that it reads. A function that is declared `IMMUTABLE` does not count, since [Postgres asks](https://www.postgresql.org/docs/current/sql-createfunction.html) that it does no database lookup.
+- A question to Postgres locks the relations of the SQL as a reader does. It waits at most 250 ms for all of its locks, and then gives `unknown`. So a load that changes a table does not wait longer than that for it, and the load is not the one that Postgres ends for a deadlock, which it looks for after a second. A question that fails in any other way is `unknown` too: the refresh meets the same error, and it fails the view alone and names it. After a question that could not reach the database, no view asks that database again until a refresh of a view reached it. Else each question would wait for the timeout of the connection.
+- A `View` of elt-sqlserver gives `unknown` until the next step of #9248.
 
 **The graph is an object of its own.** `DerivedGraph` (`src/core/derived-graph.ts`) holds the declared datasets and what each one reads. A composite is one node, and it reads what its members read outside it. The graph holds no state of a run: `DerivedRefreshes` keeps the failures, the retries and the keys that it tried. A composite tells in part while one of its members cannot tell, such as a view over a table that the composite makes at its first refresh.
 
@@ -38,7 +40,7 @@ type Reads<Target> =
 
 > A list in a right order refreshes no dataset before one that it really reads, whatever links too many the datasets tell, and whichever of them cannot tell.
 
-So neither a link too many nor a dataset that cannot tell costs a host anything that worked with the order of the list.
+So neither a link too many nor a dataset that cannot tell costs a host anything that worked with the order of the list. A link too few in a `known` answer can cost it: the dataset is then ready before the one that it reads, while that one cannot tell or waits. So a dataset that knows that its answer can lack a link gives `unknown`, and the limits below name each link that a store loses with no sign of it.
 
 **The next dataset** to refresh is:
 
@@ -78,15 +80,19 @@ A dataset that failed, or that a commit refresh passes over, counts as refreshed
 
 ## Consequences
 
-- Where the store tells what each dataset reads, the order of the list no longer decides whether data is right. It decides only between datasets that are ready. Views of Postgres and SQL Server still need a right order among each other.
+- Where the store tells what each dataset reads, the order of the list no longer decides whether data is right. It decides only between datasets that are ready. Views of SQL Server still need a right order among each other.
 - A list in a right order, whose datasets all tell exactly, refreshes in the order of the list.
-- A dataset that cannot tell comes after each dataset that can tell and is ready. So a `View` of Postgres or SQL Server refreshes after a computed dataset that reads only tables, also when the view is first in the list. This ends when those stores tell what a view reads.
-- **Limit: what elt cannot see in elt-sqlite.** A link is lost in these cases, so the list decides the order there, as it did before:
+- A dataset that cannot tell comes after each dataset that can tell and is ready. So a `View` of SQL Server refreshes after a computed dataset that reads only tables, also when the view is first in the list. This ends when that store tells what a view reads.
+- **Limit: what elt cannot see in elt-sqlite.** A link is lost in the cases below. The list then decides the order, except while a dataset before the two cannot tell: the view can then refresh before the dataset that it reads.
   - a CTE with the name of a dataset that reads `main.<other>`. SQLite reports the read as one of a stored view of that name;
   - SQL that reads no column of `main.<view>`, such as `SELECT count(*) FROM main.<view>`. SQLite reports the tables below the view and not the view;
   - a column written with its schema over a bare name, such as `SELECT main.a.id FROM a`. The TEMP table takes the bare name, so SQLite finds no such column and the view never can tell;
   - a stored view that the pipeline does not declare and that has a CTE with the name of a dataset, or that reads no column of a `View`, also with bare names;
   - a stored view that the pipeline does not declare and that the host replaces while the process runs. The pipeline keeps the known answer.
+- **Limit: what elt cannot see in elt-postgresql.** A link is lost in the same way in these cases:
+  - a table that is read by a function that is declared `IMMUTABLE` in spite of that, by the function of an operator, a cast or an aggregate of the host, or by a function of Postgres that takes SQL as a text, such as `query_to_xml`;
+  - a stored view that the pipeline does not declare and that the host replaces while the process runs. The pipeline keeps the known answer.
+- **Limit: a Postgres view that cannot tell now.** While a load changes a table of the SQL, while a column is not there yet, and in the first refreshes after an outage that began before the view told, a view gives `unknown`. The rules above then hold, and a list in a wrong order can fail once.
 - **Limit: stores that differ in how they are named.** Two connection URLs or two logins of one database, or two paths of one file through a link, count as two stores, so a read across them gives no order.
 - **Limit: a list in a wrong order beside datasets that cannot tell.** Such a list worked before only by luck, and here it can still fail once: a dataset that cannot tell refreshes before what it reads when it is the first one of the list. The next refresh finds what the first one made. A composite whose own view reads a table that the composite makes cannot tell all before its first refresh, so a list of such composites needs a right order for the first run of a new store.
-- The tests of these rules are in `packages/destinations/sqlite/src/derived-order.test.ts` and `packages/elt/src/index.test.ts`, which runs random graphs with links too many against the rule.
+- The tests of these rules are in `packages/destinations/sqlite/src/derived-order.test.ts`, `packages/destinations/postgresql/src/derived-order.test.ts` and `packages/elt/src/index.test.ts`, which runs random graphs with links too many against the rule.
