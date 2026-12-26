@@ -176,6 +176,41 @@ void test.each(
       math: '<math class="mwe-math-element mwe-math-element-inline" xmlns="http://www.w3.org/1998/Math/MathML"><mi>a</mi><msup><mi>x</mi><mn>2</mn></msup><mo>=</mo><mn>0</mn></math>',
       written: '$a x^{2} = 0$',
     },
+    {
+      name: 'an attribute for TeX is empty',
+      math: '<math alttext=""><mi>q</mi><mo>&nbsp;</mo><mi>r</mi></math>',
+      written: '$q r$',
+    },
+    {
+      name: 'a comment of TeX ends with its line',
+      math: '<math><semantics><mi>a</mi><annotation encoding="application/x-tex">a % the first term\n+ b</annotation></semantics></math>',
+      written: '$a + b$',
+    },
+    {
+      name: 'a comment of TeX after a command, and a letter on the next line',
+      math: '<math><semantics><mi>α</mi><annotation encoding="application/x-tex">\\alpha%\nx</annotation></semantics></math>',
+      written: String.raw`$\alpha x$`,
+    },
+    {
+      name: 'a percent sign on one line is no comment',
+      math: '<math alttext="20% of x"><mi>x</mi></math>',
+      written: '$20% of x$',
+    },
+    {
+      name: 'TeX that ends with two spaces of its own',
+      math: String.raw`<math alttext="b\ \ "><mi>b</mi></math>`,
+      written: '$b$',
+    },
+    {
+      name: 'TeX that ends with a space of its own',
+      math: String.raw`<math alttext="a\ "><mi>a</mi></math>`,
+      written: '$a$',
+    },
+    {
+      name: 'broken MathML keeps its words, and the page its article',
+      math: '<math><msup><mi>base</mi></msup></math>',
+      written: 'base',
+    },
   ],
   ({ name, math, written }) =>
     test(`a formula is written once, as TeX between dollar signs: ${name}`, async (t) => {
@@ -209,6 +244,7 @@ test('a formula in a table cell or in a link is TeX too, and a bar in it does no
       <table><thead><tr><th>Set</th><th>Size</th></tr></thead><tbody>
         <tr><td><math alttext="|A\\cap B|"><mi>A</mi><mo>∩</mo><mi>B</mi></math></td><td>3</td></tr>
         <tr><td><math alttext="\\|v\\|"><mi>v</mi></math></td><td>5</td></tr>
+        <tr><td><math alttext="\\begin{array}{c|c}a&amp;b\\\\|c&amp;d\\end{array}"><mi>a</mi></math></td><td>7</td></tr>
       </tbody></table>
     </article></body></html>`);
   }).serve(new TcpEndpoint());
@@ -227,8 +263,16 @@ test('a formula in a table cell or in a link is TeX too, and a bar in it does no
     ),
     [
       ['Set', 'Size'],
-      [String.raw`$\vert A\cap B\vert$`, '3'],
+      [String.raw`$|A\cap B|$`, '3'],
       [String.raw`$\Vert v\Vert$`, '5'],
+      // marked reads no formulas: it takes a row break for an escaped backslash.
+      [String.raw`$\begin{array}{c|c}a&b\|c&d\end{array}$`, '7'],
     ],
+  );
+  assert.ok(
+    article.markdown.includes(
+      String.raw`| $\begin{array}{c\|c}a&b\\\|c&d\end{array}$ `,
+    ),
+    article.markdown,
   );
 });

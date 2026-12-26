@@ -16,6 +16,8 @@ The converters do not know formulas. node-html-markdown has other rules in a lin
 ## Consequences
 
 - On two arXiv papers, all 405 formulas are in the Markdown and in the text. On the Wikipedia page of the quadratic formula, all 209 formulas convert without an error.
-- In a table cell, a bar in a formula is `\vert`, because a bar ends a cell of a Markdown table.
+- In a table cell of the Markdown, a bar in a formula has a backslash, which GitHub and Pandoc take off again, and `\|` is `\Vert`. The text has the formula as it is.
+- A comment of TeX ends with its line, and a formula goes on one line, so a comment that has a line after it is removed.
+- MathML that lacks a part, such as a fraction with no denominator, gives no TeX. Such a formula reads as the words of its MathML.
 - KaTeX and MathJax put a drawing of the formula beside the MathML, with `aria-hidden`. The drawing is removed.
 - A dollar sign in prose, such as a price, is not escaped.

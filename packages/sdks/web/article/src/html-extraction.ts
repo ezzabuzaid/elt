@@ -68,6 +68,23 @@ const collectionTypes = new Set([
   'VideoGallery',
 ]);
 
+function textLength(elements: readonly Element[]) {
+  return elements.reduce(
+    (length, element) => length + element.textContent.trim().length,
+    0,
+  );
+}
+
+/** The schema.org types of a JSON-LD item, each as a name also when the page writes its address. */
+function schemaTypes(item: object) {
+  return '@type' in item
+    ? [item['@type']]
+        .flat()
+        .filter((type) => typeof type === 'string')
+        .map((type) => type.replace(/^https?:\/\/schema\.org\//, ''))
+    : [];
+}
+
 export class HTMLExtraction extends Extraction {
   readonly mediaTypes = ['text/html', 'application/xhtml+xml'];
 
@@ -92,7 +109,7 @@ export class HTMLExtraction extends Extraction {
         : { contentType: page.contentType }),
     });
     try {
-      nameFormulas(dom.window.document);
+      nameFormulas(dom.window);
       const declaredText = new DeclaredText(dom.window.document);
       const selection = await this.select(dom, signal);
       signal.throwIfAborted();
@@ -122,9 +139,9 @@ export class HTMLExtraction extends Extraction {
         link.remove();
       if (!prose.textContent.trim()) return null;
       const shape = listsPages(content, page.url);
-      const { html, write } = withoutFormulas(content);
-      const textContent = write(
-        convert(html, {
+      const formulas = withoutFormulas(content);
+      const textContent = formulas.text(
+        convert(formulas.html, {
           wordwrap: false,
           selectors: [{ selector: 'table', format: 'dataTable' }],
         }),
@@ -132,8 +149,8 @@ export class HTMLExtraction extends Extraction {
       return {
         ...article,
         content,
-        markdown: write(
-          NodeHtmlMarkdown.translate(html, {
+        markdown: formulas.markdown(
+          NodeHtmlMarkdown.translate(formulas.html, {
             codeBlockStyle: 'indented',
             // In prose, an & that starts an entity and a < that starts a tag
             // or a comment would read as HTML; a CommonMark backslash escape
@@ -209,16 +226,19 @@ export class HTMLExtraction extends Extraction {
       (post) => !posts.some((other) => other !== post && other.contains(post)),
     );
     const [post] = outermostPosts;
-    const markedPost =
-      post !== undefined &&
-      outermostPosts.length === 1 &&
-      ![...(post.parentElement?.children ?? [])].some(
-        (sibling) =>
-          sibling !== post &&
-          [...post.classList].some((name) => sibling.classList.contains(name)),
-      );
-    // Declared content boundaries can contain editorial asides, embedded posts
-    // and short sections, which these cleanups take for clutter.
+    // A layout gives one class to a post and the columns, menus and footers
+    // around it as well, but only posts of a row hold much text beside it.
+    const othersOfItsKind = [...(post?.parentElement?.children ?? [])].filter(
+      (sibling) =>
+        sibling !== post &&
+        [...sibling.classList].some((name) => post?.classList.contains(name)),
+    );
+    const oneOfARow =
+      othersOfItsKind.length >= 3 &&
+      textLength(othersOfItsKind) * 3 > textLength(post ? [post] : []);
+    const markedPost = outermostPosts.length === 1 && !oneOfARow;
+    // Declared content boundaries can contain editorial asides, embedded posts,
+    // short sections and reading lists, which these cleanups take for clutter.
     const unmarked =
       !markedPost &&
       !dom.window.document.querySelector(
@@ -231,6 +251,7 @@ export class HTMLExtraction extends Extraction {
         contentSelector: markedPost ? postSelector : undefined,
         removeExactSelectors: unmarked,
         removeLowScoring: unmarked,
+        removeContentPatterns: unmarked,
         // Class-name substrings such as "frontMatter" can contain article prose.
         removePartialSelectors: false,
         // Preserve the publisher's inline punctuation and code formatting.
@@ -319,17 +340,25 @@ export class HTMLExtraction extends Extraction {
         (item: unknown): item is object =>
           typeof item === 'object' && item !== null,
       );
-    const types = items.flatMap((item) =>
-      '@type' in item ? [item['@type']].flat() : [],
-    );
-    // schema.org writes a Boolean as true, "True" or "https://schema.org/True".
-    const freeFlags = items.flatMap((item) =>
-      'isAccessibleForFree' in item
-        ? [/true$/i.test(String(item.isAccessibleForFree))]
-        : [],
-    );
+    const types = items.flatMap(schemaTypes);
+    // The article's own item decides; another one, such as the product that it
+    // reviews, tells about the page only when no article does.
+    const flags = items.flatMap((item) => {
+      if (!('isAccessibleForFree' in item)) return [];
+      // schema.org writes a Boolean as true, "True" or "https://schema.org/True".
+      const [, value] =
+        /^(?:https?:\/\/schema\.org\/)?(true|false)$/i.exec(
+          String(item.isAccessibleForFree),
+        ) ?? [];
+      if (value === undefined) return [];
+      const article = schemaTypes(item).some((type) => articleTypes.has(type));
+      return [{ article, free: value.toLowerCase() === 'true' }];
+    });
+    const deciding = flags.some(({ article }) => article)
+      ? flags.filter(({ article }) => article)
+      : flags;
     const declares = (names: ReadonlySet<string>) =>
-      types.some((type) => typeof type === 'string' && names.has(type));
+      types.some((type) => names.has(type));
     let declared: ArticleSelection['declared'] = null;
     if (types.includes('LiveBlogPosting')) declared = 'live blog';
     else if (declares(articleTypes)) declared = 'article';
@@ -354,7 +383,7 @@ export class HTMLExtraction extends Extraction {
       inferredPublished: Number.isNaN(published)
         ? null
         : new Date(published).toISOString(),
-      free: freeFlags.length === 0 ? null : !freeFlags.includes(false),
+      free: deciding.length === 0 ? null : deciding.every(({ free }) => free),
       declared,
     };
   }

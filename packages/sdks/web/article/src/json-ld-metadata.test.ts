@@ -107,6 +107,30 @@ void test.each(
       free: true,
     },
     {
+      name: 'a free article beside a product that costs money',
+      declared:
+        '[{"@context":"https://schema.org","@type":"NewsArticle","isAccessibleForFree":"https://schema.org/True"},{"@context":"https://schema.org","@type":"SoftwareApplication","isAccessibleForFree":false}]',
+      free: true,
+    },
+    {
+      name: 'a recipe for subscribers',
+      declared:
+        '{"@context":"https://schema.org","@type":"Recipe","isAccessibleForFree":false}',
+      free: false,
+    },
+    {
+      name: 'an article whose type is written as an address',
+      declared:
+        '[{"@type":"https://schema.org/NewsArticle","isAccessibleForFree":true},{"@context":"https://schema.org","@type":"Product","isAccessibleForFree":false}]',
+      free: true,
+    },
+    {
+      name: 'a value that says nothing',
+      declared:
+        '{"@context":"https://schema.org","@type":"NewsArticle","isAccessibleForFree":null}',
+      free: null,
+    },
+    {
       name: 'no declaration',
       declared: '{"@context":"https://schema.org","@type":"NewsArticle"}',
       free: null,

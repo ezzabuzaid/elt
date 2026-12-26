@@ -281,6 +281,69 @@ test('a page of several posts is not taken for its first post', async (t) => {
   assert.match(article.textContent, /moved the second probe to the shade/);
 });
 
+void test.each(
+  [
+    {
+      name: 'the columns beside it',
+      layout: 'column',
+      before: '',
+      after:
+        '<div class="sidebar column"><p>Subscribe to our weekly garden letter.</p></div><div class="archive column"><p><a href="/2025">Older reports</a></p></div>',
+    },
+    {
+      name: 'the header, the menu and the footer around it',
+      layout: 'container',
+      before:
+        '<div class="header container"><p>Garden Journal</p></div><div class="menu container"><a href="/">Home</a></div>',
+      after:
+        '<div class="footer container"><p>Subscribe to our weekly garden letter.</p></div>',
+    },
+  ],
+  ({ name, layout, before, after }) =>
+    test(`a post keeps its aside and its short sections when it shares a layout class with ${name}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        response.end(`<html><head><title>Dry beds</title></head><body><div id="page">${before}
+          <div class="post ${layout}"><h1>Dry beds</h1>
+            <p>The north beds dried faster than the south beds in the first week, so we moved the second probe into the shade of the wall and read it again every morning. The south beds kept their water for two days longer, because the wall gives them shade from noon until the evening.</p>
+            <aside><p>Correction: the first report gave the readings of the wrong probe.</p></aside>
+            <h2>Contact</h2><p>For questions about these terms, contact us at the garden office.</p></div>
+          ${after}</div></body></html>`);
+      }).serve(new TcpEndpoint());
+
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+      assert.ok(article);
+      assert.match(article.textContent, /gave the readings of the wrong probe/);
+      assert.match(article.textContent, /contact us at the garden office/);
+      assert.doesNotMatch(article.textContent, /weekly garden letter/);
+    }),
+);
+
+test('an article keeps its date row and its closing reading list', async (t) => {
+  await using upstream = await new HttpServer((_request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<html><head><title>Terms of Service</title></head><body><main>
+      <p>Last updated: December 2024</p>
+      <h1>Terms of Service</h1>
+      <p>We may change these terms when the service changes, and we tell each customer about it by email a month before the change starts.</p>
+      <p>The customer can end the contract at any time. The service then keeps the data for a month, and deletes it after that month without a further question.</p>
+      <h2>Further Reading</h2>
+      <p>The essay on <a href="/design">the role of design</a> tells in more detail why the contract is so short.</p>
+    </main></body></html>`);
+  }).serve(new TcpEndpoint());
+
+  const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+    upstream.origin,
+    t.signal,
+  );
+  assert.ok(article);
+  assert.match(article.textContent, /Last updated: December 2024/);
+  assert.match(article.textContent, /why the contract is so short/);
+});
+
 test('a page of several posts is not taken for the only one of them that carries a post class', async (t) => {
   // simonwillison.net's home page, trimmed: one entry among links, quotes and notes.
   await using upstream = await new HttpServer((_request, response) => {

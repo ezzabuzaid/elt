@@ -13,24 +13,37 @@ const prose = `<p>We may change these terms when the service changes, and we tel
 void test.each(
   [
     {
-      name: 'the date row and the footer of an article, not its title and nothing of the page around it',
+      name: 'the footer of an article, in paragraphs or not, and nothing of the page around it',
       type: 'text/html',
       body: `<html><head><title>Terms of Service</title></head><body>
         <nav><p>Labs and docs of the company</p></nav>
         <main><p>Read our other policies in the trust center of the company.</p>
-          <article><header><p><time datetime="2024-12-01">December 1, 2024</time></p><h1>Terms of Service</h1></header>${prose}
-            <footer><p>Subscribe to our letter about the contract.</p></footer></article>
+          <article><h1>Terms of Service</h1>${prose}
+            <footer><div>Correction: the <b>figure</b> was 5, not 6.</div><ul><li>First note<ul><li>Its detail</li></ul></li></ul></footer></article>
         </main></body></html>`,
       omitted: [
-        'December 1, 2024',
-        'Subscribe to our letter about the contract.',
+        'Correction: the figure was 5, not 6.',
+        'First note',
+        'Its detail',
       ],
     },
     {
       name: 'nothing of an article that is whole',
       type: 'text/html',
-      body: `<html><head><title>Terms of Service</title></head><body><article><h1>Terms of Service</h1>${prose}</article></body></html>`,
+      body: `<html><head><title>Terms of Service</title></head><body><article><h1>Terms of Service</h1>${prose}<ul><li><style>.note{color:red}</style>A note with its own style</li><li><svg><style>.dot{fill:red}</style><circle r="2"></circle></svg>A note with a drawing</li></ul></article></body></html>`,
       omitted: [],
+    },
+    {
+      name: 'the date row of a header beside the text, and not the title there, which the article has as its title',
+      type: 'text/html',
+      body: `<html><head><title>Terms of Service</title></head><body><main><article class="post"><header class="entry-header"><h1 class="entry-title">Terms of Service</h1><p>December 1, 2024</p></header><div class="entry-content">${prose}${prose.replaceAll('customer', 'reader')}</div></article></main></body></html>`,
+      omitted: ['December 1, 2024'],
+    },
+    {
+      name: 'the footer of an XHTML page',
+      type: 'application/xhtml+xml',
+      body: `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Terms of Service</title></head><body><article><h1>Terms of Service</h1>${prose}<footer><p>Subscribe to our letter about the contract.</p></footer></article></body></html>`,
+      omitted: ['Subscribe to our letter about the contract.'],
     },
     {
       name: 'null for a page that does not mark its article, as nothing tells what belongs to it',
