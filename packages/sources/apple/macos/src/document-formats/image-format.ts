@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 
-import type { Pool } from '@zukhruf/pool';
+import { JobFailedError, type Pool } from '@zukhruf/pool';
 
 import type { VisionRead, VisionText } from '../vision-kind.ts';
 import { DocumentFormat } from './document-format.ts';
@@ -55,12 +55,20 @@ export class ImageFormat extends DocumentFormat {
   }
 
   // The owner of the pool may run in another program, so the path it reads
-  // is absolute.
+  // is absolute. A caller of a parser knows no pool: elt stores the message of
+  // a failure as the reason and folds equal ones, and the pool's message names
+  // only the job (pool ADR 0019). So Vision's own reason is the message.
   override async text(
     path: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const { text } = await this.#ocr.run({ path: resolve(path) }, { signal });
-    return text;
+    try {
+      const { text } = await this.#ocr.run({ path: resolve(path) }, { signal });
+      return text;
+    } catch (error) {
+      if (error instanceof JobFailedError)
+        throw new Error(error.cause.message, { cause: error });
+      throw error;
+    }
   }
 }

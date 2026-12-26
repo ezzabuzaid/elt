@@ -7,7 +7,7 @@ import type {
   TranscriptionModelV4Result,
 } from '@ai-sdk/provider';
 import { TemporaryFiles } from '@zukhruf/fs';
-import type { Pool } from '@zukhruf/pool';
+import { JobFailedError, type Pool } from '@zukhruf/pool';
 import { Command, ExitError } from '@zukhruf/process';
 import { z } from 'zod';
 
@@ -82,7 +82,7 @@ export class LocalTranscriptionModel implements TranscriptionModelV4 {
       { name: 'afconvert', env: {}, clock: globalThis },
     ).run({ signal });
     if (run.exitCode !== 0) throw new ExitError('afconvert', run);
-    const { text } = await this.#engines.run({ path: wav }, { signal });
+    const { text } = await this.#transcribe(wav, signal);
     // Cohere marks no timings, so the transcript has no segments.
     return {
       text,
@@ -92,5 +92,21 @@ export class LocalTranscriptionModel implements TranscriptionModelV4 {
       warnings: [],
       response: { timestamp, modelId: this.modelId },
     };
+  }
+
+  // A caller of the AI SDK knows no pool: elt stores the message of a failure
+  // as the reason and folds equal ones, and the pool's message names only the
+  // job (pool ADR 0019). So the engine's own reason is the message.
+  async #transcribe(
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Transcript> {
+    try {
+      return await this.#engines.run({ path }, { signal });
+    } catch (error) {
+      if (error instanceof JobFailedError)
+        throw new Error(error.cause.message, { cause: error });
+      throw error;
+    }
   }
 }
