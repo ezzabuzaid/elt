@@ -618,7 +618,7 @@ How each failure acts:
 
 - **A rule failure** gives an output row with the status `failed` and the reason in `error`. The run continues, and the refresh after the next pass tries the input again.
 - **A value that Postgres refuses** (SQLSTATE class 22 or 54000) is a rule failure of its row only. The refresh writes the rows of that batch one at a time. The refused row is `failed`, with Postgres's message and detail in `error`, and the dataset stays `current`.
-- **A dataset failure**, for example a query that Postgres refuses, fails only its dataset: its row of `marts.derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
+- **A dataset failure**, for example a query that Postgres refuses, fails only its dataset: its row of `marts.derived_status` has the state `failed` and the error, the datasets that read it are `skipped` and keep their data ([elt ADR 0061](../../elt/docs/adr/0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md)), the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **An input that is not there** is no failure: a table that no pass loaded yet or that a person dropped by hand, or a view that waits. A computed dataset that reads it waits and keeps its output rows. When the input is back, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
 - **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when Postgres refuses the setup with one of these SQLSTATE codes: `42501` (the role does not have a privilege that a statement needs, for example to make the raw table of a stream in `_warehouse`, or to write `_warehouse.zukhruf_checkpoints`), `28P01` (a wrong password), `28000` (a role that cannot log in) and `3D000` (a database that is not there). A `PostgresSetupError`, such as a database with no type `vector` while the destination may not create the extension, or a server with no pgvector installed, is `config` too, and so is a `SchemaDriftError`, an object of the [warehouse declaration](#apply-the-warehouse) that the host did not apply. An error that heals on a later try is `transient`: a connection that is lost, refused or timed out (postgres.js `CONNECTION_CLOSED`, `CONNECTION_DESTROYED` and `CONNECT_TIMEOUT`, and the Node.js socket codes such as `ECONNRESET` and `ECONNREFUSED`), a statement that ran out of its [time limit](#locks-and-commits) (`QUERY_TIMEOUT`), a host name that the resolver did not find or asked to look up again (`ENOTFOUND`, `EAI_AGAIN`), a connection exception (`08000`, `08001`, `08003`, `08004`, `08006` and `08007`), a session that the server ended (`57P01`, `57P02`, `57P03`), a server with no free connection slot (`53300`), a serialization failure (`40001`), and a deadlock (`40P01`). A run and a watch try a copy or a dataset again after a `transient` failure ([elt ADR 0043](../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). A lock timeout (`55P03`) is `system`: the writer sets one on the swap of a reload and on a [change of shape in place](#locks-and-commits), so a reader that holds the table for more than 3 seconds fails the copy. `run()` does not try the copy again, and the next run does. A watch loads the copy again, as after each `system` failure of a copy. Each other error, for example a bug, is `system`: `08P01` (protocol_violation), which Postgres gives for a statement whose parameters do not match its placeholders, and postgres.js `CONNECTION_ENDED`, which it gives for a query on a client whose `end()` ran, are `system` too. `PostgresSyncHistory` types its own errors with the same classifier, and it also calls a table or a column of the history that is not there `config` (`42P01`, `42703`): only the host's apply of the [warehouse declaration](#apply-the-warehouse) brings it back. A watch stops only at a `config` failure of the history ([elt ADR 0042](../../elt/docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md)).
@@ -787,8 +787,18 @@ class PostgresDerivedStatus extends DerivedStatus {
     kind: 'view' | 'computed',
     clock: PipelineClock,
   );
-  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?)
+  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?), skipped(by)
 }
+function recordSkipped(
+  into: PostgresDestination,
+  skipped: {
+    readonly dataset: string; // its view, such as marts.lengths
+    readonly kind: 'view' | 'computed';
+    readonly by: string; // the name of the dataset that failed
+    readonly clock: PipelineClock;
+    readonly signal: AbortSignal | undefined;
+  },
+): Promise<void>;
 function sameDatabase(
   destination: Destinations<PostgresTable>[Engine],
   into: PostgresDestination,

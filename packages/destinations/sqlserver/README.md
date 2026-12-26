@@ -848,8 +848,17 @@ class SqlServerDerivedStatus extends DerivedStatus {
     clock: PipelineClock,
   );
   settled(transaction: SqlServerQueryable, count: number): Promise<void>;
-  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?)
+  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?), skipped(by)
 }
+function recordSkipped(
+  into: SqlServerDestination,
+  skipped: {
+    readonly dataset: string; // its view, such as marts.lengths
+    readonly kind: 'view' | 'computed';
+    readonly by: string; // the name of the dataset that failed
+    readonly clock: PipelineClock;
+  },
+): Promise<void>;
 function rawTable(name: string): string; // raw_<name>, under the naming rule
 function quote(name: string): string; // [name]
 function literal(text: string): string; // N'text'

@@ -623,6 +623,15 @@ class SQLiteDerivedStatus extends DerivedStatus {
     clock: PipelineClock,
   );
 }
+function recordSkipped(
+  into: SQLiteDestination,
+  skipped: {
+    readonly dataset: string; // its view, such as lengths
+    readonly kind: 'view' | 'computed';
+    readonly by: string; // the name of the dataset that failed
+    readonly clock: PipelineClock;
+  },
+): Promise<void>;
 
 // The objects that the host applies before the first load (The warehouse).
 const warehouse: SqliteDeclaration; // of @zukhruf/schema-drift/sqlite

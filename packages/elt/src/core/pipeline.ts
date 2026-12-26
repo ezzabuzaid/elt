@@ -407,10 +407,10 @@ export class Pipeline<Target extends DestinationTarget> {
   // its record. A config failure of the sync history stops every connection
   // and rejects as itself (ADR 0042). A dataset failure stops nothing: the
   // watch gives it beside the passes once, when the dataset starts to fail,
-  // the other datasets still refresh, and the refresh after the next pass
-  // tries it again (ADR 0031). An escalated
-  // failure stops every connection, and the watch rejects with it as itself
-  // once they stopped (ADR 0037).
+  // the datasets that read it are skipped (ADR 0061), the others still
+  // refresh, and the refresh after the next pass tries it again (ADR 0031).
+  // An escalated failure stops every connection, and the watch rejects with
+  // it as itself once they stopped (ADR 0037).
   async *watch({
     signal,
   }: {
