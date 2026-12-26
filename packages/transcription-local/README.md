@@ -53,6 +53,7 @@ const { text } = await transcribe({
 - Cohere decodes at most 512 tokens in one run. Thus audio longer than 40 s is cut at pauses that Silero VAD finds, into pieces of about 30 s, and the engine decodes each piece by itself. The Silero model is part of the worker.
 - The transcript has no segments, because Cohere marks no timings.
 - A cancel stops the decode or the inference.
+- When the engine fails, `doGenerate` rejects with an `Error` whose message is the engine's reason, such as a model file that is not there. Its `cause` is the `JobFailedError` of `@zukhruf/pool`, which names the job.
 - `language`, when you give it, tells the model the language of the speech. The model id holds it, so a new language reads the audio again.
 - The model id is the name and the language. The path only tells where the file is on this Mac, so a store that moves to a different Mac keeps its transcripts.
 
