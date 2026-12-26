@@ -108,6 +108,7 @@ async function streamOutcomes(
   const rows = await sql<Row[]>`
     SELECT s.connector, s.stream, s.status, s.last_completed_at,
       s.last_successful_sync_at, s.current_as_of,
+      s.upstream, s.writer_id, s.writer_name,
       (SELECT string_agg(f.value->>'error', E'\n' ORDER BY f.ordinality)
         FROM ${sql.unsafe(inMarts('extraction_coverage'))} c,
           jsonb_array_elements(c.failures) WITH ORDINALITY f
@@ -123,6 +124,9 @@ async function streamOutcomes(
       lastCompletedAt: optionalInstant(row.last_completed_at),
       lastSucceededAt: optionalInstant(row.last_successful_sync_at),
       currentAsOf: optionalInstant(row.current_as_of),
+      upstream: row.upstream,
+      writerId: row.writer_id,
+      writerName: row.writer_name,
     }),
   );
 }

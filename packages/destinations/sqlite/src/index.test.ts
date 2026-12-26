@@ -51,6 +51,7 @@ import {
   type SyncHistory,
   type Target,
   TargetOwnedError,
+  type Upstream,
   type WatchEvent,
   diffGroupedSnapshot,
   diffSnapshot,
@@ -138,8 +139,8 @@ const filled = (streams: readonly Stream[]): ChangeSignal[] => [
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 
@@ -7289,11 +7290,12 @@ class CheckedSource extends Source {
     return error instanceof DeniedError ? 'config' : 'system';
   }
 
-  override async currentAsOf(stream: Stream) {
+  override async upstream(stream: Stream): Promise<Upstream> {
     this.asked.push(stream.name);
     if (this.unknowable.has(stream.name))
       throw new DeniedError(`${stream.name}'s store is not there`);
-    return this.upstreamAsOf.get(stream.name) ?? null;
+    const at = this.upstreamAsOf.get(stream.name);
+    return at === undefined ? { kind: 'live' } : { kind: 'periodic', at };
   }
 
   protected override async open() {
@@ -7944,14 +7946,14 @@ test('a watch whose sync history cannot record a check rejects with the historyâ
     // No operation makes the history fail; a table dropped under it does.
     {
       using database = open(path);
-      database.exec('DROP TABLE "_elt_stream_checks"');
+      database.exec('DROP TABLE "_elt_stream_upstreams"');
     }
 
     source.checks.emit('check', []);
 
     await assert.rejects(watching.next(), (error: unknown) => {
       assert.ok(Error.isError(error));
-      assert.equal(error.message, 'no such table: _elt_stream_checks');
+      assert.equal(error.message, 'no such table: _elt_stream_upstreams');
       return true;
     });
     assert.deepEqual(read('SELECT status FROM sync_attempts'), [

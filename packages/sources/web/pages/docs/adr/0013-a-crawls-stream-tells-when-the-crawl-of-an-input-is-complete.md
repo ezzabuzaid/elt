@@ -15,7 +15,7 @@ The crawls stream reads after its web stream in the same read, and takes how eac
 ## Considered Options
 
 - **A column in each record.** A record is one page, and an input has many pages; an input whose crawl gives no page has no record.
-- **elt's `currentAsOf` of the stream.** It answers for a stream, not for one input, and a crawl that was never complete has no time to give.
+- **elt's answer for the upstream of the stream (`upstream(stream)`).** It answers for a stream, not for one input, and a crawl that was never complete has no time to give.
 - **A crawls stream in the web source.** This option was selected.
 
 ## Consequences

@@ -1131,6 +1131,12 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
   const started = await processesStartedDuring(async () => {
     try {
       await step('the first pass', watching.next());
+      // The pass recorded what the source answers too, so while Notes is closed
+      // a row from here is of a check.
+      if (!running) {
+        using database = open(data);
+        database.exec('DELETE FROM _elt_stream_upstreams');
+      }
       using out = open(data, { readOnly: true });
       const status = out.prepare(
         'SELECT stream, status, last_successful_sync_at, current_as_of FROM stream_status',
@@ -1157,8 +1163,9 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
             // As the sync history of the watch keeps it.
             name: 'a check the watch recorded',
             seen: () =>
-              out.prepare('SELECT count(*) AS n FROM _elt_stream_checks').get()
-                ?.n !== 0,
+              out
+                .prepare('SELECT count(*) AS n FROM _elt_stream_upstreams')
+                .get()?.n !== 0,
           };
       await step(
         check.name,

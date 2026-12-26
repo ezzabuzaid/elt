@@ -16,6 +16,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import type {
   SqlServerDatabase,
@@ -205,8 +206,8 @@ export class SqlServerSource extends Source<OpenRead> {
     return this.#reader(stream).coverage();
   }
 
-  async currentAsOf() {
-    return null;
+  async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // Checks the gauges of the streams every poll interval. A refused login fails

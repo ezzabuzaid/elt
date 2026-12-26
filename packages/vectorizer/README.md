@@ -268,6 +268,7 @@ import {
   Source,
   Stream,
   TextDocumentParser,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -329,8 +330,8 @@ class NotesFolder extends Source {
     return { description: 'Every file in the folder.', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {

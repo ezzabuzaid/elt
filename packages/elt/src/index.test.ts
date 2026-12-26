@@ -67,6 +67,7 @@ import {
   StreamStatus,
   SyncHistory,
   Target,
+  type Upstream,
   type WatchEvent,
   type WriteOperation,
   Writer,
@@ -120,8 +121,8 @@ async function resumed(
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 
@@ -701,7 +702,7 @@ const checkpoint = (stream: string, at: number): SourceMessage => ({
 // A store of an upstream that a watch reads at each check: answer gives its
 // version, or throws as a store that cannot be read does. It counts its reads
 // and its disposals.
-class Upstream extends Gauge<number> implements Disposable {
+class UpstreamGauge extends Gauge<number> implements Disposable {
   readonly reads: number[] = [];
   readonly disposals: number[] = [];
   readonly #answer: () => number;
@@ -767,8 +768,8 @@ class ContextSource extends LiveSource<ReadContext> {
   // left and middle never change; right changes one time, after the first
   // check, as a store that one commit changes.
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
-    const unchanged = new Upstream(() => 0);
-    const right: Upstream = new Upstream(() =>
+    const unchanged = new UpstreamGauge(() => 0);
+    const right: UpstreamGauge = new UpstreamGauge(() =>
       right.reads.length > 1 ? 1 : 0,
     );
     return streams.map((stream) => ({
@@ -1218,7 +1219,9 @@ class Sites extends LiveSource {
 
   // The sites never change after the first check.
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-    return [{ gauge: new Upstream(() => 0), streams, interval: 5, timeout: 5 }];
+    return [
+      { gauge: new UpstreamGauge(() => 0), streams, interval: 5, timeout: 5 },
+    ];
   }
 
   protected override async *extract(
@@ -1898,7 +1901,7 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
 
     override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
       return streams.map((stream) => ({
-        gauge: new Upstream(() =>
+        gauge: new UpstreamGauge(() =>
           stream.name === this.right.name ? this.version : 0,
         ),
         streams: [stream],
@@ -2355,7 +2358,9 @@ const leftOnly = (name: string, source: ContextSource) =>
 // watching until the watch stops it.
 class Watching extends ContextSource {
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-    return [{ gauge: new Upstream(() => 0), streams, interval: 5, timeout: 5 }];
+    return [
+      { gauge: new UpstreamGauge(() => 0), streams, interval: 5, timeout: 5 },
+    ];
   }
 }
 
@@ -2364,7 +2369,7 @@ class Watching extends ContextSource {
 // decided.
 class Lost extends ContextSource {
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-    const lost: Upstream = new Upstream(() => {
+    const lost: UpstreamGauge = new UpstreamGauge(() => {
       if (lost.reads.length > 1) throw new Error('left store lost');
       return 0;
     });
@@ -2602,7 +2607,9 @@ class Counted extends ContextSource {
   }
 
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-    const changing: Upstream = new Upstream(() => changing.reads.length);
+    const changing: UpstreamGauge = new UpstreamGauge(
+      () => changing.reads.length,
+    );
     return [{ gauge: changing, streams, interval: 5, timeout: 5 }];
   }
 
@@ -3036,7 +3043,7 @@ test('a failure is config when the source lists its class in configErrors, and s
     }
 
     override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-      const failing: Upstream = new Upstream(() => {
+      const failing: UpstreamGauge = new UpstreamGauge(() => {
         if (failing.reads.length > 1) throw this.#error;
         return 0;
       });
@@ -3172,11 +3179,11 @@ const leftAndRight = (name: string, source: ContextSource) =>
 test('a watch keeps loading the streams of its other change signals after one change signal fails', async (t) => {
   let leftFails = false;
   let rightVersion = 0;
-  const left = new Upstream(() => {
+  const left = new UpstreamGauge(() => {
     if (leftFails) throw new Error('left store cannot be read');
     return 0;
   });
-  const right = new Upstream(() => rightVersion);
+  const right = new UpstreamGauge(() => rightVersion);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -3215,13 +3222,13 @@ test('a change signal that fails for a system reason is recorded one time for ea
   let leftVersion = 0;
   const failedReads: number[] = [];
   let failedThrice = new Latch();
-  const left = new Upstream(() => {
+  const left = new UpstreamGauge(() => {
     if (failure === undefined) return leftVersion;
     failedReads.push(failedReads.length);
     if (failedReads.length === 3) failedThrice.open();
     throw failure;
   });
-  const right = new Upstream(() => 0);
+  const right = new UpstreamGauge(() => 0);
   const pipeline = new Pipeline({
     clock: globalThis,
     history,
@@ -3309,7 +3316,7 @@ class Notes extends Source {
   catalog = new Catalog([this.stream]);
   failing = true;
   coverage() { return { description: 'test', selection: {} }; }
-  async currentAsOf() { return null; }
+  async upstream() { return { kind: 'live' }; }
   async open() { return new AsyncDisposableStack(); }
   changeSignals(streams) {
     return [{ gauge: new Unchanged(), streams, interval: 1000, timeout: 1000 }];
@@ -3447,7 +3454,7 @@ test('streams whose copies failed for a system reason in one pass share one retr
     override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
       return [
         {
-          gauge: new Upstream(() => 0),
+          gauge: new UpstreamGauge(() => 0),
           streams,
           interval: hour,
           timeout: hour,
@@ -3529,13 +3536,13 @@ test('a change signal that fails for a config reason is not read again in that w
   let rightVersion = 0;
   const lockedReads: number[] = [];
   const checkedOn = new Latch();
-  const left = new Upstream(() => {
+  const left = new UpstreamGauge(() => {
     if (!locked) return 0;
     lockedReads.push(lockedReads.length);
     throw new StoreLockedError('left store refused the login');
   });
   // Ten more checks after left locked.
-  const right = new Upstream(() => {
+  const right = new UpstreamGauge(() => {
     if (right.reads.length >= lockedAt + 10) checkedOn.open();
     return rightVersion;
   });
@@ -3595,7 +3602,7 @@ test('a change signal that fails for a transient reason and then for a config re
   const checkedOn = new Latch();
   // The first read that fails meets a session that the server ended; the
   // next one logs in again, and the server refuses the login.
-  const left = new Upstream(() => {
+  const left = new UpstreamGauge(() => {
     if (!refusing) return 0;
     if (failedReads.length === 0) {
       failedReads.push('session lost');
@@ -3605,7 +3612,7 @@ test('a change signal that fails for a transient reason and then for a config re
     throw new LoginRefusedError('the server refused the login');
   });
   // Ten more checks after left began to fail.
-  const right = new Upstream(() => {
+  const right = new UpstreamGauge(() => {
     if (right.reads.length >= refusedAt + 10) checkedOn.open();
     return 0;
   });
@@ -3666,18 +3673,18 @@ test('a stream whose change signals fail in one check for a transient and a conf
   // The count of reads of right when both gauges of left began to fail.
   let failedAt = Number.POSITIVE_INFINITY;
   const checkedOn = new Latch();
-  const lost = new Upstream(() => {
+  const lost = new UpstreamGauge(() => {
     if (failing) throw new SessionLostError('the server ended the session');
     return 0;
   });
   const refusals: number[] = [];
-  const refused = new Upstream(() => {
+  const refused = new UpstreamGauge(() => {
     if (!failing) return 0;
     refusals.push(refusals.length);
     throw new LoginRefusedError('the server refused the login');
   });
   // Ten more checks after left began to fail.
-  const right = new Upstream(() => {
+  const right = new UpstreamGauge(() => {
     if (right.reads.length >= failedAt + 10) checkedOn.open();
     return 0;
   });
@@ -3725,11 +3732,11 @@ test('a stream whose change signals fail in one check for a transient and a conf
 
 test('each interval has its own checks: a change signal with a long interval is not read at each check of one with a short interval', async (t) => {
   const quickChecks = new Latch();
-  const quick = new Upstream(() => {
+  const quick = new UpstreamGauge(() => {
     if (quick.reads.length >= 6) quickChecks.open();
     return 0;
   });
-  const slow = new Upstream(() => 0);
+  const slow = new UpstreamGauge(() => 0);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -3766,7 +3773,7 @@ test('each interval has its own checks: a change signal with a long interval is 
 
 test('the first pass of a watch waits for the first check of every change signal, so it reads every stream, also when one interval answers first', async (t) => {
   const quickChecked = new Latch();
-  const quick = new Upstream(() => {
+  const quick = new UpstreamGauge(() => {
     if (quick.reads.length >= 2) quickChecked.open();
     return 0;
   });
@@ -3812,8 +3819,8 @@ test('the first pass of a watch waits for the first check of every change signal
 });
 
 test('the pipeline disposes each gauge of the change signals one time when the watch stops', async (t) => {
-  const shared = new Upstream(() => 0);
-  const own = new Upstream(() => 0);
+  const shared = new UpstreamGauge(() => 0);
+  const own = new UpstreamGauge(() => 0);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -3845,7 +3852,7 @@ test('the pipeline disposes each gauge of the change signals one time when the w
 });
 
 test('a source whose change signals throw after it gave a gauge stops its connection, records the failure and leaves that gauge disposed', async (t) => {
-  const given = new Upstream(() => 0);
+  const given = new UpstreamGauge(() => 0);
   class Breaking extends ContextSource {
     override *changeSignals(
       streams: readonly Stream[],
@@ -3881,7 +3888,7 @@ test('a source whose change signals throw after it gave a gauge stops its connec
 });
 
 test('change signals that name an unselected stream, miss a selected stream or give one stream two intervals stop their connection before any pass, as a broken contract', async (t) => {
-  const constant = () => new Upstream(() => 0);
+  const constant = () => new UpstreamGauge(() => 0);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -4093,7 +4100,7 @@ test('under a watch, a dataset that fails while the watch waits for a change is 
     override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
       return [
         {
-          gauge: new Upstream(() => version),
+          gauge: new UpstreamGauge(() => version),
           streams,
           interval: 5,
           timeout: 5,

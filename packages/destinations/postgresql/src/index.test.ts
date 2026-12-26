@@ -33,6 +33,7 @@ import {
   type SourceMessage,
   Stream,
   type StreamSchema,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 
@@ -48,7 +49,7 @@ import { warehouseDatabases } from './testing/warehouse-databases.ts';
 // writes again at each of the next checks, as many times as writes says: a
 // watch finds it changed at its first check and at each write, and unchanged
 // after.
-class Upstream extends Gauge<number> {
+class UpstreamGauge extends Gauge<number> {
   readonly #writes: number;
   #reads = 0;
 
@@ -66,15 +67,15 @@ class Upstream extends Gauge<number> {
 
 // The change signal of streams whose upstream the test filled.
 const filled = (streams: readonly Stream[]): ChangeSignal[] => [
-  { gauge: new Upstream(0), streams, interval: 1000, timeout: 1000 },
+  { gauge: new UpstreamGauge(0), streams, interval: 1000, timeout: 1000 },
 ];
 
 // A source whose upstream is current whenever it is read.
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 
@@ -4200,7 +4201,9 @@ test('each watch pass is recorded under its own connection when it completes', a
   );
   class Twice extends ScriptedSource {
     override changeSignals(streams: readonly Stream[]) {
-      return [{ gauge: new Upstream(1), streams, interval: 50, timeout: 50 }];
+      return [
+        { gauge: new UpstreamGauge(1), streams, interval: 50, timeout: 50 },
+      ];
     }
   }
   const connection = (name: string) => {
@@ -4275,8 +4278,18 @@ test('stream_status keeps each stream own latest outcome when a watch pass reads
   class Changes extends ScriptedSource {
     override changeSignals() {
       return [
-        { gauge: new Upstream(1), streams: [a], interval: 50, timeout: 50 },
-        { gauge: new Upstream(0), streams: [b], interval: 50, timeout: 50 },
+        {
+          gauge: new UpstreamGauge(1),
+          streams: [a],
+          interval: 50,
+          timeout: 50,
+        },
+        {
+          gauge: new UpstreamGauge(0),
+          streams: [b],
+          interval: 50,
+          timeout: 50,
+        },
       ];
     }
   }
@@ -5706,8 +5719,9 @@ class CheckedSource extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf(stream: Stream) {
-    return this.upstreamAsOf.get(stream.name) ?? null;
+  override async upstream(stream: Stream): Promise<Upstream> {
+    const at = this.upstreamAsOf.get(stream.name);
+    return at === undefined ? { kind: 'live' } : { kind: 'periodic', at };
   }
 
   protected override async open() {

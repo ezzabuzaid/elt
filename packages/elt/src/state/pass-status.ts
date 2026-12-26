@@ -1,4 +1,5 @@
 import type { FailureType } from '../core/source.ts';
+import type { UpstreamWriter } from '../core/upstream.ts';
 import type { SyncStatus } from './sync-history.ts';
 
 // running: begun and not yet ended, or left so by a process that stopped
@@ -42,15 +43,27 @@ export type PassStatus =
       readonly failureType: FailureType;
     });
 
+// How current a stream is, and what its source last answered of its upstream.
+// A live one has a time too: with no watch, it was live only as of the last
+// check or pass.
+export type Currency =
+  | { readonly kind: 'live' | 'periodic'; readonly asOf: string }
+  | {
+      readonly kind: 'stopped';
+      readonly asOf: string;
+      readonly writer: UpstreamWriter;
+    };
+
 // Only a stream whose copies failed in its latest attempt has an error.
 // lastCompletedAt is when its newest ended attempt ended, however it ended;
-// null when none ended, as while the stream runs its first attempt.
+// null when none ended, as while the stream runs its first attempt. currency
+// is null until the stream loaded once.
 export type StreamPassStatus = {
   readonly connection: string;
   readonly stream: string;
   readonly lastCompletedAt: string | null;
   readonly lastSucceededAt: string | null;
-  readonly currentAsOf: string | null;
+  readonly currency: Currency | null;
 } & (
   | {
       readonly state: 'running' | 'succeeded' | 'cancelled';
@@ -170,6 +183,9 @@ export type StreamStatusRow = {
   readonly lastCompletedAt: string | null;
   readonly lastSucceededAt: string | null;
   readonly currentAsOf: string | null;
+  readonly upstream: unknown;
+  readonly writerId: unknown;
+  readonly writerName: unknown;
 };
 
 // A sync_status row as the pass it records: the history completes every pass
@@ -215,7 +231,7 @@ export function recordedStreamStatus(row: StreamStatusRow): StreamPassStatus {
     stream: String(row.stream),
     lastCompletedAt: row.lastCompletedAt,
     lastSucceededAt: row.lastSucceededAt,
-    currentAsOf: row.currentAsOf,
+    currency: currency(row),
   };
   const state = passState(row.status);
   switch (state) {
@@ -224,6 +240,28 @@ export function recordedStreamStatus(row: StreamStatusRow): StreamPassStatus {
       return { ...outcome, state, error: String(row.error) };
     default:
       return { ...outcome, state, error: null };
+  }
+}
+
+function currency({
+  currentAsOf: asOf,
+  upstream,
+  writerId,
+  writerName,
+}: StreamStatusRow): Currency | null {
+  if (asOf === null) return null;
+  switch (upstream) {
+    case 'live':
+    case 'periodic':
+      return { kind: upstream, asOf };
+    case 'stopped':
+      return {
+        kind: upstream,
+        asOf,
+        writer: { id: String(writerId), name: String(writerName) },
+      };
+    default:
+      throw new TypeError(`Unknown upstream ${String(upstream)}`);
   }
 }
 

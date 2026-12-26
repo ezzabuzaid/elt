@@ -22,6 +22,7 @@ import {
   type SourceMessage,
   Stream,
   UniformRule,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -66,8 +67,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals() {
@@ -150,7 +151,7 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
     { name: '_elt_sync_attempts', kind: 'table', drift: 'missing' },
     { name: '_elt_sync_attempts_connector', kind: 'index', drift: 'missing' },
     { name: '_elt_extraction_coverage', kind: 'table', drift: 'missing' },
-    { name: '_elt_stream_checks', kind: 'table', drift: 'missing' },
+    { name: '_elt_stream_upstreams', kind: 'table', drift: 'missing' },
     { name: '_elt_connection_streams', kind: 'table', drift: 'missing' },
     { name: '_elt_derived_status', kind: 'table', drift: 'missing' },
     { name: 'sync_attempts', kind: 'view', drift: 'missing' },

@@ -168,7 +168,7 @@ A record that goes away before its maximum age is deleted or expires ([ADR 0003]
 
 ## Coverage
 
-The [coverage](../../../elt/README.md#coverage) of each stream is each record that macOS still keeps, up to the maximum age of the stream (`retentionDays`), from this Mac and the devices that it syncs with. The rows of records that macOS dropped stay. `devices` has no age: its coverage is each device that Biome lists now. `currentAsOf` is `null`.
+The [coverage](../../../elt/README.md#coverage) of each stream is each record that macOS still keeps, up to the maximum age of the stream (`retentionDays`), from this Mac and the devices that it syncs with. The rows of records that macOS dropped stay. `devices` has no age: its coverage is each device that Biome lists now. The upstream is `live`.
 
 ## Watching
 

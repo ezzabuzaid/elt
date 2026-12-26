@@ -9,13 +9,16 @@ import {
   type DeclaredCopy,
   type FailureType,
   type RecordedPass,
+  type RecordedUpstream,
   type StreamCheck,
   SyncHistory,
+  checkedUpstream,
   copyStatus,
   errorMessage,
   passError,
   passFailureType,
   passStatus,
+  passUpstreams,
   recordedFailure,
 } from '@eltjs/elt';
 
@@ -26,10 +29,10 @@ import { lakes } from './parquet-destination.ts';
 import type { ParquetTable } from './parquet-table.ts';
 import {
   attempts,
-  checks,
   connectionStreams,
   coverage,
   provisionSyncHistory,
+  recordUpstream,
 } from './sync-history-schema.ts';
 
 // elt gives a history the time of each event and no clock. The waits of the
@@ -64,11 +67,9 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
     write(lakeOfConnection(connection), (database) => {
-      const check = database.prepare(
-        `INSERT INTO ${checks} ("connector", "stream", "checked_at") VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET "checked_at" = excluded."checked_at"`,
-      );
-      for (const { stream, at } of streamChecks)
-        check.run(connection.name, stream, at.toISOString());
+      const record = database.prepare(recordUpstream);
+      for (const check of streamChecks)
+        record.run({ connector: connection.name, ...checkedUpstream(check) });
     });
   }
 
@@ -124,9 +125,12 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
     });
     const held = opened.move();
     return {
-      finish: async (outcomes, upstream, ended) =>
+      finish: async (outcomes, upstreams, ended) =>
         write(lake, (database) =>
-          finish(database, id, outcomes, upstream, ended),
+          finish(database, id, outcomes, ended, {
+            connector: connection.name,
+            upstreams: passUpstreams(outcomes, upstreams, at),
+          }),
         ),
       fail: async (error, failureType, ended) =>
         write(lake, (database) =>
@@ -204,8 +208,14 @@ function finish(
   database: DatabaseSync,
   id: number,
   outcomes: readonly CopyOutcome<ParquetTable>[],
-  upstream: ReadonlyMap<string, Date>,
   ended: Date,
+  {
+    connector,
+    upstreams,
+  }: {
+    readonly connector: string;
+    readonly upstreams: readonly RecordedUpstream[];
+  },
 ): void {
   const record = database.prepare(
     `UPDATE ${coverage} SET "status" = ?, "written_count" = ?, "deleted_count" = ?, "failures" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
@@ -219,10 +229,8 @@ function finish(
       id,
       outcome.copy.from.name,
     );
-  const bound = database.prepare(
-    `UPDATE ${coverage} SET "upstream_current_as_of" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
-  );
-  for (const [stream, at] of upstream) bound.run(at.toISOString(), id, stream);
+  const answer = database.prepare(recordUpstream);
+  for (const upstream of upstreams) answer.run({ connector, ...upstream });
   database
     .prepare(
       `UPDATE ${attempts} SET "completed_at" = ?, "status" = ?, "error" = ?, "failure_type" = ? WHERE "id" = ?`,

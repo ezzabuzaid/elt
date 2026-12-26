@@ -33,6 +33,7 @@ import {
   Pipeline,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -63,8 +64,8 @@ class Prices extends Source {
     return { description: 'Prices', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals() {

@@ -18,6 +18,7 @@ import {
   type SourceMessage,
   type SourceReadOptions,
   Stream,
+  type Upstream,
   diffGroupedSnapshot,
   lossless,
   resumeGroupedSnapshot,
@@ -361,8 +362,8 @@ export class WebSource extends Source<WebRead> {
       },
     };
   }
-  async currentAsOf() {
-    return null;
+  async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
   // Each routes stream's state says which groups of routes it committed, so
   // the web stream's crawl leaves them out of its outbox and numbers new

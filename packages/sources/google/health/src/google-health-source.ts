@@ -10,6 +10,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   type GoogleRequester,
@@ -129,8 +130,8 @@ export class GoogleHealthSource extends Source<GoogleHealthScan> {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // The SDK's own errors say whose failure they are, whatever answer of

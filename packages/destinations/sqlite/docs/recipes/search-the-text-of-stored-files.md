@@ -34,6 +34,7 @@ import {
   Pipeline,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -70,8 +71,8 @@ class DocumentsFolder extends Source {
     return { description: 'Every file in the folder.', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {

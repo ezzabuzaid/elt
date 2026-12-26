@@ -22,6 +22,7 @@ import {
   Source,
   Stream,
   UniformRule,
+  type Upstream,
 } from '@eltjs/elt';
 
 import {
@@ -68,8 +69,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -433,8 +434,8 @@ class Rows extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {
@@ -753,7 +754,7 @@ const loadingProcess = `
     });
     catalog = new Catalog([this.bookings]);
     coverage() { return { description: 'test', selection: {} }; }
-    async currentAsOf() { return null; }
+    async upstream() { return { kind: 'live' }; }
     async open() { return new AsyncDisposableStack(); }
     async *extract({ stream }) {
       for (let id = 0; id < 1000; id += 1) {

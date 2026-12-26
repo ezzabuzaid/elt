@@ -172,7 +172,7 @@ The app saves the full record of a workspace into a new blob file when its windo
 - A watch polls the sizes and modification times of the files in the IndexedDB folder, and of `storage/root-state.json`, every second, through `SlackDesktopStore.version()`. Thus a new download also wakes it.
 - A save wakes every selected stream. The snapshot diff writes nothing for the streams that did not change.
 - The app replaces and deletes the blob that a read reads. A read that loses that race reads again, up to two more times.
-- The store is current only as of the last save. The source gives the last modification time of the store's files as `currentAsOf`.
+- The store is current only as of the last save. The source gives the last modification time of the store's files: `periodic` while Slack runs, and `stopped`, with Slack as the app, while it is closed.
 
 ## Limitations
 

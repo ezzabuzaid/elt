@@ -189,7 +189,7 @@ new Copy(
 
 ## Coverage
 
-The [coverage](../../../elt/README.md#coverage) of each stream of events is the configured window: the overlap interval `[startAt, endAt)`, also when no event is in it. A zero-duration event must start in it. The coverage of `accounts` and `calendars` is a list with no date filter: the window does not limit these lists. ICS can tell of a recurring series past the selected occurrences. `currentAsOf` is `null`.
+The [coverage](../../../elt/README.md#coverage) of each stream of events is the configured window: the overlap interval `[startAt, endAt)`, also when no event is in it. A zero-duration event must start in it. The coverage of `accounts` and `calendars` is a list with no date filter: the window does not limit these lists. ICS can tell of a recurring series past the selected occurrences. The upstream is `live`.
 
 ## Limitations
 

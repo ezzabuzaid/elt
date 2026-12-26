@@ -5,6 +5,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
@@ -40,8 +41,8 @@ const readersByName = new Map<string, NotesReader>(
 const pollIntervalMs = 1000;
 
 // Reads Notes' own store, NoteStore.sqlite, so Notes.app need not run. Only
-// Notes.app syncs iCloud notes, so while Notes is closed the store, and
-// currentAsOf, stay as of Notes' last write.
+// Notes.app syncs iCloud notes, so while Notes is closed the store stays as of
+// Notes' last write.
 export class AppleNotesSource extends Source<NotesScan> {
   readonly identity = 'apple-notes';
   protected readonly catalog = catalog;
@@ -75,8 +76,13 @@ export class AppleNotesSource extends Source<NotesScan> {
 
   // Only Notes.app syncs iCloud notes, so while it is closed the store stays
   // as of when Notes last wrote it.
-  override async currentAsOf(): Promise<Date | null> {
-    return (await notesApp.running()) ? null : this.#store.lastWrite();
+  override async upstream(): Promise<Upstream> {
+    if (await notesApp.running()) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: this.#store.lastWrite(),
+      writer: { id: notesApp.id, name: notesApp.name },
+    };
   }
 
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {

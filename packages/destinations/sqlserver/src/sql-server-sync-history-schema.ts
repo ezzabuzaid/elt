@@ -7,31 +7,16 @@ import { marts } from './sql-server-schemas.ts';
 import type { SqlServerView } from './sql-server-views.ts';
 import {
   attempts,
-  checks,
   connectionStreams,
   coverage,
   derivedStatus,
   shapesTable,
+  streamUpstreams,
 } from './sql-server-warehouse.ts';
 
 // A string of OPENJSON has the collation of the database.
 const copied = `(SELECT k.[connector], s.[stream] COLLATE Latin1_General_100_BIN2 AS [stream]
   FROM ${connectionStreams} AS k CROSS APPLY OPENJSON(k.[streams]) WITH ([stream] nvarchar(max) '$') AS s)`;
-
-// When connector's stream last matched its upstream: the start of its last
-// successful pass, or a later check that found it unchanged, each no later
-// than when the source said the upstream itself was last current. NULL if it
-// never succeeded. LEAST and GREATEST skip NULLs.
-const currentAsOf = (connector: string, stream: string) => `(
-  SELECT CASE WHEN success.[id] IS NULL THEN NULL ELSE GREATEST(LEAST(success.[started_at], success.[upstream_current_as_of]), k.[checked_at]) END
-  FROM (SELECT 1 AS [one]) AS one
-  OUTER APPLY (
-    SELECT TOP (1) s.[id], s.[started_at], sc.[upstream_current_as_of] FROM ${coverage} AS sc
-    JOIN ${attempts} AS s ON s.[id] = sc.[attempt_id]
-    WHERE s.[connector] = ${connector} AND sc.[stream] = ${stream} AND sc.[status] = N'succeeded'
-    ORDER BY s.[completed_at] DESC, s.[id] DESC
-  ) AS success
-  LEFT JOIN ${checks} AS k ON k.[connector] = ${connector} AND k.[stream] = ${stream})`;
 
 const lastSuccess = (connector: string) => `OUTER APPLY (
   SELECT TOP (1) [id], [completed_at] FROM ${attempts}
@@ -49,10 +34,10 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
   sync_status: `SELECT a.[connector],
     a.[id] AS [latest_attempt_id], a.[started_at], a.[completed_at], a.[status], a.[error], a.[failure_type],
     success.[id] AS [last_successful_attempt_id], success.[completed_at] AS [last_successful_sync_at],
-    (SELECT CASE WHEN COUNT(*) = COUNT(streams.[current_as_of]) THEN MIN(streams.[current_as_of]) END
-      FROM (SELECT ${currentAsOf('a.[connector]', 'd.[stream]')} AS [current_as_of]
-        FROM ${copied} AS d
-        WHERE d.[connector] = a.[connector]) AS streams) AS [current_as_of]
+    (SELECT CASE WHEN COUNT(*) = COUNT(u.[current_as_of]) THEN MIN(u.[current_as_of]) END
+      FROM ${copied} AS k
+      LEFT JOIN ${streamUpstreams} AS u ON u.[connector] = k.[connector] AND u.[stream] = k.[stream]
+      WHERE k.[connector] = a.[connector]) AS [current_as_of]
     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY [connector] ORDER BY [id] DESC) AS [latest] FROM ${attempts}) AS a
     ${lastSuccess('a.[connector]')}
     WHERE a.[latest] = 1`,
@@ -60,11 +45,12 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
     a.[id] AS [latest_attempt_id], a.[started_at], a.[completed_at], c.[status],
     completed.[completed_at] AS [last_completed_at],
     success.[id] AS [last_successful_attempt_id], success.[completed_at] AS [last_successful_sync_at],
-    ${currentAsOf('a.[connector]', 'c.[stream]')} AS [current_as_of]
+    u.[current_as_of], u.[upstream], u.[writer_id], u.[writer_name]
     FROM (SELECT cc.*, ROW_NUMBER() OVER (PARTITION BY ca.[connector], cc.[stream] ORDER BY ca.[id] DESC) AS [latest]
       FROM ${coverage} AS cc JOIN ${attempts} AS ca ON ca.[id] = cc.[attempt_id]) AS c
     JOIN ${attempts} AS a ON a.[id] = c.[attempt_id]
     JOIN ${copied} AS k ON k.[connector] = a.[connector] AND k.[stream] = c.[stream]
+    LEFT JOIN ${streamUpstreams} AS u ON u.[connector] = a.[connector] AND u.[stream] = c.[stream]
     OUTER APPLY (
       SELECT TOP (1) p.[completed_at] FROM ${coverage} AS pc
       JOIN ${attempts} AS p ON p.[id] = pc.[attempt_id]

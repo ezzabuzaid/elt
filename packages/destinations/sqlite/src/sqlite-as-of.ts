@@ -25,11 +25,11 @@ import {
 import { committedAt, readNumbering, sqliteFile } from './sqlite-loads.ts';
 import {
   attempts,
-  checks,
   connectionStreams,
   coverage,
   derivedStatus,
   histories,
+  streamUpstreams,
 } from './sqlite-warehouse.ts';
 
 // A table that keeps row versions, with its history and the view that readers
@@ -266,7 +266,7 @@ export const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
 export const syncHistoryTables = [
   attempts,
   coverage,
-  checks,
+  streamUpstreams,
   connectionStreams,
   derivedStatus,
 ].map((table) => table.slice(1, -1));

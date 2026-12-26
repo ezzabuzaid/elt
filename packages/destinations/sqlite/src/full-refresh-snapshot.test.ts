@@ -19,6 +19,7 @@ import {
   PipelineError,
   Source,
   Stream,
+  type Upstream,
   diffGroupedSnapshot,
   diffSnapshot,
   resumeGroupedSnapshot,
@@ -44,8 +45,8 @@ const filled = (streams: readonly Stream[]): ChangeSignal[] => [
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 

@@ -7,7 +7,7 @@ import type { PostgresView } from './postgres-views.ts';
 // The tables of the history in _warehouse.
 export const attempts = `${warehouse}.sync_attempts`;
 export const coverage = `${warehouse}.extraction_coverage`;
-export const checks = `${warehouse}.stream_checks`;
+export const streamUpstreams = `${warehouse}.stream_upstreams`;
 export const connectionStreams = `${warehouse}.connection_streams`;
 export const unversioned = `${warehouse}._elt_unversioned`;
 
@@ -53,22 +53,6 @@ const joinEnded = (id: string, status: string) => `LEFT JOIN LATERAL (
         END
       ) ended ON true`;
 
-// When connector's stream last matched its upstream: the start of its last
-// successful pass, or a later check that found it unchanged, each no later
-// than when the source said the upstream itself was last current. NULL if it
-// never succeeded. LEAST and GREATEST skip NULLs.
-const currentAsOf = (connector: string, stream: string) => `(
-        SELECT CASE WHEN success.id IS NULL THEN NULL ELSE GREATEST(LEAST(success.started_at, success.upstream_current_as_of), k.checked_at) END
-        FROM (SELECT 1) one
-        LEFT JOIN LATERAL (
-          SELECT s.id, s.started_at, sc.upstream_current_as_of FROM ${coverage} sc
-          JOIN ${attempts} s ON s.id = sc.attempt_id
-          WHERE s.connector = ${connector} AND sc.stream = ${stream} AND sc.status = 'succeeded'
-          ORDER BY s.completed_at DESC, s.id DESC LIMIT 1
-        ) success ON true
-        LEFT JOIN ${checks} k ON k.connector = ${connector} AND k.stream = ${stream}
-      )`;
-
 const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
   sync_attempts: `SELECT id AS attempt_id, connector, source, started_at, completed_at, status, error, failure_type FROM ${attempts}`,
   extraction_coverage: `SELECT c.attempt_id, a.connector, a.source, a.started_at,
@@ -85,19 +69,18 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       FROM ${coverage} c JOIN ${attempts} a ON a.id = c.attempt_id
       ${joinEnded('c.attempt_id', 'c.status')}`,
   // Each status view picks its latest rows first, then looks up their last
-  // success and currentAsOf: Postgres evaluates a select list before DISTINCT
-  // ON drops a row, so the lookups would otherwise run once per attempt of the
-  // whole history.
+  // success: Postgres evaluates a select list before DISTINCT ON drops a row,
+  // so the lookups would otherwise run once per attempt of the whole history.
   sync_status: `SELECT a.connector,
       a.id AS latest_attempt_id, a.started_at,
       CASE WHEN ended.error IS NULL THEN a.completed_at ELSE a.started_at END AS completed_at,
       COALESCE(ended.status, a.status) AS status,
       COALESCE(ended.error, a.error) AS error, COALESCE(ended.failure_type, a.failure_type) AS failure_type,
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
-      (SELECT CASE WHEN count(*) = count(current_as_of) THEN min(current_as_of) END
-        FROM (SELECT ${currentAsOf('a.connector', 'd.stream')} AS current_as_of
-          FROM ${connectionStreams} k CROSS JOIN unnest(k.streams) AS d(stream)
-          WHERE k.connector = a.connector) streams) AS current_as_of
+      (SELECT CASE WHEN count(*) = count(u.current_as_of) THEN min(u.current_as_of) END
+        FROM ${connectionStreams} k CROSS JOIN unnest(k.streams) AS d(stream)
+        LEFT JOIN ${streamUpstreams} u ON u.connector = k.connector AND u.stream = d.stream
+        WHERE k.connector = a.connector) AS current_as_of
       FROM (SELECT DISTINCT ON (connector) * FROM ${attempts} ORDER BY connector, id DESC) a
       ${joinEnded('a.id', 'a.status')}
       LEFT JOIN LATERAL (
@@ -112,7 +95,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       COALESCE(ended.status, latest.status) AS status,
       completed.at AS last_completed_at,
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
-      ${currentAsOf('latest.connector', 'latest.stream')} AS current_as_of
+      u.current_as_of, u.upstream, u.writer_id, u.writer_name
       FROM (SELECT DISTINCT ON (a.connector, c.stream) a.connector, c.stream, c.target_table,
           a.id AS latest_attempt_id, a.started_at, a.completed_at, c.status
         FROM ${coverage} c
@@ -135,6 +118,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
         WHERE s.connector = latest.connector AND sc.stream = latest.stream AND sc.status = 'succeeded'
         ORDER BY s.completed_at DESC, s.id DESC LIMIT 1
       ) success ON true
+      LEFT JOIN ${streamUpstreams} u ON u.connector = latest.connector AND u.stream = latest.stream
       ORDER BY latest.connector, latest.stream`,
   derived_status: `SELECT dataset, kind, state, as_of, refreshed_at, refreshing_since, error, skipped_by, inputs, computed, empty, failed, pending, rule FROM ${warehouse}.derived_status ORDER BY dataset`,
 };

@@ -10,7 +10,7 @@
 2. Put the stream in a `Catalog`, and give the catalog as the `protected readonly catalog` of the source.
 3. In `open`, read the upstream one time for the full pass, and return it as the read context, an `AsyncDisposable` ([Read context](../../README.md#read-context)).
 4. In `extract`, give one complete scan and the map states of the extract to `diffSnapshot(configuration, records, states, { signal })`. A stream that declares `listsEveryRow` gives no deletion policy: the diff judges each vanished key with `ClosedWorld`.
-5. Implement `coverage(stream)`, `currentAsOf(stream)` and `changeSignals(streams, clock)`. A change signal is a gauge, the streams that it tells about, and the interval and timeout of its checks ([ADR 0020](../adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)).
+5. Implement `coverage(stream)`, `upstream(stream)` and `changeSignals(streams, clock)`. A change signal is a gauge, the streams that it tells about, and the interval and timeout of its checks ([ADR 0020](../adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)).
 6. Copy the stream with an `id`, `syncMode: 'incremental'` and `destinationSyncMode: 'append_dedup'`, and give the connection a destination, which keeps the checkpoints.
 
 ## The program
@@ -38,6 +38,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 import {
@@ -111,8 +112,8 @@ class ReadingListSource extends Source<ReadingList> {
     return { description: 'Every book in the reading list.', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
@@ -266,7 +267,7 @@ The test `snapshot diffs load only changes, delete vanished keys and survive rep
 - **The source still reads each record on each run.** Only the writes of the destination become fewer. The map state `snapshot` of the checkpoint holds one key and a fingerprint for each row, so it grows with the stream, and a run writes only the keys that changed.
 - **A stream with `sourceDefinedCursor` deduplicates with `replace`** when its copy gives no `dedupPolicy`, so the newest scan wins ([Dedup policy](../../README.md#dedup-policy)).
 - **`changeSignals` is a declaration.** It does no I/O. The gauge opens what it reads in its first read. This program only runs and never watches, so no watch reads its gauge. Under `pipeline.watch()`, a changed modification time of the file starts a pass ([Watch for changes](../../README.md#watch-for-changes)).
-- **`currentAsOf` returns `null`** because the file is current each time that the source reads it. A store that its app writes only while the app runs returns the time of its last write ([How current a stream is](../../README.md#how-current-a-stream-is), [ADR 0014](../adr/0014-a-source-says-how-current-each-stream-s-upstream-is.md)).
+- **`upstream` answers `live`** because the file is current each time that the source reads it. A store that its app writes only while the app runs answers `stopped` while the app is closed, with the app and the time of its last write ([How current a stream is](../../README.md#how-current-a-stream-is), [ADR 0062](../adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md)).
 - **A full refresh uses the same `extract`.** In a full refresh, `diffSnapshot` emits each record of the scan and saves no state.
 - **A stream that declares `listsEveryRow` gives no `policy`.** The diff throws a `TypeError` that names the stream when it gets one ([Snapshot streams](../../README.md#snapshot-streams)).
 - **Other upstreams need a different deletion policy.** Their streams do not declare `listsEveryRow`, and their extract gives the policy. An upstream that drops old records uses `Retention` ([Expiring upstreams](../../README.md#expiring-upstreams)). An upstream that holds only a part uses `Coverage` ([Partly held upstreams](../../README.md#partly-held-upstreams)). Inputs that the source can fingerprint without a read, such as files, use `diffGroupedSnapshot` ([Grouped snapshots](../../README.md#grouped-snapshots)).

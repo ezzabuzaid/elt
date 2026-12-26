@@ -18,6 +18,7 @@ import {
   readPartition,
 } from './partition.ts';
 import type { Stream } from './stream.ts';
+import type { Upstream } from './upstream.ts';
 
 // What a read of a source gets besides its catalog and states.
 export type SourceReadOptions = {
@@ -246,13 +247,13 @@ export abstract class Source<
   // Declares what a pass over this stream covers, from this source's configuration.
   abstract coverage(stream: Stream): ExtractionCoverage;
 
-  // When this stream's upstream was last current, if not whenever it is
-  // read: an app's store that the app writes only while it runs stays as of
-  // when the app last wrote it, as a replica stays as of its last replayed
-  // change. null means the upstream is current whenever it is read. The
-  // pipeline asks before each pass and each check it records; a stream whose
-  // source cannot tell is not read, and fails with that error.
-  abstract currentAsOf(stream: Stream): Promise<Date | null>;
+  // Whether the writer of this stream's upstream is there, and if not, as of
+  // when the upstream is current: an app's store that the app writes only
+  // while it runs stays as of when the app last wrote, as a replica stays as
+  // of its last replayed change. The pipeline asks before each pass and each
+  // check it records; a stream whose source cannot tell is not read, and
+  // fails with that error.
+  abstract upstream(stream: Stream): Promise<Upstream>;
 
   // The error classes that mean the user must act, such as an SDK's access
   // error. Only the source knows which of its upstream's errors those are.

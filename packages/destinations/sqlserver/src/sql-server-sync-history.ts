@@ -14,18 +14,21 @@ import {
   type DeclaredCopy,
   type FailureType,
   type RecordedPass,
+  type RecordedUpstream,
   type StreamCheck,
   SyncHistory,
+  checkedUpstream,
   copyStatus,
   errorMessage,
   passError,
   passFailureType,
   passStatus,
+  passUpstreams,
   recordedFailure,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import type { SqlServerLogin } from './sql-server-connection.ts';
+import { type SqlServerLogin, takeLock } from './sql-server-connection.ts';
 import { SqlServerDestination } from './sql-server-destination.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { catalog, syncHistoryViews } from './sql-server-sync-history-schema.ts';
@@ -33,10 +36,10 @@ import type { SqlServerTable } from './sql-server-table.ts';
 import { publishViews } from './sql-server-views.ts';
 import {
   attempts,
-  checks,
   connectionStreams,
   coverage,
   keyOf,
+  streamUpstreams,
   warehouse,
 } from './sql-server-warehouse.ts';
 
@@ -77,15 +80,13 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
     await using dataSource = this.#database.dataSource();
-    await dataSource.transaction(async (transaction) => {
-      for (const { stream, at } of streamChecks)
-        await transaction.query(
-          `UPDATE ${checks} SET [checked_at] = CAST(@at AS datetimeoffset(3)) WHERE [connector_key] = ${keyOf('@connector')} AND [stream_key] = ${keyOf('@stream')};
-           IF @@ROWCOUNT = 0
-             INSERT INTO ${checks} ([connector], [stream], [checked_at]) VALUES (@connector, @stream, CAST(@at AS datetimeoffset(3)));`,
-          { connector: connection.name, stream, at: at.toISOString() },
-        );
-    });
+    await dataSource.transaction((transaction) =>
+      recordUpstreams(
+        transaction,
+        connection.name,
+        streamChecks.map(checkedUpstream),
+      ),
+    );
   }
 
   // Every selected stream is declared before reading, even if it produces no
@@ -155,8 +156,13 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
       }
     };
     return {
-      finish: (outcomes, upstream, ended) =>
-        record((recording) => finish(recording, id, outcomes, upstream, ended)),
+      finish: (outcomes, upstreams, ended) =>
+        record((recording) =>
+          finish(recording, id, outcomes, ended, {
+            connector: connection.name,
+            upstreams: passUpstreams(outcomes, upstreams, at),
+          }),
+        ),
       fail: (error, failureType, ended) =>
         record((recording) => fail(recording, [id], error, failureType, ended)),
       [Symbol.asyncDispose]: () => owned.disposeAsync(),
@@ -297,12 +303,41 @@ async function fail(
   );
 }
 
+// Records what sources answered of the upstreams of streams of connector.
+// current_as_of never goes back, and the rest follows the last recorded
+// answer: GREATEST skips NULLs. The records of one connection share its rows,
+// so they take turns by its lock, and none inserts a row that another one
+// inserts (error 2627) or waits for a row of one that waits for it (error
+// 1205), whatever the order of their streams (ADR 0009).
+async function recordUpstreams(
+  session: SqlServerQueryable,
+  connector: string,
+  upstreams: readonly RecordedUpstream[],
+): Promise<void> {
+  await takeLock(session, `${streamUpstreams}:${connector}`);
+  for (const upstream of upstreams)
+    await session.query(
+      `UPDATE ${streamUpstreams} SET [current_as_of] = GREATEST([current_as_of], CAST(@current_as_of AS datetimeoffset(3))), [upstream] = @upstream, [writer_id] = @writer_id, [writer_name] = @writer_name
+       WHERE [connector_key] = ${keyOf('@connector')} AND [stream_key] = ${keyOf('@stream')};
+       IF @@ROWCOUNT = 0
+         INSERT INTO ${streamUpstreams} ([connector], [stream], [current_as_of], [upstream], [writer_id], [writer_name])
+         VALUES (@connector, @stream, CAST(@current_as_of AS datetimeoffset(3)), @upstream, @writer_id, @writer_name);`,
+      { connector, ...upstream },
+    );
+}
+
 async function finish(
   session: SqlServerQueryable,
   id: string,
   outcomes: readonly CopyOutcome<SqlServerTable>[],
-  upstream: ReadonlyMap<string, Date>,
   ended: Date,
+  {
+    connector,
+    upstreams,
+  }: {
+    readonly connector: string;
+    readonly upstreams: readonly RecordedUpstream[];
+  },
 ): Promise<void> {
   for (const outcome of outcomes)
     await session.query(
@@ -317,11 +352,7 @@ async function finish(
         stream: outcome.copy.from.name,
       },
     );
-  for (const [stream, at] of upstream)
-    await session.query(
-      `UPDATE ${coverage} SET [upstream_current_as_of] = CAST(@at AS datetimeoffset(3)) WHERE [attempt_id] = CAST(@attempt AS bigint) AND [stream] = @stream`,
-      { at: at.toISOString(), attempt: id, stream },
-    );
+  await recordUpstreams(session, connector, upstreams);
   await session.query(
     `UPDATE ${attempts} SET [completed_at] = CAST(@ended AS datetimeoffset(3)), [status] = @status, [error] = @error, [failure_type] = @failureType WHERE [id] = CAST(@attempt AS bigint)`,
     {

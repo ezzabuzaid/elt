@@ -15,6 +15,7 @@ import {
   Pipeline,
   Source,
   Stream,
+  type Upstream,
   diffSnapshot,
 } from '@eltjs/elt';
 
@@ -62,8 +63,8 @@ class Notes extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {

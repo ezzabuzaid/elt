@@ -9,13 +9,16 @@ import {
   type DeclaredCopy,
   type FailureType,
   type RecordedPass,
+  type RecordedUpstream,
   type StreamCheck,
   SyncHistory,
+  checkedUpstream,
   copyStatus,
   errorMessage,
   passError,
   passFailureType,
   passStatus,
+  passUpstreams,
   recordedFailure,
 } from '@eltjs/elt';
 
@@ -27,9 +30,9 @@ import type { SQLiteTable } from './sqlite-table.ts';
 import {
   attempts,
   catalogView,
-  checks,
   connectionStreams,
   coverage,
+  recordUpstream,
   syncHistoryViews,
   warehouse,
 } from './sqlite-warehouse.ts';
@@ -68,11 +71,9 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
     write(this.#path(connection), (database) => {
-      const check = database.prepare(
-        `INSERT INTO ${checks} ("connector", "stream", "checked_at") VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET "checked_at" = excluded."checked_at"`,
-      );
-      for (const { stream, at } of streamChecks)
-        check.run(connection.name, stream, at.toISOString());
+      const record = database.prepare(recordUpstream);
+      for (const check of streamChecks)
+        record.run({ connector: connection.name, ...checkedUpstream(check) });
     });
   }
 
@@ -112,8 +113,13 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
       return id;
     });
     return {
-      finish: async (outcomes, upstream, ended) =>
-        this.#finish(path, id, outcomes, upstream, ended),
+      finish: async (outcomes, upstreams, ended) =>
+        write(path, (database) =>
+          finish(database, id, outcomes, ended, {
+            connector: connection.name,
+            upstreams: passUpstreams(outcomes, upstreams, at),
+          }),
+        ),
       fail: async (error, failureType, ended) =>
         write(path, (database) =>
           fail(database, id, error, failureType, ended),
@@ -172,45 +178,6 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
       );
     return persistent(destination);
   }
-
-  #finish(
-    path: string,
-    id: number,
-    outcomes: readonly CopyOutcome<SQLiteTable>[],
-    upstream: ReadonlyMap<string, Date>,
-    ended: Date,
-  ): void {
-    write(path, (database) => {
-      const record = database.prepare(
-        `UPDATE ${coverage} SET "status" = ?, "written_count" = ?, "deleted_count" = ?, "failures" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
-      );
-      for (const outcome of outcomes)
-        record.run(
-          copyStatus(outcome),
-          outcome.count,
-          outcome.deleted,
-          JSON.stringify(outcome.failures.map(recordedFailure)),
-          id,
-          outcome.copy.from.name,
-        );
-      const bound = database.prepare(
-        `UPDATE ${coverage} SET "upstream_current_as_of" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
-      );
-      for (const [stream, at] of upstream)
-        bound.run(at.toISOString(), id, stream);
-      database
-        .prepare(
-          `UPDATE ${attempts} SET "completed_at" = ?, "status" = ?, "error" = ?, "failure_type" = ? WHERE "id" = ?`,
-        )
-        .run(
-          ended.toISOString(),
-          passStatus(outcomes),
-          passError(outcomes),
-          passFailureType(outcomes),
-          id,
-        );
-    });
-  }
 }
 
 function recordStreams(
@@ -222,6 +189,46 @@ function recordStreams(
   );
   for (const { name, streams } of connections)
     record.run(name, JSON.stringify(streams));
+}
+
+function finish(
+  database: DatabaseSync,
+  id: number,
+  outcomes: readonly CopyOutcome<SQLiteTable>[],
+  ended: Date,
+  {
+    connector,
+    upstreams,
+  }: {
+    readonly connector: string;
+    readonly upstreams: readonly RecordedUpstream[];
+  },
+): void {
+  const record = database.prepare(
+    `UPDATE ${coverage} SET "status" = ?, "written_count" = ?, "deleted_count" = ?, "failures" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
+  );
+  for (const outcome of outcomes)
+    record.run(
+      copyStatus(outcome),
+      outcome.count,
+      outcome.deleted,
+      JSON.stringify(outcome.failures.map(recordedFailure)),
+      id,
+      outcome.copy.from.name,
+    );
+  const answer = database.prepare(recordUpstream);
+  for (const upstream of upstreams) answer.run({ connector, ...upstream });
+  database
+    .prepare(
+      `UPDATE ${attempts} SET "completed_at" = ?, "status" = ?, "error" = ?, "failure_type" = ? WHERE "id" = ?`,
+    )
+    .run(
+      ended.toISOString(),
+      passStatus(outcomes),
+      passError(outcomes),
+      passFailureType(outcomes),
+      id,
+    );
 }
 
 // A pass that produced no outcomes, so what it committed is unknown.

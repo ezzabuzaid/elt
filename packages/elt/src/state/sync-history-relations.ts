@@ -78,13 +78,13 @@ export const syncHistoryRelations = {
       last_successful_sync_at:
         'Completion time of that successful pass, advanced even if no rows changed. NULL if no successful pass was recorded. Never inferred from loaded_at or record modification dates.',
       current_as_of:
-        'The oldest current_as_of among the streams that the connector copies: everything it loads matched its upstream at least as of this time. NULL until every stream has loaded once. An old value means its data is that old: no pass or watch has refreshed it since, a change failed to load, or the app that writes its upstream has not written it since, as WhatsApp while it is closed.',
+        'The oldest current_as_of among the streams that the connector copies: everything it loads matched its upstream at least as of this time. NULL until every stream has loaded once. An old value means its data is that old: no pass or watch has refreshed it since, a change failed to load, or the app that writes its upstream has not written since, as WhatsApp while it is closed: upstream in stream_status says which.',
     },
   },
   stream_status: {
     name: 'stream_status',
     description:
-      'One row per connector and stream that the connector copies: the latest attempt that declared the stream, independently the last attempt in which its copy succeeded, and how current the stream is. A watch pass reads only the streams its source reported changed, so a connector can succeed in sync_status while one of its streams last failed, and an unchanged stream keeps an old last_successful_sync_at while its watch keeps it current, up to when its source says its upstream was last current; judge a stream here, by current_as_of. NULL success means that stream never completed. A stream that its connector no longer copies has no row; its attempts stay in extraction_coverage.',
+      'One row per connector and stream that the connector copies: the latest attempt that declared the stream, independently the last attempt in which its copy succeeded, and how current the stream is. A watch pass reads only the streams its source reported changed, so a connector can succeed in sync_status while one of its streams last failed, and an unchanged stream keeps an old last_successful_sync_at while its watch keeps it current, up to when its source says its upstream was last current; judge a stream here, by current_as_of, and read in upstream why an old one is old. NULL success means that stream never completed. A stream that its connector no longer copies has no row; its attempts stay in extraction_coverage.',
     columns: {
       connector: attempt.connector,
       stream: 'Source stream name.',
@@ -103,7 +103,13 @@ export const syncHistoryRelations = {
       last_successful_sync_at:
         'Completion time of that attempt, advanced even if no rows changed. NULL if this stream never succeeded. Never inferred from loaded_at or record modification dates.',
       current_as_of:
-        'When the stream last matched its upstream: when its last successful pass began reading, or a later check by a watch that found the stream unchanged since, whichever is later, and never later than when its source says the upstream itself was last current, as an app writes its store only while it runs. A watch records its checks about once a minute. NULL if the stream never succeeded. A stream whose latest change failed to load keeps the time before that change, so its age is how stale it is; compare it with the current time to judge freshness.',
+        'When the stream last matched its upstream: when its last successful pass began reading, or a later check by a watch that found the stream unchanged since, whichever is later, and never later than when its source says the upstream itself was last current, as an app writes its store only while it runs. It never goes back. A watch records its checks about once a minute. NULL if the stream never succeeded. A stream whose latest change failed to load keeps the time before that change, so its age is how stale it is; compare it with the current time to judge freshness.',
+      upstream:
+        'What the source last answered of the upstream of the stream, at a pass or a recorded check, also when the pass did not load the stream. live: the upstream is current whenever it is read, so the stream is as old as its last pass or check; periodic: the upstream is written or fetched only at times, and current_as_of is no later than the last one; stopped: only one app writes the upstream, and that app is closed, so no newer data comes until it runs. NULL if the source never answered.',
+      writer_id:
+        'Identifier of the app that is closed, such as the bundle identifier com.tinyspeck.slackmacgap on macOS. NULL unless upstream is stopped.',
+      writer_name:
+        'Name of that app as a user knows it, such as Slack. NULL unless upstream is stopped.',
     },
   },
   derived_status: {

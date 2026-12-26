@@ -4,6 +4,7 @@ import type { Connection } from '../core/connection.ts';
 import { type Copy, type CopyOutcome, describeFailures } from '../core/copy.ts';
 import type { ExtractionCoverage, FailureType } from '../core/source.ts';
 import type { Target as DestinationTarget } from '../core/target.ts';
+import type { Upstream } from '../core/upstream.ts';
 import type { LoadFailure } from '../core/writer.ts';
 
 export type SyncStatus = 'succeeded' | 'partial' | 'failed' | 'cancelled';
@@ -16,20 +17,24 @@ export type DeclaredCopy<Target extends DestinationTarget> =
   | { readonly copy: Copy<Target>; readonly coverage: ExtractionCoverage }
   | { readonly copy: Copy<Target> };
 
-// A stream a check found unchanged: current as of the check, or as of
-// earlier when its source says its upstream was current only then.
-export type StreamCheck = { readonly stream: string; readonly at: Date };
+// A stream that a check at that time found unchanged, and what its source
+// answered of its upstream then.
+export type StreamCheck = {
+  readonly stream: string;
+  readonly at: Date;
+  readonly upstream: Upstream;
+};
 
 // One pass as recorded: declared before its read, closed with what it loaded.
-// upstream holds, by stream, when its source said its upstream was last
-// current; a stream it does not hold was read from a live upstream. at is
+// upstreams holds, by stream, what its source answered of its upstream before
+// the pass; a stream it does not hold has a source that could not tell. at is
 // when the pass ended, on the clock of its pipeline. The pipeline disposes it
 // once the pass ended, with an outcome or not, so a history may hold what
 // shows that the pass still runs, such as a database session.
 export type RecordedPass<Target extends DestinationTarget> = AsyncDisposable & {
   finish(
     outcomes: readonly CopyOutcome<Target>[],
-    upstream: ReadonlyMap<string, Date>,
+    upstreams: ReadonlyMap<string, Upstream>,
     at: Date,
   ): Promise<void>;
   // The pass produced no outcomes, so what it committed is unknown.
@@ -118,6 +123,68 @@ export function recordedFailure({
     error: errorMessage(error),
     failure_type: failureType,
     stacktrace: inspect(error),
+  };
+}
+
+// What a source answered of a stream's upstream, as a history records it, one
+// row for each stream. A history keeps the later of the stored current_as_of
+// and this one, so the time never goes back, and replaces the other fields: it
+// keeps the last recorded answer. That is not the newest one only when two
+// processes record one connection, and a pass that asked first ends last. A
+// null current_as_of keeps the stored one.
+export type RecordedUpstream = {
+  readonly stream: string;
+  readonly current_as_of: string | null;
+  readonly upstream: Upstream['kind'];
+  readonly writer_id: string | null;
+  readonly writer_name: string | null;
+};
+
+export function checkedUpstream({
+  stream,
+  at,
+  upstream,
+}: StreamCheck): RecordedUpstream {
+  return recordedUpstream(stream, upstream, at);
+}
+
+// What a pass that began at startedAt records of the upstreams: only a stream
+// that loaded completely is current as of the pass. That its app is closed is
+// also true of a stream that did not load.
+export function passUpstreams(
+  outcomes: readonly CopyOutcome<DestinationTarget>[],
+  upstreams: ReadonlyMap<string, Upstream>,
+  startedAt: Date,
+): RecordedUpstream[] {
+  const loaded = new Set(
+    outcomes
+      .filter((outcome) => copyStatus(outcome) === 'succeeded')
+      .map(({ copy }) => copy.from.name),
+  );
+  return [...upstreams].map(([stream, upstream]) =>
+    recordedUpstream(stream, upstream, loaded.has(stream) ? startedAt : null),
+  );
+}
+
+// readAt is when the stream matched its upstream, null when it did not. No
+// time after it is recorded: a file dated in the future would hold the time
+// for ever.
+function recordedUpstream(
+  stream: string,
+  upstream: Upstream,
+  readAt: Date | null,
+): RecordedUpstream {
+  const writer = upstream.kind === 'stopped' ? upstream.writer : null;
+  const at =
+    readAt === null || upstream.kind === 'live' || readAt < upstream.at
+      ? readAt
+      : upstream.at;
+  return {
+    stream,
+    current_as_of: at?.toISOString() ?? null,
+    upstream: upstream.kind,
+    writer_id: writer?.id ?? null,
+    writer_name: writer?.name ?? null,
   };
 }
 

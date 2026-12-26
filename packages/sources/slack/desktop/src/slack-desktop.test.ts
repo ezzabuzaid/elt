@@ -2870,6 +2870,12 @@ test('a Slack watch makes no pass while the app saves nothing, and keeps every s
   });
   try {
     await watching.next();
+    // The pass recorded what the source answers too, so from here a row is of
+    // a check.
+    {
+      using database = open(out);
+      database.exec('DELETE FROM _elt_stream_upstreams');
+    }
     using data = open(out, { readOnly: true });
     // A pass that a check starts would come here.
     const after = watching.next();
@@ -2883,7 +2889,8 @@ test('a Slack watch makes no pass while the app saves nothing, and keeps every s
     await waitFor(
       () => {
         assert.notEqual(
-          data.prepare('SELECT count(*) AS n FROM _elt_stream_checks').get()?.n,
+          data.prepare('SELECT count(*) AS n FROM _elt_stream_upstreams').get()
+            ?.n,
           0,
           'the watch recorded no check',
         );

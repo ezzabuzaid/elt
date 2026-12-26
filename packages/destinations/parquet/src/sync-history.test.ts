@@ -24,6 +24,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
   WatchError,
   syncHistoryRelations,
 } from '@eltjs/elt';
@@ -94,7 +95,7 @@ class Shop extends Source {
   readonly version = new Version();
   reads: Readonly<Record<string, Read>> = {};
   // When the upstream of a stream was last current, for each that can tell.
-  upstream: Readonly<Record<string, Date>> = {};
+  upstreamAsOf: Readonly<Record<string, Date>> = {};
 
   constructor(reads: Readonly<Record<string, Read>> = {}) {
     super();
@@ -105,8 +106,9 @@ class Shop extends Source {
     return { description: `All ${name}.`, selection: { stream: name } };
   }
 
-  override async currentAsOf({ name }: Stream) {
-    return this.upstream[name] ?? null;
+  override async upstream({ name }: Stream): Promise<Upstream> {
+    const at = this.upstreamAsOf[name];
+    return at === undefined ? { kind: 'live' } : { kind: 'periodic', at };
   }
 
   override failureType(error: unknown): FailureType {
@@ -252,7 +254,7 @@ const passing = `
     });
     catalog = new Catalog([this.stream]);
     coverage() { return { description: 'test', selection: {} }; }
-    async currentAsOf() { await tell('asked'); return null; }
+    async upstream() { await tell('asked'); return { kind: 'live' }; }
     async open() { return new AsyncDisposableStack(); }
     changeSignals() { return []; }
     async *extract() {
@@ -491,7 +493,7 @@ test('a stream is current as of when its source says that its upstream was, and 
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
   const source = new Shop({ products: ids(1), events: ids(1) });
-  source.upstream = { products: olderTime, events: newerTime };
+  source.upstreamAsOf = { products: olderTime, events: newerTime };
 
   await lake.both(source).run();
 
@@ -514,7 +516,7 @@ test('a connection is current as of no time while one of its streams never succe
     products: ids(1),
     events: failing(new Error('broken')),
   });
-  source.upstream = { products: olderTime };
+  source.upstreamAsOf = { products: olderTime };
 
   await assert.rejects(lake.both(source).run(), PipelineError);
 
@@ -534,7 +536,7 @@ test('a stream is current as of the start of its pass when its source tells a la
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
   const source = new Shop({ products: ids(1) });
-  source.upstream = { products: new Date('2999-01-01T00:00:00.000Z') };
+  source.upstreamAsOf = { products: new Date('2999-01-01T00:00:00.000Z') };
 
   await lake.products(source).run();
 
@@ -550,10 +552,10 @@ const currentOnceRead = () => {
   const source = new Shop({
     async *products() {
       yield 1;
-      source.upstream = {};
+      source.upstreamAsOf = {};
     },
   });
-  source.upstream = { products: olderTime };
+  source.upstreamAsOf = { products: olderTime };
   return source;
 };
 
@@ -662,9 +664,9 @@ test('a pass whose process was killed is recorded as failed when the next run of
   // The pipeline asks this after it installed the history and before it begins
   // the pass.
   let started: unknown;
-  source.currentAsOf = async () => {
+  source.upstream = async () => {
     started = lake.passes();
-    return null;
+    return { kind: 'live' };
   };
 
   await lake.products(source).run();
@@ -745,11 +747,11 @@ test('a pass that could not begin leaves no presence', async () => {
   const source = new Shop({ products: ids(1) });
   // Damage on purpose, once the history is installed: the state file refuses
   // the attempt.
-  source.currentAsOf = async () => {
+  source.upstream = async () => {
     lake.damage(
       `CREATE TRIGGER "refuse" BEFORE INSERT ON "_elt_sync_attempts" BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`,
     );
-    return null;
+    return { kind: 'live' };
   };
 
   await assert.rejects(lake.products(source).run(), /refused by the test/);

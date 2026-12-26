@@ -17,6 +17,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  type Upstream,
   diffGroupedSnapshot,
   diffSnapshot,
   resumeGroupedSnapshot,
@@ -68,8 +69,8 @@ class Items extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // No test watches: each runs the pipeline itself.

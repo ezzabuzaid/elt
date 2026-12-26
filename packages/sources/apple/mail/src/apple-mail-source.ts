@@ -6,6 +6,7 @@ import type {
   PartitionStates,
   SourceMessage,
   Stream,
+  Upstream,
 } from '@eltjs/elt';
 import { Catalog, Source } from '@eltjs/elt';
 import type { AccountsStore } from '@eltjs/sdk-apple-accounts';
@@ -13,6 +14,7 @@ import {
   MailChangingError,
   MailStore,
   StoreUnavailableError,
+  mailApp,
 } from '@eltjs/sdk-apple-mail';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 import { localAppleStoreCoverage } from '@eltjs/source-apple-macos/local-apple-store-coverage';
@@ -254,10 +256,16 @@ export class AppleMailSource extends Source<MailScan> {
     return { ...localAppleStoreCoverage, selection: this.scope };
   }
 
-  // Mail and its daemon write the index as mail arrives, also while
-  // Mail.app is closed, so the store is current only as of its last write.
-  override async currentAsOf(): Promise<Date> {
-    return this.#store.lastWrite();
+  // While Mail.app is closed, the index is current only as of its last write:
+  // a write that Mail's daemon makes then moves that time.
+  override async upstream(): Promise<Upstream> {
+    // Asked first, so what Mail writes as it quits is in its last write.
+    if (await mailApp.running()) return { kind: 'live' };
+    return {
+      kind: 'stopped',
+      at: await this.#store.lastWrite(),
+      writer: { id: mailApp.id, name: mailApp.name },
+    };
   }
 
   // Polls the store's version, which reports index commits and file changes,

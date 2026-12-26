@@ -24,6 +24,7 @@ import {
   Stream,
   SyncHistory,
   Target,
+  type Upstream,
   type WriteOperation,
   Writer,
   diffGroupedSnapshot,
@@ -48,7 +49,7 @@ type Item = { readonly id: string; readonly version: number };
 
 // What the test sets the upstream to: a watch finds it changed at each check
 // after the test moved it.
-class Upstream extends Gauge<number> {
+class UpstreamGauge extends Gauge<number> {
   moves = 0;
 
   protected async read(): Promise<number> {
@@ -60,7 +61,7 @@ class Upstream extends Gauge<number> {
 class Items extends Source {
   readonly identity = 'items';
   protected readonly catalog = new Catalog([items]);
-  readonly upstream = new Upstream();
+  readonly gauge = new UpstreamGauge();
   rows: readonly Item[];
   // The id at which a scan throws, failing the pass.
   failAt: string | null = null;
@@ -74,12 +75,12 @@ class Items extends Source {
     return { description: 'test', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals(streams: readonly Stream[]) {
-    return [{ gauge: this.upstream, streams, interval: 5, timeout: 1000 }];
+    return [{ gauge: this.gauge, streams, interval: 5, timeout: 1000 }];
   }
 
   protected override async open() {
@@ -315,7 +316,7 @@ async function watched(
     }
     await step();
     reads = destination.snapshotReads;
-    source.upstream.moves++;
+    source.gauge.moves++;
   }
   return passes;
 }

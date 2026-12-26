@@ -12,6 +12,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   isTimestamp,
 } from '@eltjs/elt';
 import {
@@ -175,8 +176,8 @@ export class InstagramWebSource extends Source<InstagramRun> {
     };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   override changeSignals(streams: readonly Stream[]) {

@@ -17,6 +17,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
   fileSystemFailureType,
 } from '@eltjs/elt';
 import {
@@ -112,8 +113,8 @@ export abstract class ParquetSource extends Source<PassTables> {
     return this.catalog;
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   // A file that its writer has not finished or wrote again meanwhile, or that

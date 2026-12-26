@@ -10,6 +10,7 @@ import {
   Source,
   type SourceMessage,
   type Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import type { ChromiumBrowser } from '@eltjs/sdk-chromium-browser';
 import { StoreUnavailableError } from '@eltjs/sdk-chromium-history';
@@ -142,14 +143,20 @@ export class ChromiumSource extends Source<ChromiumScan> {
   // sync brings the user's other devices into them only then. So while it is
   // closed, they stay as of when it last wrote any of its stores. Local State,
   // which names the profiles, changes only on this Mac.
-  override async currentAsOf(stream: Stream): Promise<Date | null> {
+  override async upstream(stream: Stream): Promise<Upstream> {
     const { store } = this.#streams.readerOf(stream);
     // Asked first, so what the browser writes as it quits is in its last write.
     const running = this.browser.running(this.home);
     // Fails for a browser that left no store, whose streams are current as of
     // no time.
-    const lastWrite = this.browser.lastWrite(this.home);
-    return running || store === 'profiles' ? null : lastWrite;
+    const at = this.browser.lastWrite(this.home);
+    return running || store === 'profiles'
+      ? { kind: 'live' }
+      : {
+          kind: 'stopped',
+          at,
+          writer: { id: this.browser.bundle, name: this.browser.name },
+        };
   }
 
   // Each store the streams read reports its own changes: a commit to any

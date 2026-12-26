@@ -28,7 +28,7 @@ export const filesTable = inWarehouse('_elt_files');
 // The tables of the sync history, and the status of each derived dataset.
 export const attempts = inWarehouse('sync_attempts');
 export const coverage = inWarehouse('extraction_coverage');
-export const checks = inWarehouse('stream_checks');
+export const streamUpstreams = inWarehouse('stream_upstreams');
 export const connectionStreams = inWarehouse('connection_streams');
 export const derivedStatus = inWarehouse('derived_status');
 
@@ -95,12 +95,17 @@ export const warehouse = new SqlServerDeclaration(
       CHECK (([description] IS NULL AND [selection] IS NULL) OR ([description] IS NOT NULL AND [selection] IS NOT NULL)),
       [status] nvarchar(20) NOT NULL DEFAULT N'running' CHECK ([status] IN ${statuses}),
       [written_count] bigint NULL CHECK ([written_count] >= 0), [deleted_count] bigint NULL CHECK ([deleted_count] >= 0),
-      [failures] json NOT NULL DEFAULT N'[]', [upstream_current_as_of] datetimeoffset(3) NULL,
+      [failures] json NOT NULL DEFAULT N'[]',
       PRIMARY KEY ([attempt_id], [stream_key]))`,
-    `CREATE TABLE ${checks} (
+    // How current each stream is, and what its source last answered of its
+    // upstream. current_as_of is NULL until the stream loaded once.
+    `CREATE TABLE ${streamUpstreams} (
       [connector] ${name} NOT NULL, [connector_key] AS ${key('connector')},
       [stream] ${name} NOT NULL, [stream_key] AS ${key('stream')},
-      [checked_at] datetimeoffset(3) NOT NULL,
+      [current_as_of] datetimeoffset(3) NULL,
+      [upstream] nvarchar(20) NOT NULL CHECK ([upstream] IN (N'live', N'periodic', N'stopped')),
+      [writer_id] nvarchar(max) NULL, [writer_name] nvarchar(max) NULL,
+      CHECK (([upstream] = N'stopped' AND [writer_id] IS NOT NULL AND [writer_name] IS NOT NULL) OR ([upstream] <> N'stopped' AND [writer_id] IS NULL AND [writer_name] IS NULL)),
       PRIMARY KEY ([connector_key], [stream_key]))`,
     // The streams that each connection copies, as its last install gave them.
     `CREATE TABLE ${connectionStreams} (

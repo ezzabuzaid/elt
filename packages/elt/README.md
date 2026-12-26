@@ -797,7 +797,7 @@ third [ { name: 'fix-git', difficulty: 'hard', committed_in: 2 } ]
 - **Which mode.** `full_refresh` with `overwrite_dedup` needs no checkpoint and no copy `id`. Use `incremental` with `append_dedup` when the target is so large that a comparison of the whole target at each pass costs more than a snapshot of about 55 bytes for each row. For 5,500 rows, an unchanged pass took 156-270 ms in a full refresh and 105-199 ms in an incremental copy.
 - **`rowVersion`** names a column whose value changes each time the host changes the row, such as a version counter. An incremental copy then compares that value in place of the hash of the row (dlt `row_version_column_name`). **Hazard:** a row whose content changed but whose version did not change keeps its old content. The column must be in `jsonSchema`; the constructor refuses another name with a `TypeError`. A full refresh reads every row and does not use it.
 - **Watch.** `source.changed(stream)` tells a watch that the host's rows of the stream changed; the next check, at most one second later, starts a pass. A host whose rows are in a store that it can watch also gives `changeSignal: { gauge: (clock) => gauge, interval, timeout }`. The watch gets a new gauge for each watch, and `changed()` works beside it with the same interval.
-- **Coverage** of each pass is `{ description, selection: {} }`, with the `description` of the stream. `currentAsOf` is null, unless the stream gives `currentAsOf: () => Promise<Date | null>`. `configErrors` lists the error classes of the host that the user must fix; the failure type of other errors is `system`.
+- **Coverage** of each pass is `{ description, selection: {} }`, with the `description` of the stream. The [upstream](#how-current-a-stream-is) is `live`, unless the stream gives `upstream: () => Promise<Upstream>`. `configErrors` lists the error classes of the host that the user must fix; the failure type of other errors is `system`.
 
 ### Changes since a version
 
@@ -1260,8 +1260,8 @@ Passes and checks:
 - Changes that come while a pass extracts, or while the caller handles a result, go into the set of pending streams of that connection. They cause one next pass, not a queue with no limit.
 - The first check of a connection reads each gauge at once. Thus each selected stream is changed or failed. The first pass starts only when each interval had its first check, or its first read failed or timed out. Thus the first pass loads each stream that changed, as one pass.
 - Each interval and timeout of the change signals has its own checks. At a check, a stream is changed when one of its gauges changed, else failed when one of them failed, else unchanged. Among failed gauges a `config` failure comes first, so the failure of another gauge in the same check does not hide it.
-- At each check, a stream is current as of that check when it has no pending change, no pass reads it, and its last copy loaded completely. When its source tells that its upstream was last current at an earlier time, the stream is current as of that earlier time.
-- The pipeline gives each check to `checked()` of its sync history. `checked()` records the first check of a connection at once, and after that at most one time each minute. Only then does it ask the source. Thus `current_as_of` keeps moving while nothing changes, and it stops where the upstream stopped.
+- At each check, a stream is current as of that check when it has no pending change, no pass reads it, and its last copy loaded completely. When its source answers `periodic` or `stopped` with an earlier time, the check makes the stream current only as of that time.
+- The pipeline gives each check to `checked()` of its sync history. `checked()` records the first check of a connection at once, and after that at most one time each minute. Only then does it ask the source. Thus `current_as_of` keeps moving while nothing changes, and it stops where the upstream stopped. It never goes back.
 - A stream whose change failed to load stays current only as of the time before that change. Thus a failed refresh shows as a `current_as_of` that gets older. A Debezium heartbeat and a Beam watermark on an idle partition show in the same way that a source is caught up.
 - The watch yields a `WatchEvent`: a `Pass` or a `DatasetFailure`. A loop narrows on `kind`.
 - Each pass yields a `Pass`, `{ kind: 'pass', connection, outcomes }`, after its load and its checkpoints are durable. Each outcome has the committed `count` and `deleted` and its `failures`, which is empty when the copy loaded completely. The counts are accepted observations, also deduplication no-ops and keys that were not there.
@@ -1466,14 +1466,14 @@ The contract:
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
 - `install(connections, at)` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 - `begin(connection, copies, at)` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing.
-- `begin` returns a `RecordedPass`. `finish(outcomes, upstream, at)` closes it with what each copy loaded and, for each stream, when its source told that its upstream was last current. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
+- `begin` returns a `RecordedPass`. `finish(outcomes, upstreams, at)` closes it with what each copy loaded and with the [answer](#how-current-a-stream-is) of the source for each stream, also for a stream that did not load. A stream whose source could not tell has no answer there. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
 - A pass ends `succeeded`, `partial`, `failed` or, when the signal of its run stopped it, `cancelled`.
 - A history does not read a clock. `at` is the time of the event, which the pipeline reads from its clock: the start of a pass, its end, or the install. A history records `at`, not the time of its database, so the times of a pass and of a check come from one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
 - A subclass implements `failureType(error)`: the type of an error that the history threw. Only the history knows which errors of its store mean that a person must change the setup. The histories of elt give what their destination gives, and `config` also for a table or a column of the history that is not there. A watch stops at a `config` failure, and a `system` failure fails only the pass or the check that met it. See [When a watch stops](#when-a-watch-stops) and [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
-- A subclass implements `recordChecks(connection, checks)`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at }`. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
+- A subclass implements `recordChecks(connection, checks)`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at, upstream }`, with what the source answers then. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
 - Readers see the history through the relations of `syncHistoryRelations`, which the history of each SQL destination publishes with these descriptions (elt-postgresql adds to three of them how it reads an attempt whose session ended): `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`. The history of the Parquet destination publishes the first four, with no descriptions. A pass that succeeded says nothing of the derived data: each view and computed dataset writes its own row of `derived_status` at each refresh, with its state, the time that its data is as of, and for a computed dataset how many inputs it has still to compute. See [ADR 0025](./docs/adr/0025-each-derived-dataset-tells-readers-how-current-it-is.md).
-- The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that each history stores. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
+- The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that each history stores. `checkedUpstream(check)` and `passUpstreams(outcomes, upstreams, startedAt)` make the `RecordedUpstream` rows: the time that the stream is current as of, which is null for a stream that did not load completely, and the answer. A history keeps the later of the stored time and the new one, and replaces the rest. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
 
 ```ts
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -1594,20 +1594,22 @@ Coverage is what the source tells about its own scope: `coverage(stream): Extrac
 
 ### How current a stream is
 
-A source also tells how current the upstream of each stream is, with `currentAsOf(stream): Promise<Date | null>`. A replica reports the last change that it replayed (`pg_last_xact_replay_timestamp()`), and a Beam source reports its watermark, in the same way. See [ADR 0014](./docs/adr/0014-a-source-says-how-current-each-stream-s-upstream-is.md).
+A source also tells what it knows of the writer of the upstream of each stream, with `upstream(stream): Promise<Upstream>`. A replica reports the last change that it replayed (`pg_last_xact_replay_timestamp()`), and a Beam source reports its watermark, in the same way. See [ADR 0014](./docs/adr/0014-a-source-says-how-current-each-stream-s-upstream-is.md) and [ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md).
 
-- `null` means that the upstream is current each time that the source reads it. Each source gives its answer. None inherits it.
-- A `Date` means that the upstream itself was current only as of that time. For example, the store of an app that the app writes only while it runs stays as of the last write of the app.
-- The pipeline asks before each pass and records the answer with each copy that loads. `current_as_of` is never later than that time.
+- `{ kind: 'live' }` means that the upstream is current each time that the source reads it: the app that writes it runs, the system fills it, or the source reads the service. Each source gives its answer. None inherits it.
+- `{ kind: 'periodic', at }` means that the upstream is written or fetched only at times, and is current only as of the last one.
+- `{ kind: 'stopped', at, writer }` means that only one app writes the upstream, and that app does not run. `writer` is its identifier and its name. `at` is when it last wrote any store of its own: it ran then, so its other stores were current then too.
+- The pipeline asks before each pass and for each check that it records. The history keeps the newest answer, also when the stream did not load, and shows it in `upstream`, `writer_id` and `writer_name` of `stream_status`.
+- The pass or the check makes a stream current as of no later time than `at`. `current_as_of` never goes back: a stream that was current as of today stays so when its app closes, though the app last wrote a week ago.
 - A copy whose source cannot tell fails with that error and is not read. The other copies of the pass load.
 - Airbyte has no such statement. Its "Data fresh as of" is the time when its last sync ended.
 
-Each source tells its answer in its README. Most sources answer `null`. These answer with a time:
+Each source tells its answer in its README. Most sources answer `live`. These have other answers:
 
-- [Notes](../sources/apple/notes/README.md#watch): the last write of the store while the app is closed, because only the app syncs it.
-- [WhatsApp](../sources/whatsapp/desktop/README.md#watching), [Safari](../sources/apple/safari/README.md#how-current-the-streams-are), the [Chromium browsers](../sources/chromium/browser/README.md#watch-and-currency), [Arc](../sources/arc/desktop/README.md#sync) and [Dia](../sources/dia/desktop/README.md#how-current-a-stream-is): the last write of the app to any of the stores that only it writes, while the app is closed. While the app runs, they answer `null`.
-- [Slack](../sources/slack/desktop/README.md#watching), [Teams](../sources/microsoft/teams/README.md#watching) and [Mail](../sources/apple/mail/README.md#watching): always the last write of the store.
-- [Wallet](../sources/apple/wallet/README.md#changes-and-deletions): the last iCloud fetch of passd.
+- [Notes](../sources/apple/notes/README.md#watch): `stopped` at the last write of the store while the app is closed, because only the app syncs it.
+- [WhatsApp](../sources/whatsapp/desktop/README.md#watching), [Safari](../sources/apple/safari/README.md#how-current-the-streams-are), the [Chromium browsers](../sources/chromium/browser/README.md#watch-and-currency), [Arc](../sources/arc/desktop/README.md#sync), [Dia](../sources/dia/desktop/README.md#how-current-a-stream-is) and [Mail](../sources/apple/mail/README.md#watching): `stopped` at the last write of the app to any of the stores that only it writes, while the app is closed. While the app runs, they answer `live`.
+- [Slack](../sources/slack/desktop/README.md#watching) and [Teams](../sources/microsoft/teams/README.md#watching): `periodic` while the app runs, else `stopped`, both at the last write of the store.
+- [Wallet](../sources/apple/wallet/README.md#changes-and-deletions): `periodic` at the last iCloud fetch of passd.
 
 ### The clocks
 
@@ -1616,7 +1618,7 @@ Each clock has its own meaning:
 - The modification fields of a source record tell of changes in the upstream.
 - `loaded_at` tells of the load that last wrote a row. It is the one column of its own that a SQL destination shows to readers, and a Parquet file has only the columns of the stream: a reader view shows the columns of the stream and `loaded_at`, now and as of a position. The other columns of the destination are internal ([SQLite](../destinations/sqlite/README.md#columns), [Postgres](../destinations/postgresql/README.md#reader-views)).
 - `last_successful_sync_at` tells when a recorded pass ended.
-- `current_as_of` tells when a stream last agreed with its upstream: the start of its last successful pass, or a later watch check that found it unchanged. It is never later than when its source tells that the upstream itself was last current. Use it to judge freshness.
+- `current_as_of` tells when a stream last agreed with its upstream: the start of its last successful pass, or a later watch check that found it unchanged. It is never later than when its source tells that the upstream itself was last current, and it never goes back. Use it to judge freshness, and `upstream` beside it to know why an old time is old.
 - `last_completed_at` of `stream_status` tells when the newest ended attempt of a stream ended, however it ended. A stream that runs with NULL there has no ended attempt yet, as in its first load. A stream that runs with a time there, and with no success, runs again after an attempt that did not succeed.
 
 What the history does not prove:
@@ -2148,6 +2150,15 @@ class PassFailed {
 }
 
 // Sources and streams
+type UpstreamWriter = { readonly id: string; readonly name: string }; // the app
+type Upstream =
+  | { readonly kind: 'live' }
+  | { readonly kind: 'periodic'; readonly at: Date }
+  | {
+      readonly kind: 'stopped';
+      readonly at: Date;
+      readonly writer: UpstreamWriter;
+    };
 abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
   abstract readonly identity: string;
   protected abstract readonly catalog: Catalog;
@@ -2165,7 +2176,7 @@ abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
   ): AsyncGenerator<ReadMessage>;
   failureType(error: unknown): FailureType;
   abstract coverage(stream: Stream): ExtractionCoverage;
-  abstract currentAsOf(stream: Stream): Promise<Date | null>;
+  abstract upstream(stream: Stream): Promise<Upstream>;
   abstract changeSignals(
     streams: readonly Stream[],
     clock: PipelineClock,
@@ -2406,9 +2417,9 @@ class IterableSource<
 type IterableStreamDeclaration<Schema> =
   SnapshotStreamDeclaration<Schema> | ChangesStreamDeclaration<Schema>;
 // SnapshotStreamDeclaration<Schema>: description, jsonSchema, primaryKey, snapshot,
-//   deletions?, rowVersion?, currentAsOf? and changeSignal?.
+//   deletions?, rowVersion?, upstream? and changeSignal?.
 // ChangesStreamDeclaration<Schema>: description, jsonSchema, primaryKey, changes,
-//   cursorField, ordered?, currentAsOf? and changeSignal?.
+//   cursorField, ordered?, upstream? and changeSignal?.
 // IterableRow<Schema>: a row of the schema, with the required fields, and the others optional.
 type IterableReadContext = { readonly signal: AbortSignal };
 type IterableVersion = string | number;
@@ -2570,12 +2581,29 @@ type DeclaredCopy<Target> =
 type RecordedPass<Target> = AsyncDisposable & {
   finish(
     outcomes: readonly CopyOutcome<Target>[],
-    upstream: ReadonlyMap<string, Date>,
+    upstreams: ReadonlyMap<string, Upstream>,
     at: Date,
   ): Promise<void>;
   fail(error: unknown, failureType: FailureType, at: Date): Promise<void>;
 };
-type StreamCheck = { readonly stream: string; readonly at: Date };
+type StreamCheck = {
+  readonly stream: string;
+  readonly at: Date;
+  readonly upstream: Upstream;
+};
+type RecordedUpstream = {
+  readonly stream: string;
+  readonly current_as_of: string | null;
+  readonly upstream: Upstream['kind'];
+  readonly writer_id: string | null;
+  readonly writer_name: string | null;
+};
+function checkedUpstream(check: StreamCheck): RecordedUpstream;
+function passUpstreams(
+  outcomes: readonly CopyOutcome<DestinationTarget>[],
+  upstreams: ReadonlyMap<string, Upstream>,
+  startedAt: Date,
+): RecordedUpstream[];
 type SyncStatus = 'succeeded' | 'partial' | 'failed' | 'cancelled';
 function copyStatus(outcome: CopyOutcome<DestinationTarget>): SyncStatus;
 function passStatus(
@@ -2598,7 +2626,15 @@ function errorMessage(error: unknown): string;
 //   sync_status, stream_status and derived_status.
 type PassState = SyncStatus | 'running';
 // PassStatus: state, startedAt, completedAt, lastSucceededAt, currentAsOf, error and failureType.
-// StreamPassStatus: connection, stream, state, lastCompletedAt, lastSucceededAt, currentAsOf and error.
+// StreamPassStatus: connection, stream, state, lastCompletedAt, lastSucceededAt, error and currency,
+//   a Currency, or null until the stream loaded once.
+type Currency =
+  | { readonly kind: 'live' | 'periodic'; readonly asOf: string }
+  | {
+      readonly kind: 'stopped';
+      readonly asOf: string;
+      readonly writer: UpstreamWriter;
+    };
 // SyncStatusRow and StreamStatusRow: a row of sync_status and of stream_status.
 function combinedPass(
   passes: readonly [PassStatus, ...PassStatus[]],
@@ -3121,6 +3157,7 @@ One use case each, with a full program that you can run:
 - [ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md): the code of a file-system error gives its failure type in one function that elt exports.
 - [ADR 0060](./docs/adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md): the pipeline orders its derived datasets by what they read.
 - [ADR 0061](./docs/adr/0061-a-dataset-that-reads-a-failed-one-is-skipped-and-keeps-its-data.md): a dataset that reads a failed one is skipped and keeps its data.
+- [ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md): a source says whether the writer of an upstream is there, and the time of a stream never goes back.
 
 ## Development
 
@@ -3142,7 +3179,8 @@ src/core/
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
   configured-copy.ts    ConnectionCopy, a copy with its connection, and ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
-  source.ts             Source: read, partitionsOf, coverage, currentAsOf, changeSignals, failureType
+  source.ts             Source: read, partitionsOf, coverage, upstream, changeSignals, failureType
+  upstream.ts           Upstream: live, periodic or stopped, and UpstreamWriter, the app that stopped
   catalog.ts            Catalog: the streams of a source
   clock.ts              PipelineClock
   change-signal.ts      ChangeSignal: a gauge, the streams that it tells about, and its interval and timeout; Gauge, TargetGauge and Check of @zukhruf/async

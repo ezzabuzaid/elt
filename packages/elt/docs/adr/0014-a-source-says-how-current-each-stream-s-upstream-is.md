@@ -1,5 +1,7 @@
 # A source says how current the upstream of each stream is
 
+Superseded in part on 2026-12-25 (#10070, #10233) by [ADR 0062](./0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md) for the type of the answer and for how a history keeps it. A source answers `live`, `periodic` or `stopped` through `upstream(stream)`, and `current_as_of` never goes back. The reason of this decision and its rules for the method stay.
+
 A watched stream that never changed looked stale, because `stream_status` kept the time of its last pass while the watch continued to check it (#2568). Thus a watch records each check that finds a stream unchanged, and `current_as_of` is the later of the start of the last successful pass and the latest check (elt fb8753ad). A Debezium heartbeat and a Beam watermark show a source that is caught up in the same way.
 
 Then a second problem showed. For a store that an app writes only while it runs (WhatsApp, Notes), or only now and then (Slack, Teams, Mail), a check proves only that the store did not change. It does not prove that the store agrees with the app. WhatsApp closed for a day read as current as of a minute ago.

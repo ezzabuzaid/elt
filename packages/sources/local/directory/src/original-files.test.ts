@@ -29,6 +29,7 @@ import {
   PipelineError,
   Source,
   Stream,
+  type Upstream,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -482,8 +483,8 @@ class StagedFileSource extends Source {
     return { description: 'One file.', selection: {} };
   }
 
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 
   protected override async open() {

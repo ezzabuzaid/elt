@@ -28,6 +28,7 @@ import {
   Source,
   Stream,
   SyncHistory,
+  type Upstream,
   passChannels,
 } from '@eltjs/elt';
 
@@ -58,8 +59,8 @@ const filled = (streams: readonly Stream[]): ChangeSignal[] => [
 abstract class LiveSource<
   Context extends AsyncDisposable = AsyncDisposable,
 > extends Source<Context> {
-  override async currentAsOf() {
-    return null;
+  override async upstream(): Promise<Upstream> {
+    return { kind: 'live' };
   }
 }
 
@@ -579,7 +580,7 @@ test('a pass a killed process left running stays running, until a history that i
       });
       catalog = new Catalog([this.notes]);
       coverage() { return { description: 'test', selection: {} }; }
-      async currentAsOf() { return null; }
+      async upstream() { return { kind: 'live' }; }
       async open() { return new AsyncDisposableStack(); }
       changeSignals(streams) { return [{ gauge: new (class extends Gauge { async read() { return 0; } })(), streams, interval: 1000, timeout: 1000 }]; }
       async *extract() {
@@ -804,7 +805,7 @@ test('a file that several connections load reads as one pass, which is only as g
     readonly identity: string;
     readonly records = stream('records');
     protected readonly catalog = new Catalog([this.records]);
-    upstream: Date | null = null;
+    upstreamAsOf: Date | null = null;
     failing: Error | null = null;
     // What a read does once it emitted its record.
     afterRead: () => Promise<void> = async () => {};
@@ -814,8 +815,10 @@ test('a file that several connections load reads as one pass, which is only as g
       this.identity = identity;
     }
 
-    override async currentAsOf() {
-      return this.upstream;
+    override async upstream(): Promise<Upstream> {
+      return this.upstreamAsOf === null
+        ? { kind: 'live' }
+        : { kind: 'periodic', at: this.upstreamAsOf };
     }
 
     override failureType(error: unknown) {
@@ -894,8 +897,8 @@ test('a file that several connections load reads as one pass, which is only as g
   const mixed = await pass();
   tasks.failing = null;
   notes.failing = null;
-  notes.upstream = new Date('2026-10-02T00:00:00.000Z');
-  tasks.upstream = new Date('2026-10-01T00:00:00.000Z');
+  notes.upstreamAsOf = new Date('2026-10-02T00:00:00.000Z');
+  tasks.upstreamAsOf = new Date('2026-10-01T00:00:00.000Z');
   const loaded = await pass();
   const loadedRows = await attempts();
   const reading = new Latch();
@@ -940,7 +943,7 @@ test('a file that several connections load reads as one pass, which is only as g
   );
   assert.deepEqual(
     deniedStreams.map(
-      ({ lastCompletedAt, lastSucceededAt, currentAsOf, ...outcome }) => ({
+      ({ lastCompletedAt, lastSucceededAt, currency, ...outcome }) => ({
         ...outcome,
         loaded: lastSucceededAt !== null,
       }),
