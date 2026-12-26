@@ -7,6 +7,8 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
+  knownReads,
 } from '@eltjs/elt';
 import {
   SqlServerDerivedStatus,
@@ -74,7 +76,7 @@ export const numberOf = (error: unknown) =>
 export class Passages extends DerivedDataset<SqlServerTable> {
   readonly name: string;
   readonly qualifiedName: string;
-  readonly #into: SqlServerDestination;
+  readonly into: SqlServerDestination;
   readonly #table: string;
   readonly #key: string;
   readonly #parts: string;
@@ -120,7 +122,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       );
     this.name = name;
     this.qualifiedName = `${marts}.${name}`;
-    this.#into = into;
+    this.into = into;
     this.#table = inMarts(name);
     this.#key = quote(
       `pk_elt_${hash('sha256', this.qualifiedName).slice(0, 16)}`,
@@ -146,7 +148,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     readonly copies: readonly ConnectionCopy<SqlServerTable>[];
   }): void {
     const made = copiesInto(copies, (destination) =>
-      sameDatabase(destination, this.#into),
+      sameDatabase(destination, this.into),
     ).map(({ copy: { to } }) => `${marts}.${to.name}`.toLowerCase());
     if (made.includes(this.qualifiedName.toLowerCase()))
       throw new TypeError(
@@ -154,8 +156,23 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       );
   }
 
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SqlServerTable>[];
+  }): Promise<Reads<SqlServerTable>> {
+    return knownReads({
+      inputs: [
+        { into: this.into, relations: [this.#partsName, this.#sourceName] },
+      ],
+      among,
+      sameStore: sameDatabase,
+      key: (name) => name.toLowerCase(),
+    });
+  }
+
   override failureType(error: unknown): FailureType {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh({
@@ -165,7 +182,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    await using dataSource = connectDestination(this.#into);
+    await using dataSource = connectDestination(this.into);
     const status = new SqlServerDerivedStatus(
       dataSource,
       this.qualifiedName,

@@ -40,6 +40,7 @@ import {
   type DerivedDataset,
   DerivedDatasetsError,
 } from './derived-dataset.ts';
+import { DerivedGraph } from './derived-graph.ts';
 import { DerivedRefreshes } from './derived-refreshes.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { interleave } from './interleave.ts';
@@ -216,10 +217,11 @@ export class WatchError extends AggregateError {
 export class Pipeline<Target extends DestinationTarget> {
   readonly connections: readonly Connection<Target>[];
   readonly history: SyncHistory<Target>;
-  // In declared order, which is the order they refresh in, with the members
-  // of each composite in its place.
+  // In declared order, with the members of each composite in its place. Each
+  // refreshes after the ones it reads, and else in this order (ADR 0060).
   readonly derived: readonly DerivedDataset<Target>[];
   readonly #declared: readonly DeclaredDataset<Target>[];
+  readonly #graph: DerivedGraph<Target>;
   // Every copy of every connection, in declared order.
   readonly #copies: readonly ConnectionCopy<Target>[];
   readonly #clock: PipelineClock;
@@ -257,6 +259,7 @@ export class Pipeline<Target extends DestinationTarget> {
     this.history = history;
     this.#declared = Object.freeze([...(derived ?? [])]);
     this.derived = Object.freeze(this.#declared.flatMap(declaredMembers));
+    this.#graph = new DerivedGraph({ datasets: this.#declared });
     this.#clock = clock;
     this.#admission = admission;
     Object.freeze(this);
@@ -330,7 +333,7 @@ export class Pipeline<Target extends DestinationTarget> {
       signal === undefined ? [escalation.signal] : [escalation.signal, signal],
     );
     using refreshes = new DerivedRefreshes({
-      datasets: this.#declared,
+      graph: this.#graph,
       copies: this.#copies,
       clock: this.#clock,
       signal,
@@ -444,7 +447,7 @@ export class Pipeline<Target extends DestinationTarget> {
     // wait for them without end.
     let escalated: { readonly failure: unknown } | undefined;
     using refreshes = new DerivedRefreshes({
-      datasets: this.#declared,
+      graph: this.#graph,
       copies: this.#copies,
       clock: this.#clock,
       signal: watching,

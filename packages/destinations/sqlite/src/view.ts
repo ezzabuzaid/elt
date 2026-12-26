@@ -1,16 +1,18 @@
-import { open } from '@zukhruf/sqlite-open';
+import { UnavailableError, open, sqliteResultCode } from '@zukhruf/sqlite-open';
 
 import {
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
   refreshView,
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
-import { SQLiteDestination } from './sqlite-destination.ts';
+import { type SQLiteDestination, sameFile } from './sqlite-destination.ts';
+import { directReads, standIn } from './sqlite-reads.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import {
   type SQLiteView,
@@ -64,6 +66,64 @@ export class View extends DerivedDataset<SQLiteTable> {
       );
   }
 
+  // SQLite tells which relations the SQL names, with a stand-in for each one
+  // that a dataset of among makes in this file. A View declares its columns,
+  // so it need not be there; each other relation has its columns in the file.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SQLiteTable>[];
+  }): Promise<Reads<SQLiteTable>> {
+    const here = among.filter(({ into }) => sameFile(into, this.into));
+    const makers = new Map(
+      here.flatMap((dataset) =>
+        dataset.relations.map((name) => [name.toLowerCase(), dataset] as const),
+      ),
+    );
+    try {
+      using database = open(this.into.path, {
+        readOnly: true,
+        timeout: busyTimeout,
+      });
+      const stored = database.prepare(
+        `SELECT "name" FROM pragma_table_xinfo(?, 'main')`,
+      );
+      for (const dataset of here)
+        for (const name of dataset.relations)
+          standIn(database, name, () =>
+            dataset instanceof View
+              ? Object.keys(dataset.#view.columns)
+              : stored.all(name).map((row) => String(row.name)),
+          );
+      const read = new Set(
+        directReads(database, {
+          query: this.#view.query,
+          made: (name) => makers.has(name.toLowerCase()),
+        }).map((name) => makers.get(name.toLowerCase())),
+      );
+      return {
+        kind: 'known',
+        datasets: here.filter((dataset) => read.has(dataset)),
+      };
+    } catch (error) {
+      const relation = missingRelation(error);
+      if (relation !== undefined)
+        return { kind: 'missing', maker: makers.get(relation) };
+      // SQLite cannot open the file, or refuses the SQL as things stand; the
+      // refresh meets the same error and fails with it. Node itself refuses
+      // SQL that holds no statement.
+      if (
+        error instanceof UnavailableError ||
+        sqliteResultCode(error) !== undefined ||
+        (Error.isError(error) &&
+          'code' in error &&
+          error.code === 'ERR_INVALID_ARG_VALUE')
+      )
+        return { kind: 'unknown' };
+      throw error;
+    }
+  }
+
   override failureType(error: unknown): FailureType {
     return this.into.failureType(error);
   }
@@ -85,12 +145,7 @@ export class View extends DerivedDataset<SQLiteTable> {
         database.prepare(this.#view.query);
         publishSQLiteViews(database, { views: [this.#view] });
       },
-      missing: (error) =>
-        Error.isError(error)
-          ? /^no such table: (?:main\.)?(.+)$/
-              .exec(error.message)?.[1]
-              ?.toLowerCase()
-          : undefined,
+      missing: missingRelation,
       awaited: new Set([
         ...this.#made(copies),
         ...earlier
@@ -108,13 +163,16 @@ export class View extends DerivedDataset<SQLiteTable> {
   #made(copies: readonly ConnectionCopy<SQLiteTable>[]): Set<string> {
     return new Set(
       copies
-        .filter(
-          ({ connection: { destination } }) =>
-            destination instanceof SQLiteDestination &&
-            destination.path === this.into.path,
-        )
+        .filter(({ connection }) => sameFile(connection.destination, this.into))
         .flatMap(({ copy: { to } }) => [to.name, to.raw])
         .map((name) => name.toLowerCase()),
     );
   }
+}
+
+// The relation that SQLite found missing, in lower case, as it compares names.
+function missingRelation(error: unknown): string | undefined {
+  return Error.isError(error)
+    ? /^no such table: (?:main\.)?(.+)$/.exec(error.message)?.[1]?.toLowerCase()
+    : undefined;
 }

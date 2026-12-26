@@ -1,12 +1,13 @@
 import { resolve } from 'node:path';
 
-import { CheckpointStore } from '@zukhruf/checkpoint';
+import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
   CopyConfiguration,
+  Destinations,
   FailureType,
   FileStorage,
   Load,
@@ -171,4 +172,15 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
         );
     }
   }
+}
+
+// Whether destination writes the file of into, so the relations of the one are
+// the relations of the other.
+export function sameFile(
+  destination: Destinations<SQLiteTable>[Engine],
+  into: SQLiteDestination,
+): boolean {
+  return (
+    destination instanceof SQLiteDestination && destination.path === into.path
+  );
 }

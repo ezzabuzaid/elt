@@ -1,5 +1,7 @@
 # A composite dataset refreshes its members in order as one dataset
 
+Superseded in part on 2026-12-26 (#9248) for the order of the refreshes. `earlier` holds every member and dataset that refreshed before, not every one declared before, and a composite refreshes after each dataset outside it that a member reads. The members still refresh in the order of `members` ([ADR 0060](./0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)).
+
 A vectorizer of `@eltjs/vectorizer` declares many derived datasets for one job: the chunks of each source row, a keyword index, the passages, the vectors and a status view (elt #5401). A host must not declare each of them by hand. Each one reads the one before it, and a host that forgets one, or puts two in the wrong order, gets passages with no vectors. pgai's `create_vectorizer` is one call for the same job, and LlamaIndex's `IngestionPipeline` is one object.
 
 The pipeline knew only one kind of declaration, a `DerivedDataset`, which has its own `refresh`. Three rules of the pipeline must see each part of a vectorizer:

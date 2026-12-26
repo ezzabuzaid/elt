@@ -9,11 +9,14 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
+  knownReads,
 } from '@eltjs/elt';
 import {
   SQLiteDerivedStatus,
-  SQLiteDestination,
+  type SQLiteDestination,
   type SQLiteTable,
+  sameFile,
 } from '@eltjs/elt-sqlite';
 
 import { copiesInto } from '../copies.ts';
@@ -32,7 +35,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
   readonly name: string;
   // The FTS5 table, which the passages view joins by rowid.
   readonly index: string;
-  readonly #into: SQLiteDestination;
+  readonly into: SQLiteDestination;
   readonly #parts: string;
   // Each object of the index by its name and the CREATE that makes it, which
   // SQLite keeps as its text.
@@ -63,7 +66,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     super();
     this.name = name;
     this.index = index;
-    this.#into = into;
+    this.into = into;
     this.#parts = parts;
     const table = quoteIdentifier(name);
     const fts = quoteIdentifier(index);
@@ -109,11 +112,8 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
   }: {
     readonly copies: readonly ConnectionCopy<SQLiteTable>[];
   }): void {
-    const made = copiesInto(
-      copies,
-      (destination) =>
-        destination instanceof SQLiteDestination &&
-        destination.path === this.#into.path,
+    const made = copiesInto(copies, (destination) =>
+      sameFile(destination, this.into),
     )
       .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
@@ -124,8 +124,21 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
         );
   }
 
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SQLiteTable>[];
+  }): Promise<Reads<SQLiteTable>> {
+    return knownReads({
+      inputs: [{ into: this.into, relations: [this.#parts] }],
+      among,
+      sameStore: sameFile,
+      key: (name) => name.toLowerCase(),
+    });
+  }
+
   override failureType(error: unknown): FailureType {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh({
@@ -135,7 +148,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    using database = open(this.#into.path, { timeout: 30_000 });
+    using database = open(this.into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
       database,
       this.name,

@@ -9,12 +9,12 @@
 1. Write a class that extends `CompositeDataset<Target>`. Give it a `name`, which a failure gives.
 2. Give it `members`: one or more derived datasets, in the order they refresh in. A member reads only the members before it.
 3. Optional: override `validate({ copies, configured })` to refuse, with no I/O, a declaration that the copies of the pipeline cannot feed.
-4. Give the composite to the pipeline in `derived`. A dataset after the composite can read each of its members.
+4. Give the composite to the pipeline in `derived`. Another dataset of `derived` can read each of its members, and refreshes after the composite.
 5. Read `derived_status`. Each member has its own row.
 
 ## The program
 
-The composite `order_report` has three members. The view `paid_orders` reads the copy `orders`. The view `customer_totals` reads `paid_orders`. The computed dataset `customer_labels` reads `customer_totals`. The host view `top_customer` comes after the composite and reads `customer_totals`. The first run declares `customer_totals` with a column that `paid_orders` does not have. The second run declares it correctly, in the same file.
+The composite `order_report` has three members. The view `paid_orders` reads the copy `orders`. The view `customer_totals` reads `paid_orders`. The computed dataset `customer_labels` reads `customer_totals`. The host view `top_customer` reads `customer_totals`. It is before the composite in `derived`, and the pipeline refreshes it after the composite. The first run declares `customer_totals` with a column that `paid_orders` does not have. The second run declares it correctly, in the same file.
 
 ```ts title="write-a-composite-dataset.ts"
 import { join } from 'node:path';
@@ -188,8 +188,7 @@ const pipeline = (total: string) =>
       }),
     ],
     derived: [
-      new OrderReport(sqlite, total),
-      // A host view after the composite reads one of its members.
+      // A host view that reads a member of the composite refreshes after it.
       new View({
         into: sqlite,
         name: 'top_customer',
@@ -197,6 +196,7 @@ const pipeline = (total: string) =>
         columns: { customer: 'The customer.' },
         sql: 'SELECT customer FROM customer_totals ORDER BY cents DESC LIMIT 1',
       }),
+      new OrderReport(sqlite, total),
     ],
     admission: new SemaphoreSlim(1),
   });
@@ -250,7 +250,7 @@ node write-a-composite-dataset.ts
 Output:
 
 ```
-derived [ 'paid_orders', 'customer_totals', 'customer_labels', 'top_customer' ]
+derived [ 'top_customer', 'paid_orders', 'customer_totals', 'customer_labels' ]
 failed order_report member customer_totals
 Derived dataset order_report failed: Derived dataset customer_totals failed: no such column: amount
 status [
@@ -308,10 +308,10 @@ top [ { customer: 'omar' } ]
 
 ## What the output shows
 
-- **`pipeline.derived` gives the members in the place of the composite.** The list has `paid_orders`, `customer_totals` and `customer_labels`, then the host view `top_customer`. It does not have `order_report`.
+- **`pipeline.derived` gives the members in the place of the composite.** The list has the host view `top_customer`, then `paid_orders`, `customer_totals` and `customer_labels`. It does not have `order_report`.
 - **A composite fails as one dataset, and the error names the member.** The run rejects with the `DerivedDatasetError` of `order_report`. Its `cause` is the `DerivedDatasetError` of `customer_totals`, whose cause is the error of SQLite.
 - **The first member that fails stops the members after it.** `paid_orders` is `current`. `customer_totals` is `failed`, with the error. `customer_labels` has no row: it did not refresh, so it did not read a relation that the failed member left out of step.
-- **A dataset after the composite waits while the member that it reads has no relation.** `top_customer` reads `customer_totals`, and the failed view is not in the file. Thus `top_customer` is `waiting`, not `failed`, and the run gives one error only.
+- **The composite refreshes before a dataset that reads a member, and the dataset waits while the member has no relation.** `top_customer` reads `customer_totals`, and the failed view is not in the file. Thus `top_customer` is `waiting`, not `failed`, and the run gives one error only.
 - **The next refresh tries the composite again from its first member.** In the second run, each member and `top_customer` are `current`. `customer_labels` reads the totals of `customer_totals`.
 
 ## Things to know

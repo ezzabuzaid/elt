@@ -1,4 +1,4 @@
-import { DerivedDataset, type FailureType } from '@eltjs/elt';
+import { DerivedDataset, type FailureType, type Reads } from '@eltjs/elt';
 import {
   type SqlServerDestination,
   type SqlServerTable,
@@ -20,7 +20,7 @@ import {
 export class FormerViews extends DerivedDataset<SqlServerTable> {
   readonly name: string;
   readonly relations: readonly string[] = [];
-  readonly #into: SqlServerDestination;
+  readonly into: SqlServerDestination;
   readonly #tables: readonly string[];
 
   // name: the name of the member. tables: the names of the base tables of the
@@ -36,17 +36,21 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
   }) {
     super();
     this.name = name;
-    this.#into = into;
+    this.into = into;
     this.#tables = Object.freeze([...tables]);
     Object.freeze(this);
   }
 
+  override async reads(): Promise<Reads<SqlServerTable>> {
+    return { kind: 'known', datasets: [] };
+  }
+
   override failureType(error: unknown): FailureType {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh(): Promise<void> {
-    await using dataSource = connectDestination(this.#into);
+    await using dataSource = connectDestination(this.into);
     for (const table of this.#tables) {
       // Read first: a base table stands at the name on every refresh after
       // the first, withdrawView drops what stands there with DROP VIEW, and

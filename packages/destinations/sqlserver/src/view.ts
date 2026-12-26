@@ -5,6 +5,7 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
   refreshView,
 } from '@eltjs/elt';
 
@@ -74,6 +75,12 @@ export class View extends DerivedDataset<SqlServerTable> {
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
       );
+  }
+
+  // The database does not tell yet (#9248 step 2c), so the views keep their
+  // declared order among each other.
+  override async reads(): Promise<Reads<SqlServerTable>> {
+    return { kind: 'unknown' };
   }
 
   override failureType(error: unknown): FailureType {

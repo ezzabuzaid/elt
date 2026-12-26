@@ -18,6 +18,7 @@ import {
   Gauge,
   type LoadedRow,
   Pipeline,
+  type Reads,
   Source,
   Stream,
   UniformRule,
@@ -27,6 +28,7 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
+  type SQLiteTable,
   View,
 } from './index.ts';
 import { jsonRows } from './testing/json-rows.ts';
@@ -460,7 +462,11 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
   // can wait for the refresh that it means.
   class Refreshes extends DerivedDataset<ReturnType<typeof destination.table>> {
     readonly name = 'refreshes';
+    readonly into = destination;
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<SQLiteTable>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -677,14 +683,17 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
       database.exec('CREATE TABLE extras (id TEXT)');
     }
     records.dial.turns += 1;
+    // The refresh of the pass before can still run and find the table too.
     await waitFor(
-      () =>
+      () => {
         assert.deepEqual(statuses(), [
           ['after_count', 'current', null],
           ['before_count', 'current', null],
           ['broken', 'current', null],
           ['reads_broken', 'current', null],
-        ]),
+        ]);
+        assert.equal(events.filter((event) => event === 'pass').length, 4);
+      },
       { signal: t.signal, interval: 10 },
     );
 
@@ -702,7 +711,6 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
       events.filter((event) => event !== 'pass'),
       [refused],
     );
-    assert.equal(events.filter((event) => event === 'pass').length, 4);
     // No sync history records a dataset failure, so no pass is blamed.
     assert.deepEqual(
       read('SELECT DISTINCT status, error FROM sync_attempts').map(

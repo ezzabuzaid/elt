@@ -41,7 +41,9 @@ export {
   DerivedDataset,
   DerivedDatasetError,
   DerivedDatasetsError,
+  type Reads,
   type RefreshTrigger,
+  knownReads,
 } from './core/derived-dataset.ts';
 export { type DerivedCounts, DerivedStatus } from './core/derived-status.ts';
 export { type DocumentFile, DocumentParser } from './core/document-parser.ts';

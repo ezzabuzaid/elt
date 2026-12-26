@@ -1,9 +1,10 @@
-import { CheckpointStore } from '@zukhruf/checkpoint';
+import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
 import { PostgresDatabase } from '@zukhruf/database/postgres';
 
 import {
   type CopyConfiguration,
   Destination,
+  type Destinations,
   type FailureType,
   type FileStorage,
   type Load,
@@ -203,4 +204,16 @@ export class PostgresDestination extends Destination<
         );
     }
   }
+}
+
+// Whether destination loads into the database of into, so the relations of the
+// one are the relations of the other. Two connection URLs of one database, such
+// as those of two users, count as two databases.
+export function sameDatabase(
+  destination: Destinations<PostgresTable>[Engine],
+  into: PostgresDestination,
+): boolean {
+  return (
+    destination instanceof PostgresDestination && destination.url === into.url
+  );
 }

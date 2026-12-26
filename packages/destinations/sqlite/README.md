@@ -400,13 +400,21 @@ const unread = new View({
 Give the view to the pipeline in `derived`. `sqlite` is the `SQLiteDestination` of the copies.
 
 - A view names no inputs. Its SQL reads them. See [ADR 0001](./docs/adr/0001-a-view-names-no-inputs.md).
+- The view refreshes after the derived datasets that its SQL reads, wherever they are in `derived` ([elt ADR 0060](../../elt/docs/adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). SQLite tells which ones: the view prepares its SQL on a read-only connection, with a TEMP table in the place of each view and table that the other datasets make in the same file, and an authorizer hears each name that SQLite resolves (`src/sqlite-reads.ts`). So the name of a CTE is not a read, a name in another case is, and a dataset of another file is not, whatever its name. A read through a stored view that the pipeline does not declare counts too. While a table that the SQL reads is not there, the view refreshes after the dataset that makes it.
+- elt cannot see that the view reads a dataset in the cases below. Put the dataset before the view in `derived` there. Else the view can refresh first, and a computed dataset that reads the view can keep rows of an earlier refresh.
+  - A CTE that has the name of another dataset reads `main.<name>`.
+  - The SQL reads no column of the view `main.<name>`, as `SELECT count(*) FROM main.<name>`.
+  - A column has its schema and the table does not, as `SELECT main.<name>.id FROM <name>`.
+  - A stored view that the pipeline does not declare has a CTE with the name of a dataset, or reads no column of a `View`.
+  - The host replaces a stored view that the pipeline does not declare while the process runs.
+- A CTE with the name of a dataset, of which the SQL reads no column, counts as a read of that dataset. A list in a right order still refreshes in a right order.
 - The view appears when its query compiles. Thus a reader never finds a view that fails.
 - While the SQL reads a raw table or a reader view that a copy of the pipeline has not made yet, the view waits. It appears at the refresh after that copy loads.
-- While the SQL reads a view that comes before it in `derived` and that still waits, or a table or view of a computed dataset that still waits (`<name>`, `raw_<name>` and those of its parts), the view waits too, as dbt skips a model whose upstream model was skipped. Both appear at the refresh after the copy loads.
-- While a view waits, the file has no view of its name: the refresh drops the view that an earlier declaration made, as dbt drops a model's relation. Thus a view after it that reads it waits too, and never reads the columns of the old declaration.
+- While the SQL reads a view of `derived` that still waits, or a table or view of a computed dataset that still waits (`<name>`, `raw_<name>` and those of its parts), the view waits too, as dbt skips a model whose upstream model was skipped. Both appear at the refresh after the copy loads.
+- While a view waits, the file has no view of its name: the refresh drops the view that an earlier declaration made, as dbt drops a model's relation. Thus a view that reads it waits too, and never reads the columns of the old declaration.
 - Any other error of the query, for example a misspelled table, is a dataset failure. It fails the run with the error of SQLite.
 - The columns must be the same as the columns that the query gives, and the catalog lists them with their descriptions.
-- A view that comes after a computed dataset in `derived` can read the view of that dataset.
+- The SQL can read the view of a computed dataset.
 - A refresh that changes nothing does not change the schema of the SQLite file.
 
 ## Declare a computed dataset
@@ -430,7 +438,7 @@ const text = new ComputedDataset({
 
 `documents` is the target of a copy, and `from` can name more than one. The rule reads each row that those copies loaded. See [Write a rule](../../elt/README.md#write-a-rule) in elt.
 
-`from` can also name a `View` that comes before the computed dataset in `derived`. Then the rule reads each row that the view gives, as a dbt model reads the model that it refs. For example, a view keeps the latest version of each record, and the computed dataset reads only those rows. While the view waits for its tables, the computed dataset waits too, and keeps the output rows that it made.
+`from` can also name a `View`, which refreshes before the computed dataset. Then the rule reads each row that the view gives, as a dbt model reads the model that it refs. For example, a view keeps the latest version of each record, and the computed dataset reads only those rows. While the view waits for its tables, the computed dataset waits too, and keeps the output rows that it made.
 
 A computed dataset keeps one output row for each key, in the table `raw_<name>`. Readers query the view `<name>`:
 
@@ -491,9 +499,10 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - `new SQLiteDerivedStatus(database, dataset, kind, clock)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quoteIdentifier(name)` of `@zukhruf/sql/sqlite` quotes a name for SQL, as elt-sqlite quotes its own: in double quotes, with each double quote inside doubled. A name that holds a NUL throws a `RangeError`, as SQLite ends the SQL text at a NUL.
+- `sameFile(destination, into)` tells whether a destination writes the file of `into`. Use it to find the copies whose tables are in the file, and as `sameStore` of `knownReads`.
 - `sqliteFailureType(error)` gives the [failure type](../../elt/README.md#failure-types) of an error of a SQLite file as elt-sqlite gives it. A dataset that writes its own SQLite file classifies its errors with it.
 
-The `relations` of the kind name each table and view that it makes, for example the table and the FTS5 table of the keyword index. A `View` after it that reads one waits while it is missing.
+The `into` of the kind is the `SQLiteDestination` of its file. Its `relations` name each table and view that it makes there, for example the table and the FTS5 table of the keyword index. A `View` that reads one refreshes after the kind, and waits while the relation is missing.
 
 ## When something fails
 
@@ -594,6 +603,12 @@ class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
   });
 }
+
+// Whether destination writes the file of into.
+function sameFile(
+  destination: Destinations<SQLiteTable>[Engine],
+  into: SQLiteDestination,
+): boolean;
 
 class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
   constructor(options?: { readonly soleWriter?: boolean });
@@ -732,7 +747,9 @@ src/
   view.ts                    View: a view that SQLite computes on each read
   computed-dataset.ts        ComputedDataset: one output row for each key
   sqlite-views.ts            publishSQLiteViews: makes described views and checks their columns
+  sqlite-reads.ts            directReads: the relations that a query reads; standIn: the TEMP table of one
   view.test.ts               the tests of View
+  derived-order.test.ts      the tests of the order of the refreshes
   computed-dataset.test.ts   the tests of ComputedDataset, and of the refreshes of a run and a watch
   computed-as-of.test.ts     the tests of the commits, the positions and the history of a refresh
 ```

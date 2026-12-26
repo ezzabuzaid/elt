@@ -15,6 +15,7 @@ import {
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
+  type Reads,
   type RefreshTrigger,
   type Rule,
   type RuleColumns,
@@ -22,6 +23,7 @@ import {
   type TableOutputRow,
   TableRule,
   computedColumns,
+  knownReads,
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
@@ -31,7 +33,7 @@ import {
 import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteChangeLog } from './sqlite-change-log.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
-import { SQLiteDestination } from './sqlite-destination.ts';
+import { SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, rawTable } from './sqlite-identifiers.ts';
 import { SQLiteLoad } from './sqlite-loads.ts';
@@ -86,7 +88,7 @@ type TableInput = {
 // 0013), and keeps its position in the checkpoint store of its file.
 export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   readonly name: string;
-  readonly #into: SQLiteDestination;
+  readonly into: SQLiteDestination;
   readonly #description: string;
   readonly #from: readonly (SQLiteTable | View)[];
   readonly #compute:
@@ -134,7 +136,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   }) {
     super();
     this.name = name;
-    this.#into = into;
+    this.into = into;
     this.#description = description;
     this.#from = Object.freeze([...from]);
     this.#compute =
@@ -220,7 +222,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     // Refuses a table that no copy loads.
     this.#inputRelations(copies);
     const made = copies
-      .filter(({ connection }) => this.#same(connection.destination))
+      .filter(({ connection }) => sameFile(connection.destination, this.into))
       .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
     for (const name of this.relations)
@@ -230,8 +232,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         );
   }
 
+  // The views of from; a copy makes each table of it.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SQLiteTable>[];
+  }): Promise<Reads<SQLiteTable>> {
+    return knownReads({
+      inputs: this.#from.filter((target) => target instanceof View),
+      among,
+      sameStore: sameFile,
+      key: (name) => identifiers.key(name),
+    });
+  }
+
   override failureType(error: unknown): FailureType {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh({
@@ -248,9 +264,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     // Open from the start, so it closes a refresh that a process ended; with
     // no commit it is no span, and leaves the positions as they are.
     using load = SQLiteLoad.open(
-      this.#into.path,
+      this.into.path,
       { dataset: this.name },
-      { clock, retention: this.#into.retention },
+      { clock, retention: this.into.retention },
     );
     const status = new SQLiteDerivedStatus(
       load.database,
@@ -659,12 +675,5 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     return destination instanceof SQLiteDestination
       ? destination.path
       : undefined;
-  }
-
-  #same(destination: unknown): boolean {
-    return (
-      destination instanceof SQLiteDestination &&
-      destination.path === this.#into.path
-    );
   }
 }

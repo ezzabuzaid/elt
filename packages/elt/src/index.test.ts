@@ -52,6 +52,7 @@ import {
   Pipeline,
   PipelineError,
   type ReadMessage,
+  type Reads,
   type RecordedPass,
   type RefreshTrigger,
   type ResumedPartition,
@@ -4069,7 +4070,11 @@ test('under a watch, a dataset that fails while the watch waits for a change is 
   const refused = new Error('the store refused the derived SQL');
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4137,7 +4142,11 @@ test('a stop that ends a refresh is no dataset failure: a watch yields none and 
   // does, and then throws the reason; a refresh for a commit ends at once.
   class Reading extends DerivedDataset<NamedTarget> {
     readonly name = 'reading';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4189,11 +4198,486 @@ test('a stop that ends a refresh is no dataset failure: a watch yields none and 
   );
 });
 
+void test.each(
+  [
+    ['the reason of the stop', (reason: unknown) => reason],
+    // As a timer of node:timers/promises, which rejects with an AbortError.
+    [
+      'an error of its own',
+      (cause: unknown) => new Error('the wait ended', { cause }),
+    ],
+  ] as const,
+  ([rejection, rejected]) =>
+    test(`a stop while a dataset tells what it reads is no dataset failure, also when the dataset rejects with ${rejection}: the run resolves as its passes did`, async (t) => {
+      // It asks its store what it reads until its signal aborts.
+      class Asking extends DerivedDataset<NamedTarget> {
+        readonly name = 'asking';
+        readonly into = new DrainingDestination();
+        readonly relations: readonly string[] = [];
+        readonly started = new Latch();
+        override async reads({
+          signal,
+        }: {
+          readonly signal?: AbortSignal;
+        }): Promise<Reads<NamedTarget>> {
+          this.started.open();
+          return untilAborted(new Promise<never>(() => {}), signal).catch(
+            (error: unknown) => {
+              throw rejected(error);
+            },
+          );
+        }
+        override failureType(): FailureType {
+          return 'system';
+        }
+        override async refresh(): Promise<void> {
+          assert.fail('a dataset that never told what it reads refreshed');
+        }
+      }
+      const asking = new Asking();
+      const pipeline = new Pipeline({
+        clock: globalThis,
+        history: new MemoryHistory(),
+        connections: [leftOnly('asking', new ContextSource())],
+        derived: [asking],
+        admission: new SemaphoreSlim(1),
+      });
+      const stopped = new AbortController();
+
+      const run = pipeline.run({ signal: stopped.signal });
+      await untilAborted(asking.started.wait(), t.signal);
+      stopped.abort();
+
+      assert.deepEqual(
+        (await run).map(({ count }) => count),
+        [1],
+      );
+    }),
+);
+
+test('an error that a dataset throws while it tells what it reads rejects the run as itself', async () => {
+  const broken = new Error('reads has a bug');
+  class Broken extends DerivedDataset<NamedTarget> {
+    readonly name = 'broken';
+    readonly into = new DrainingDestination();
+    readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      throw broken;
+    }
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh(): Promise<void> {
+      assert.fail('a dataset that never told what it reads refreshed');
+    }
+  }
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('test', new ContextSource())],
+    derived: [new Broken()],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), (error) => error === broken);
+});
+
+// A dataset that answers what it reads with reads, and notes each refresh.
+class Told extends DerivedDataset<NamedTarget> {
+  readonly name: string;
+  readonly into = new DrainingDestination();
+  readonly relations: readonly string[] = [];
+  readonly #refreshed: string[];
+  readonly #reads: () => Reads<NamedTarget>;
+  constructor(
+    name: string,
+    refreshed: string[],
+    reads: () => Reads<NamedTarget>,
+  ) {
+    super();
+    this.name = name;
+    this.#refreshed = refreshed;
+    this.#reads = reads;
+  }
+  override async reads(): Promise<Reads<NamedTarget>> {
+    return this.#reads();
+  }
+  override failureType(): FailureType {
+    return 'system';
+  }
+  override async refresh(): Promise<void> {
+    this.#refreshed.push(this.name);
+  }
+}
+
+test('a dataset that cannot tell what it reads is asked again once no other one is ready, and refreshes after the ones it then tells', async () => {
+  const refreshed: string[] = [];
+  let asked = 0;
+  const base = new Told('base', refreshed, () => ({
+    kind: 'known',
+    datasets: [],
+  }));
+  const middle = new Told('middle', refreshed, () => ({
+    kind: 'known',
+    datasets: [base],
+  }));
+  const top = new Told('top', refreshed, () => ({
+    kind: 'known',
+    datasets: [middle],
+  }));
+  // As a view over a column that the refresh of middle makes.
+  const last = new Told('last', refreshed, () => {
+    asked += 1;
+    return refreshed.includes('middle')
+      ? { kind: 'known', datasets: [top] }
+      : { kind: 'unknown' };
+  });
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('told', new ContextSource())],
+    derived: [last, top, middle, base],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  assert.deepEqual(refreshed.slice(0, 4), ['base', 'middle', 'top', 'last']);
+  // At the start of the first refresh, and once no other dataset is ready.
+  assert.equal(asked, 2);
+});
+
+test('datasets that never can tell what they read are asked again once each, after the ready ones refreshed', async () => {
+  const refreshed: string[] = [];
+  let questions = 0;
+  // As views over a column that no refresh makes.
+  const never = Array.from(
+    { length: 5 },
+    (_, index) =>
+      new Told(`never-${index}`, refreshed, () => {
+        questions += 1;
+        return { kind: 'unknown' };
+      }),
+  );
+  const ready = new Told('ready', refreshed, () => ({
+    kind: 'known',
+    datasets: [],
+  }));
+  const last = new Told('last', refreshed, () => ({
+    kind: 'known',
+    datasets: never,
+  }));
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('told', new ContextSource())],
+    derived: [...never, ready, last],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  const refreshes = refreshed.filter((name) => name === 'last').length;
+  assert.deepEqual(refreshed.slice(0, 7), [
+    'ready',
+    ...never.map(({ name }) => name),
+    'last',
+  ]);
+  // Twice in each refresh: at its start, and before its own refresh.
+  assert.equal(questions, refreshes * 10);
+});
+
+// Numbers below a bound, the same ones for the same seed: a linear congruential
+// generator.
+function seeded(seed: number): (below: number) => number {
+  let state = seed;
+  return (below) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * below);
+  };
+}
+
+// Runs a pipeline over a random graph and checks that each refresh takes each
+// dataset once, after the ones that it really reads. right is a right order,
+// since a dataset really reads only ones before it. Some datasets tell one
+// read at a time, as a view does while a relation is not there. Every one
+// also tells the links that tooMany gives, which can make circles, except the
+// ones of which never is true: those never can tell.
+async function refreshesAfterReads(
+  seed: number,
+  {
+    tooMany,
+    never,
+    listed,
+  }: {
+    tooMany: (
+      right: readonly Told[],
+      pick: (below: number) => number,
+    ) => Told[];
+    never: (pick: (below: number) => number) => boolean;
+    listed: (right: readonly Told[], pick: (below: number) => number) => Told[];
+  },
+): Promise<void> {
+  const pick = seeded(seed);
+  const refreshed: string[] = [];
+  const right: Told[] = [];
+  const really = new Map<string, readonly Told[]>();
+  const wrongly = new Map<string, readonly Told[]>();
+  const size = 1 + pick(8);
+  for (let index = 0; index < size; index += 1) {
+    const name = `d${index}`;
+    const real = right.filter(() => pick(3) === 0);
+    const late = pick(3) === 0;
+    const silent = never(pick);
+    really.set(name, real);
+    right.push(
+      new Told(name, refreshed, () => {
+        if (silent) return { kind: 'unknown' };
+        const maker = late
+          ? real.find((read) => !refreshed.includes(read.name))
+          : undefined;
+        return maker === undefined
+          ? {
+              kind: 'known',
+              datasets: [...real, ...(wrongly.get(name) ?? [])],
+            }
+          : { kind: 'missing', maker };
+      }),
+    );
+  }
+  for (const { name } of right) wrongly.set(name, tooMany(right, pick));
+  const derived = listed(right, pick);
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('told', new ContextSource())],
+    derived,
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  const shown = `seed ${seed}: listed ${derived.map(({ name }) => name).join(' ')}, refreshed ${refreshed.join(' ')}`;
+  assert.ok(refreshed.length > 0, shown);
+  for (let start = 0; start < refreshed.length; start += size) {
+    const order = refreshed.slice(start, start + size);
+    assert.deepEqual(
+      order.toSorted(),
+      right.map(({ name }) => name),
+      shown,
+    );
+    for (const [index, name] of order.entries())
+      for (const read of really.get(name) ?? [])
+        assert.ok(
+          order.indexOf(read.name) < index,
+          `${shown}: ${name} really reads ${read.name}`,
+        );
+  }
+}
+
+test('a list in a right order refreshes no dataset before one that it really reads, whatever links too many the datasets tell, circles among them, and whichever of them never can tell', async () => {
+  for (let seed = 0; seed < 500; seed += 1)
+    await refreshesAfterReads(seed, {
+      tooMany: (right, pick) => right.filter(() => pick(4) === 0),
+      never: (pick) => pick(4) === 0,
+      listed: (right) => [...right],
+    });
+});
+
+test('datasets that tell exactly what they read refresh each after the ones it reads, in whatever order the list gives them', async () => {
+  for (let seed = 0; seed < 500; seed += 1)
+    await refreshesAfterReads(seed, {
+      tooMany: () => [],
+      never: () => false,
+      listed: (right, pick) =>
+        right
+          .map((dataset) => ({ dataset, at: pick(1_000_000) }))
+          .toSorted((one, other) => one.at - other.at)
+          .map(({ dataset }) => dataset),
+    });
+});
+
+void test.each(
+  [
+    // Each reads a table that nothing loads.
+    [
+      'that all miss a relation that no dataset makes',
+      (told: (name: string, reads: () => Reads<NamedTarget>) => Told) =>
+        Array.from({ length: 40 }, (_, index) =>
+          told(`missing-${index}`, () => ({
+            kind: 'missing',
+            maker: undefined,
+          })),
+        ),
+      [40, 40],
+    ],
+    // Each but the first is asked again before it refreshes.
+    [
+      'that all cannot tell',
+      (told) =>
+        Array.from({ length: 40 }, (_, index) =>
+          told(`never-${index}`, () => ({ kind: 'unknown' })),
+        ),
+      [79, 79],
+    ],
+    // The 20 readers are asked only in the first order.
+    [
+      'of which every other one cannot tell and the next one reads it',
+      (told) =>
+        Array.from({ length: 20 }, (_, index) => {
+          const never = told(`never-${index}`, () => ({ kind: 'unknown' }));
+          return [
+            never,
+            told(`reader-${index}`, () => ({
+              kind: 'known',
+              datasets: [never],
+            })),
+          ];
+        }).flat(),
+      [59, 39],
+    ],
+    [
+      'of which one cannot tell and the others read each the next one',
+      (told) => {
+        const chain: Told[] = [];
+        for (let index = 0; index < 39; index += 1) {
+          const datasets = chain.slice(0, 1);
+          chain.unshift(
+            told(`link-${index}`, () => ({ kind: 'known', datasets })),
+          );
+        }
+        return [told('never', () => ({ kind: 'unknown' })), ...chain];
+      },
+      [41, 2],
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    (
+      told: (name: string, reads: () => Reads<NamedTarget>) => Told,
+    ) => readonly Told[],
+    readonly [number, number],
+  ])[],
+  ([shape, make, expected]) =>
+    test(`the questions of an order grow with the datasets and not with their square: 40 ${shape}`, async () => {
+      const refreshed: string[] = [];
+      // The questions of each order, which ends once all have refreshed.
+      const questions = [0, 0];
+      const derived = make(
+        (name, reads) =>
+          new Told(name, refreshed, () => {
+            const order = Math.floor(refreshed.length / 40);
+            questions[order] = (questions[order] ?? 0) + 1;
+            return reads();
+          }),
+      );
+
+      await new Pipeline({
+        clock: globalThis,
+        history: new MemoryHistory(),
+        connections: [leftOnly('told', new ContextSource())],
+        derived,
+        admission: new SemaphoreSlim(1),
+      }).run();
+
+      assert.equal(refreshed.length, 80);
+      assert.deepEqual(questions, expected);
+    }),
+);
+
+test('a refresh for a commit passes over a dataset that failed, and still refreshes the one that reads it, listed before it', async (t) => {
+  const refreshed: string[] = [];
+  class Refused extends DerivedDataset<NamedTarget> {
+    readonly name = 'refused';
+    readonly into = new DrainingDestination();
+    readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh(): Promise<void> {
+      refreshed.push(this.name);
+      throw new Error('the store refused the derived SQL');
+    }
+  }
+  const refused = new Refused();
+  class Reader extends DerivedDataset<NamedTarget> {
+    readonly name = 'reader';
+    readonly into = new DrainingDestination();
+    readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [refused] };
+    }
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh(): Promise<void> {
+      refreshed.push(this.name);
+    }
+  }
+  // Two commits, each held until the refresh that it asked for reached the
+  // reader.
+  class Committing extends ContextSource {
+    protected override async *extract(
+      configuration: CopyConfiguration,
+    ): AsyncIterable<SourceMessage> {
+      const stream = configuration.stream.name;
+      for (const at of [1, 2]) {
+        yield record(stream, `${stream}-${at}`);
+        yield checkpoint(stream, at);
+        await waitFor(
+          () =>
+            assert.ok(
+              refreshed.filter((name) => name === 'reader').length >= at,
+            ),
+          { signal: t.signal, interval: 1 },
+        );
+      }
+    }
+  }
+  const source = new Committing();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [
+      new Connection({
+        name: 'committing',
+        source,
+        destination: new DrainingDestination(),
+        steps: [
+          new Copy(source.left, new NamedTarget('left'), {
+            id: 'left',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append',
+          }),
+        ],
+      }),
+    ],
+    derived: [new Reader(), refused],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), {
+    name: 'DerivedDatasetError',
+    dataset: 'refused',
+  });
+
+  assert.deepEqual(refreshed, [
+    'refused',
+    'reader',
+    'reader',
+    'refused',
+    'reader',
+  ]);
+});
+
 test('under a watch, a dataset that keeps failing is tried again by the refresh after the pass, not at each commit, and is yielded once', async (t) => {
   const tries: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4208,7 +4692,11 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
   }
   class After extends DerivedDataset<NamedTarget> {
     readonly name = 'after';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4281,7 +4769,11 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   const refreshed: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4292,7 +4784,11 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   }
   class After extends DerivedDataset<NamedTarget> {
     readonly name = 'after';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4340,7 +4836,11 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
   const broken = new Error('failureType has a bug');
   class Misclassifying extends DerivedDataset<NamedTarget> {
     readonly name = 'misclassifying';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       throw broken;
     }
@@ -4758,7 +5258,11 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
   const tries: string[] = [];
   class Dropped extends DerivedDataset<NamedTarget> {
     readonly name = 'dropped';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'transient';
     }
@@ -4776,7 +5280,11 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
   }
   class Long extends DerivedDataset<NamedTarget> {
     readonly name = 'long';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }
@@ -4822,7 +5330,11 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
   const events: string[] = [];
   class Held extends DerivedDataset<NamedTarget> {
     readonly name = 'held';
+    readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
     override failureType(): FailureType {
       return 'system';
     }

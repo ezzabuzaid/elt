@@ -1,6 +1,9 @@
+import type { Engine } from '@zukhruf/checkpoint';
+
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import type { ConfiguredCopy, ConnectionCopy } from './configured-copy.ts';
+import type { Destinations } from './destination.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -25,15 +28,22 @@ export type DatasetFailure = {
 
 // A dataset's own failure, such as SQL its store refuses, named for whoever
 // reads it in a log: the cause alone, such as "no such column: x", does not say
-// which dataset of the pipeline failed.
+// which dataset of the pipeline failed. circle names the datasets that read
+// each other, as far as their stores tell, when the pipeline had to refresh
+// this one before one that it reads.
 export class DerivedDatasetError extends Error {
   override name = 'DerivedDatasetError';
   readonly dataset: string;
 
-  constructor(dataset: string, cause: unknown) {
-    super(`Derived dataset ${dataset} failed: ${errorMessage(cause)}`, {
-      cause,
-    });
+  constructor(
+    dataset: string,
+    cause: unknown,
+    circle: readonly string[] | undefined,
+  ) {
+    super(
+      `Derived dataset ${dataset} failed: ${errorMessage(cause)}${circle === undefined ? '' : `. The datasets read each other in a circle: ${circle.join(' -> ')}`}`,
+      { cause },
+    );
     this.dataset = dataset;
   }
 }
@@ -57,6 +67,58 @@ export class DerivedDatasetsError extends AggregateError {
   }
 }
 
+// The derived datasets that a dataset reads, as its store can tell now:
+// - known: all of them.
+// - missing: a relation that it reads is not there yet, which maker makes, or
+//   no dataset that the store knows of when maker is undefined.
+// - unknown: the store gives no hint, such as while a column that it reads is
+//   not there yet or while the store cannot be reached.
+export type Reads<Target extends DestinationTarget> =
+  | {
+      readonly kind: 'known';
+      readonly datasets: readonly DerivedDataset<Target>[];
+    }
+  | {
+      readonly kind: 'missing';
+      readonly maker: DerivedDataset<Target> | undefined;
+    }
+  | { readonly kind: 'unknown' };
+
+// The answer of a dataset that knows its inputs, each some relations in the
+// store that into writes, as a View is one: the datasets of among that make
+// one of them. sameStore tells whether a dataset writes the store of an input,
+// and key gives the form that two names share when the store takes them for
+// one, as Identifiers.key does.
+export function knownReads<Target extends DestinationTarget, Into>({
+  inputs,
+  among,
+  sameStore,
+  key,
+}: {
+  readonly inputs: readonly {
+    readonly into: Into;
+    readonly relations: readonly string[];
+  }[];
+  readonly among: readonly DerivedDataset<Target>[];
+  readonly sameStore: (
+    destination: Destinations<Target>[Engine],
+    into: Into,
+  ) => boolean;
+  readonly key: (name: string) => string;
+}): Reads<Target> {
+  return {
+    kind: 'known',
+    datasets: among.filter((dataset) => {
+      const made = new Set(dataset.relations.map((name) => key(name)));
+      return inputs.some(
+        ({ into, relations }) =>
+          sameStore(dataset.into, into) &&
+          relations.some((name) => made.has(key(name))),
+      );
+    }),
+  };
+}
+
 // Data a pipeline keeps in step with what its copies load, and can always
 // rebuild from it (Kleppmann's derived data; Estuary's derivations), such as a
 // view over loaded tables or the text of the files a copy stored. Each kind
@@ -66,11 +128,15 @@ export class DerivedDatasetsError extends AggregateError {
 export abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
 
-  // Each relation that a refresh makes for readers and for the datasets after
-  // it, as its store names it, with its schema where the store has schemas; a
-  // View after the dataset waits while one that it reads is not there. Empty
-  // for a dataset that makes none.
+  // Each relation that a refresh makes for readers and for the datasets that
+  // read it, as its store names it, with its schema where the store has
+  // schemas; a View that reads one waits while it is not there. Empty for a
+  // dataset that makes none.
   abstract readonly relations: readonly string[];
+
+  // The destination that a refresh writes, whose store holds the relations: a
+  // relation is a name in a store, so two datasets can each make a notes.
+  abstract readonly into: Destinations<Target>[Engine];
 
   // Refuses, without I/O, a declaration that the pipeline's copies cannot
   // feed. copies holds each copy that the pipeline declares, and configured
@@ -81,6 +147,22 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
     readonly configured: readonly ConfiguredCopy<Target>[];
   }): void {}
 
+  // The datasets of among whose relations this one reads, so the pipeline
+  // refreshes it after them (ADR 0060). among holds each dataset that the
+  // pipeline refreshes, this one and each member of a composite too. A dataset
+  // of among makes a relation that this one reads when it writes the store
+  // that this one reads and the name is the same there, both as that store
+  // tells. A dataset too many costs no right order, and one too few leaves the
+  // order to the list. The pipeline keeps a known answer. It asks again after
+  // a missing one once the maker refreshed, and after an unknown one before it
+  // refreshes the dataset, if another one refreshed since. A failure of the
+  // store is unknown too: the refresh meets it and fails the dataset alone,
+  // while an error that reads throws stops the run or the watch.
+  abstract reads(options: {
+    readonly among: readonly DerivedDataset<Target>[];
+    readonly signal?: AbortSignal;
+  }): Promise<Reads<Target>>;
+
   // Brings the data in step with what the copies committed; safe to repeat.
   // A failure here is the dataset's own, such as SQL its store refuses, which
   // the dataset records as failed in its derived status; a rule that fails on
@@ -88,8 +170,8 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
   // copies holds each copy that the pipeline declares, in declared order,
   // also one that this run could not configure: its table keeps what earlier
   // runs loaded, or is not there yet.
-  // earlier holds the derived datasets that this refresh follows, in their
-  // declared order, so a dataset that reads one of them can tell an input
+  // earlier holds the derived datasets that this refresh follows, in the
+  // order they refreshed in, so a dataset that reads one of them can tell an input
   // that is still waiting from one the pipeline never makes. trigger says why
   // the pipeline refreshes. clock is the pipeline's, which tells the time
   // of each change the refresh makes.

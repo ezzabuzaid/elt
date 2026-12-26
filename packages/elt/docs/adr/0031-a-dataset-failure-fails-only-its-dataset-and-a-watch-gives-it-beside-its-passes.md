@@ -1,5 +1,7 @@
 # A dataset failure fails only its dataset, and a watch gives it beside its passes
 
+Superseded in part on 2026-12-26 (#9248) for the order of the refreshes. Each derived dataset refreshes after the ones that it reads, and the order of the list decides only between datasets that are ready. elt knows which dataset reads which, so a view that reads a view declared after it does not fail its first refresh ([ADR 0060](./0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)).
+
 Superseded in part on 2026-12-09 (#7647) by [ADR 0042](./0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): "An error that the sync history could not record stops every connection" now holds only for a `config` failure of the history. A `system` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it.
 
 Updated 2026-12-09 by [ADR 0043](./0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md) (#3187): a dataset that failed for a `transient` reason, such as a warehouse it could not reach, is tried again once its retry is due, by a commit refresh too and also while no pass comes, so it is no longer tried only once a pass. A dataset that failed for another reason still waits for the refresh after the next pass. `run()` settles only once the retries of a transient dataset failure ended.

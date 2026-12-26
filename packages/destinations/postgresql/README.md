@@ -530,10 +530,11 @@ See [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declare
 A package can declare its own kind of derived dataset for a Postgres database, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-postgresql gives it the parts that its own kinds use:
 
 - `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
+- `sameDatabase(destination, into)` tells whether a destination loads into the database of `into`: the same connection URL. Two URLs of one database, such as those of two users, count as two databases. Use it to find the copies whose tables are in the database, and as `sameStore` of `knownReads`.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
-The `relations` of the kind name each relation that it makes, with its schema and without quotes, for example `_warehouse.raw_docs_keywords`. A `View` after it that reads one waits while it is missing.
+The `into` of the kind is the `PostgresDestination` of its database. Its `relations` name each relation that it makes there, with its schema and without quotes, for example `_warehouse.raw_docs_keywords`. A `View` after it that reads one waits while it is missing.
 
 ## Sync history
 
@@ -777,6 +778,10 @@ class PostgresDerivedStatus extends DerivedStatus {
   );
   // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?)
 }
+function sameDatabase(
+  destination: Destinations<PostgresTable>[Engine],
+  into: PostgresDestination,
+): boolean; // the same connection URL
 function rawTable(name: string): string; // raw_<name>, under the naming rule
 const marts = 'marts';
 const warehouseSchema = '_warehouse';

@@ -14,6 +14,7 @@ import {
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
+  type Reads,
   type RefreshTrigger,
   type Rule,
   type RuleColumns,
@@ -21,6 +22,7 @@ import {
   type TableOutputRow,
   TableRule,
   computedColumns,
+  knownReads,
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
@@ -33,7 +35,7 @@ import { TargetComments } from './postgres-comments.ts';
 import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
-import { PostgresDestination } from './postgres-destination.ts';
+import { PostgresDestination, sameDatabase } from './postgres-destination.ts';
 import { storedColumns } from './postgres-fit.ts';
 import { TargetHistory, rowHash } from './postgres-history.ts';
 import { identifiers, rawTable } from './postgres-identifiers.ts';
@@ -306,6 +308,20 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         throw new TypeError(
           `Computed dataset ${this.name} needs ${relation}, which a copy of the pipeline makes`,
         );
+  }
+
+  // The views of from; a copy makes each table of it.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<PostgresTable>[];
+  }): Promise<Reads<PostgresTable>> {
+    return knownReads({
+      inputs: this.#from.filter((target) => target instanceof View),
+      among,
+      sameStore: sameDatabase,
+      key: (name) => identifiers.key(name),
+    });
   }
 
   override failureType(error: unknown): FailureType {

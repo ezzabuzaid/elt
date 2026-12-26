@@ -9,10 +9,11 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteDestination,
+  type SQLiteDestination,
   SQLiteTable,
   View,
   rawTable,
+  sameFile,
 } from '@eltjs/elt-sqlite';
 import { Embedding } from '@eltjs/embedding';
 
@@ -326,11 +327,8 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
     refuseUndeclaredColumns({
       vectorizer: this.name,
       from,
-      copies: copiesInto(
-        copies,
-        (destination) =>
-          destination instanceof SQLiteDestination &&
-          destination.path === this.into.path,
+      copies: copiesInto(copies, (destination) =>
+        sameFile(destination, this.into),
       ),
       destination: this.into.path,
       configured,

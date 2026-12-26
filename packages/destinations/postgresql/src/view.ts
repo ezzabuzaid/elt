@@ -5,12 +5,16 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
   refreshView,
 } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
-import { PostgresDestination } from './postgres-destination.ts';
+import {
+  type PostgresDestination,
+  sameDatabase,
+} from './postgres-destination.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSession, Stopping } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -72,6 +76,12 @@ export class View extends DerivedDataset<PostgresTable> {
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
       );
+  }
+
+  // The database does not tell yet (#9248 step 2b), so the views keep their
+  // declared order among each other.
+  override async reads(): Promise<Reads<PostgresTable>> {
+    return { kind: 'unknown' };
   }
 
   override failureType(error: unknown): FailureType {
@@ -144,7 +154,7 @@ export function made(
 ): Set<string> {
   return new Set(
     copies.flatMap(({ connection: { destination }, copy: { to } }) =>
-      destination instanceof PostgresDestination && destination.url === into.url
+      sameDatabase(destination, into)
         ? [`${marts}.${to.name}`, `${warehouse}.${to.raw}`]
         : [],
     ),

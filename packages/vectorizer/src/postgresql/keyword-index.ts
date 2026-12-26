@@ -8,14 +8,17 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
+  type Reads,
+  knownReads,
 } from '@eltjs/elt';
 import {
   PostgresDerivedStatus,
-  PostgresDestination,
+  type PostgresDestination,
   type PostgresTable,
   inWarehouse,
   postgresSession,
   rawTable,
+  sameDatabase,
   warehouse,
   warehouseSchema,
 } from '@eltjs/elt-postgresql';
@@ -38,7 +41,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
   readonly name: string;
   // The table of the index, which the passages view reads.
   readonly qualifiedName: string;
-  readonly #into: PostgresDestination;
+  readonly into: PostgresDestination;
   readonly #table: string;
   readonly #parts: string;
   readonly #partsTable: string;
@@ -62,7 +65,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
   }) {
     super();
     this.name = name;
-    this.#into = into;
+    this.into = into;
     const raw = rawTable(name);
     this.#table = raw;
     this.qualifiedName = `${warehouseSchema}.${raw}`;
@@ -86,11 +89,8 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
   }: {
     readonly copies: readonly ConnectionCopy<PostgresTable>[];
   }): void {
-    const made = copiesInto(
-      copies,
-      (destination) =>
-        destination instanceof PostgresDestination &&
-        destination.url === this.#into.url,
+    const made = copiesInto(copies, (destination) =>
+      sameDatabase(destination, this.into),
     ).map(({ copy: { to } }) => to.raw);
     if (made.includes(this.#table))
       throw new TypeError(
@@ -98,8 +98,21 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       );
   }
 
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<PostgresTable>[];
+  }): Promise<Reads<PostgresTable>> {
+    return knownReads({
+      inputs: [{ into: this.into, relations: [this.#partsTable] }],
+      among,
+      sameStore: sameDatabase,
+      key: (name) => name,
+    });
+  }
+
   override failureType(error: unknown): FailureType {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh({
@@ -110,7 +123,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     readonly signal?: AbortSignal;
   }): Promise<void> {
     await using stack = new AsyncDisposableStack();
-    const sql = postgres(this.#into.url, {
+    const sql = postgres(this.into.url, {
       max: 1,
       onnotice: () => {},
       connection: { application_name: 'elt-derived' },

@@ -17,6 +17,7 @@ import {
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
+  type Reads,
   type RefreshTrigger,
   type Rule,
   type RuleColumns,
@@ -24,6 +25,7 @@ import {
   type TableOutputRow,
   TableRule,
   computedColumns,
+  knownReads,
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
@@ -316,6 +318,20 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         throw new TypeError(
           `Computed dataset ${this.name} needs ${relation}, which a copy of the pipeline makes`,
         );
+  }
+
+  // The views of from; a copy makes each table of it.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SqlServerTable>[];
+  }): Promise<Reads<SqlServerTable>> {
+    return knownReads({
+      inputs: this.#from.filter((target) => target instanceof View),
+      among,
+      sameStore: sameDatabase,
+      key: (name) => identifiers.key(name),
+    });
   }
 
   override failureType(error: unknown): FailureType {

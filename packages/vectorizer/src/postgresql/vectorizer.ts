@@ -10,7 +10,7 @@ import {
 import {
   ComputedDataset,
   type Hnsw,
-  PostgresDestination,
+  type PostgresDestination,
   type PostgresIndex,
   PostgresTable,
   View,
@@ -19,6 +19,7 @@ import {
   inWarehouse,
   marts,
   rawTable,
+  sameDatabase,
 } from '@eltjs/elt-postgresql';
 import { Embedding } from '@eltjs/embedding';
 
@@ -355,11 +356,8 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
     refuseUndeclaredColumns({
       vectorizer: this.name,
       from,
-      copies: copiesInto(
-        copies,
-        (destination) =>
-          destination instanceof PostgresDestination &&
-          destination.url === this.into.url,
+      copies: copiesInto(copies, (destination) =>
+        sameDatabase(destination, this.into),
       ),
       destination: 'its database',
       configured,

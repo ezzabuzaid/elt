@@ -588,7 +588,7 @@ test('a view redeclared over a table its copy has not loaded yet leaves no view 
   );
 });
 
-test('a view that reads a view declared after it is published by the refresh after the passes, once the later view is there', async (t) => {
+test('a view that reads a view declared after it is published by the run that publishes the later view', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
@@ -623,9 +623,6 @@ test('a view that reads a view declared after it is published by the refresh aft
     admission: new SemaphoreSlim(1),
   });
 
-  // The refresh that the commit of the copy asks for fails record_load,
-  // since record_count is not there yet; the refresh after the pass tries it
-  // again once record_count is there.
   await pipeline.run();
 
   assert.deepEqual(

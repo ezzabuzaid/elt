@@ -6,13 +6,14 @@
 
 ## The steps
 
-1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the destination whose file holds its table, and the tables that it reads. Give in `relations` each relation that the refresh makes, as SQLite names it: a `View` after the dataset that reads one waits while it is not there.
+1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the tables that it reads, and `into`, the destination whose file holds its table. Give in `relations` each relation that the refresh makes, as SQLite names it: a `View` that reads one refreshes after the dataset, and waits while the relation is not there.
 2. In `validate({ copies, configured })`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes. `copies` holds every declared copy. Use `configured` only for a check that needs the schema of a stream.
-3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
-4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
-5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-6. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
-7. Declare the dataset in `derived` of the `Pipeline`.
+3. In `reads({ among })`, give the derived datasets that this one reads, so that the pipeline refreshes them first. `knownReads` finds them by the file and the names of the relations that the dataset reads. `sameFile` of elt-sqlite tells whether two destinations write one file.
+4. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.into.failureType(error)`.
+5. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
+6. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
+7. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
+8. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
 
@@ -36,12 +37,15 @@ import {
   IterableSource,
   Pipeline,
   type PipelineClock,
+  type Reads,
+  knownReads,
 } from '@eltjs/elt';
 import {
   SQLiteDerivedStatus,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  sameFile,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -50,7 +54,7 @@ import {
 // alone cannot split the text into words.
 class WordCounts extends DerivedDataset<SQLiteTable> {
   readonly name: string;
-  readonly #into: SQLiteDestination;
+  readonly into: SQLiteDestination;
   readonly #from: SQLiteTable;
 
   constructor(options: {
@@ -60,7 +64,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
   }) {
     super();
     this.name = options.name;
-    this.#into = options.into;
+    this.into = options.into;
     this.#from = options.from;
   }
 
@@ -74,11 +78,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
     readonly copies: readonly ConnectionCopy<SQLiteTable>[];
   }): void {
     const made = copies
-      .filter(
-        ({ connection: { destination } }) =>
-          destination instanceof SQLiteDestination &&
-          destination.path === this.#into.path,
-      )
+      .filter(({ connection }) => sameFile(connection.destination, this.into))
       .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
     if (made.includes(this.name.toLowerCase()))
@@ -87,8 +87,22 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       );
   }
 
+  // The dataset reads the table of a copy, which no derived dataset makes.
+  override async reads({
+    among,
+  }: {
+    readonly among: readonly DerivedDataset<SQLiteTable>[];
+  }): Promise<Reads<SQLiteTable>> {
+    return knownReads({
+      inputs: [{ into: this.into, relations: [this.#from.name] }],
+      among,
+      sameStore: sameFile,
+      key: (name) => name.toLowerCase(),
+    });
+  }
+
   override failureType(error: unknown) {
-    return this.#into.failureType(error);
+    return this.into.failureType(error);
   }
 
   override async refresh({
@@ -98,7 +112,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    using database = open(this.#into.path, { timeout: 30_000 });
+    using database = open(this.into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
       database,
       this.name,
@@ -304,6 +318,7 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 - **The refresh reads only what committed.** Each commit of a copy is one write transaction of the SQLite file ([Locks and commits](../../../destinations/sqlite/README.md#locks-and-commits) in elt-sqlite). The refresh opens its own connection, and SQLite shows that connection only committed rows. The `immediate` transaction takes the write lock before it reads, so no commit of a copy comes between the read of the notes and the write of the counts. A reader sees the counts of one refresh or of the next, never a part of one. The keyword index of [`@eltjs/vectorizer`](../../../vectorizer/src/sqlite/keyword-index.ts) does the same.
 - **The output is not one row for each key.** `refresh` gets no inputs and no keys from the pipeline. It reads all of the notes, and it decides which rows its own table has. The second run shows this: the note with `bank` is gone, so `bank` leaves the output and `the` is in one note only; `cheese` comes from the changed note.
 - **The dataset writes its own row of `derived_status`.** `SQLiteDerivedStatus` writes the row, with the kind `'computed'`, and readers see it in the view `derived_status`. `inputs` and `computed` are the counts that the refresh gives: 3 notes and 9 words, then 2 notes and 8 words.
+- **The pipeline owns the order.** It asks each dataset what it reads, and refreshes a dataset after the ones that it reads ([ADR 0060](../adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). `word_counts` reads the table of a copy only, so it follows no other dataset.
 - **`validate` refuses before the pipeline reads.** The third pipeline rejects with the `TypeError` of `validate`, and no copy runs.
 
 ## Things to know
