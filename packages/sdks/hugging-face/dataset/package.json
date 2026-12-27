@@ -37,12 +37,12 @@
   },
   "dependencies": {
     "@eltjs/sdk-parquet-files": "^0.12.0",
-    "@zukhruf/async": "^0.8.810",
-    "@zukhruf/fs": "^0.8.810",
-    "@zukhruf/hugging-face": "^0.8.810",
+    "@zukhruf/async": "^0.8.822",
+    "@zukhruf/fs": "^0.8.822",
+    "@zukhruf/hugging-face": "^0.8.822",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.810"
+    "@zukhruf/parameterized-test": "^0.8.822"
   }
 }

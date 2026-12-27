@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/instrumentation": "0.300.0",
     "@eltjs/elt": "*",
     "@eltjs/sdk-web-crawler": "*",
@@ -21,10 +21,10 @@
     "@opentelemetry/sdk-logs": "3.0.0",
     "@opentelemetry/sdk-metrics": "3.0.0",
     "@opentelemetry/sdk-trace": "3.0.0",
-    "@zukhruf/async": "^0.8.810",
-    "@zukhruf/fs": "^0.8.810",
-    "@zukhruf/net": "^0.8.810",
-    "@zukhruf/sqlite-open": "^0.8.810",
-    "@zukhruf/testing": "^0.8.810"
+    "@zukhruf/async": "^0.8.822",
+    "@zukhruf/fs": "^0.8.822",
+    "@zukhruf/net": "^0.8.822",
+    "@zukhruf/sqlite-open": "^0.8.822",
+    "@zukhruf/testing": "^0.8.822"
   }
 }

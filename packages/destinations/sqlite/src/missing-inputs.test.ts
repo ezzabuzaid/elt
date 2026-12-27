@@ -406,6 +406,37 @@ test('a first run whose source cannot describe its streams rejects with the Pipe
   );
 });
 
+test('a run whose copy and datasets both failed rejects with the failure of the datasets, whose message names the copy and its error first', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-missing-');
+  const destination = file(scratch.path);
+  const source = new Notes('notes', ['a']);
+  source.state = 'down';
+  const { connection } = loading(source, destination);
+  const over = (relation: string) =>
+    new View({
+      into: destination,
+      name: `over_${relation}`,
+      description: 'A view over a table that nothing makes.',
+      columns: { id: 'Note id.' },
+      sql: `SELECT id FROM ${relation}`,
+    });
+  const run = (...derived: readonly View[]) =>
+    loadingPipeline({ connections: [connection], derived }).run();
+  const copies =
+    'The following copies did not load completely: notes: the store is not there.';
+  const nowhere = 'Derived dataset over_nowhere failed: no such table: nowhere';
+
+  await assert.rejects(run(over('nowhere')), {
+    name: 'DerivedDatasetError',
+    dataset: 'over_nowhere',
+    message: `${copies} ${nowhere}`,
+  });
+  await assert.rejects(run(over('nowhere'), over('nobody')), {
+    name: 'DerivedDatasetsError',
+    message: `${copies} ${nowhere}; Derived dataset over_nobody failed: no such table: nobody`,
+  });
+});
+
 test('a computed dataset waits for a table in another SQLite file that no copy made yet', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-missing-');
   const bronze = file(scratch.path, 'bronze');

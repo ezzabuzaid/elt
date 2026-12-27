@@ -220,17 +220,19 @@ export class WatchError extends AggregateError {
   override name = 'WatchError';
 }
 
-// Throws the failure of one derived dataset as itself, and those of more
-// together.
-function rejectFailing([
-  first,
-  second,
-  ...rest
-]: readonly DerivedDatasetError[]): void {
+// Throws the failure of one derived dataset as a DerivedDatasetError, and
+// those of more together. copies is the text of the copies that failed in the
+// same run, which the message then starts with.
+function rejectFailing(
+  [first, second, ...rest]: readonly DerivedDatasetError[],
+  copies?: string,
+): void {
   if (first === undefined) return;
-  throw second === undefined
-    ? first
-    : new DerivedDatasetsError([first, second, ...rest]);
+  if (second !== undefined)
+    throw new DerivedDatasetsError([first, second, ...rest], copies);
+  if (copies === undefined) throw first;
+  const { dataset, cause, circle } = first;
+  throw new DerivedDatasetError(dataset, cause, circle, copies);
 }
 
 // The orchestrator. Connections are independent: each pass reads one
@@ -404,10 +406,11 @@ export class Pipeline<Target extends DestinationTarget> {
   // type, a transient one is tried again with a new discovery, and the run
   // rejects with a PipelineError. A copy whose stream the source does not
   // have fails alone, as config; the other copies read.
-  // Once signal aborts, each pass stops at its next message and is recorded as
-  // cancelled, and the run rejects with the signal's reason, as fetch does. A
-  // stop that comes after the passes ended only stops the derived data
-  // catching up: the run ends as its passes did, and the next refresh goes on.
+  // Once signal aborts, each pass stops before it claims or prepares its next
+  // copy, or at its next message, and is recorded as cancelled, and the run
+  // rejects with the signal's reason, as fetch does. A stop that comes after
+  // the passes ended only stops the derived data catching up: the run ends as
+  // its passes did, and the next refresh goes on.
   // While the passes read, each commit asks for a refresh in the background,
   // so derived data follows a long pass. After the passes, the run refreshes
   // every dataset once more, also when copies or datasets failed. A copy or
@@ -422,10 +425,11 @@ export class Pipeline<Target extends DestinationTarget> {
   // refresh after the passes tries it again (ADR 0031). Then a dataset whose
   // last refresh failed rejects the run as itself, since no sync history
   // recorded it: its DerivedDatasetError, or a DerivedDatasetsError when more
-  // than one failed. Else a copy that did not load completely rejects it with
-  // a PipelineError. An escalated failure ends each wait for a retry or for
-  // a permit and rejects the run as itself once every pass ended, and no
-  // refresh runs after it (ADR 0037).
+  // than one failed. Its message starts with the copies that failed. Else a
+  // copy that did not load completely rejects it with a PipelineError. An
+  // escalated failure ends each wait for a retry or for a permit and rejects
+  // the run as itself once every pass ended, and no refresh runs after it
+  // (ADR 0037).
   async run(options?: {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]> {
@@ -480,9 +484,11 @@ export class Pipeline<Target extends DestinationTarget> {
       throw signal.reason;
     await refreshes.refresh();
     escalation.signal.throwIfAborted();
-    rejectFailing(refreshes.failing);
-    if (results.some(({ failures }) => failures.length > 0))
-      throw new PipelineError(results);
+    const copies = results.some(({ failures }) => failures.length > 0)
+      ? describeFailures(results)
+      : undefined;
+    rejectFailing(refreshes.failing, copies);
+    if (copies !== undefined) throw new PipelineError(results);
     return results.map(({ failures: _, cancelled: __, ...result }) => result);
   }
 

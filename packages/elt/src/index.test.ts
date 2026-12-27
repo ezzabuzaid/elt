@@ -2556,6 +2556,125 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
   assert.deepEqual(source.closed, [1]);
 });
 
+test('a run its signal stops while it prepares a copy prepares no other copy, reads nothing, is recorded cancelled and rejects with the reason', async () => {
+  const controller = new AbortController();
+  const reason = new Error('the host stops');
+  class Stopping extends DrainingDestination {
+    override async load() {
+      const load = await super.load();
+      return {
+        ...load,
+        prepare: (...copy: Parameters<typeof load.prepare>) => {
+          controller.abort(reason);
+          return load.prepare(...copy);
+        },
+      };
+    }
+  }
+  const source = new ContextSource();
+  const destination = new Stopping();
+  const history = new MemoryHistory();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [source.left, source.middle, source.right].map(
+          (stream) => new Copy(stream, new NamedTarget(stream.name)),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(
+    pipeline.run({ signal: controller.signal }),
+    (error) => error === reason,
+  );
+
+  assert.deepEqual(destination.log, ['open', 'close']);
+  assert.deepEqual(source.readers, []);
+  assert.deepEqual(history.log, [
+    'begin test left:test,middle:test,right:test',
+    'finish test cancelled',
+  ]);
+});
+
+test('a run its signal stops while it opens its load claims no copy and prepares none', async () => {
+  const controller = new AbortController();
+  const reason = new Error('the host stops');
+  const pages = (name: string) =>
+    new Stream({
+      name,
+      jsonSchema: { type: 'object', properties: { site: { type: 'string' } } },
+      primaryKey: ['site'],
+      partitionKey: ['site'],
+      supportedSyncModes: ['full_refresh'],
+    });
+  // The pipeline asks for the partitions of a stream when it claims its copy.
+  class Listing extends LiveSource<AsyncDisposableStack> {
+    readonly identity = 'listing-test';
+    readonly first = pages('first');
+    readonly second = pages('second');
+    protected readonly catalog = new Catalog([this.first, this.second]);
+
+    override coverage() {
+      return { description: 'test', selection: {} };
+    }
+
+    override changeSignals() {
+      return [];
+    }
+
+    protected override async open() {
+      return new AsyncDisposableStack();
+    }
+
+    protected override partitions(stream: Stream) {
+      destination.log.push(`partitions ${stream.name}`);
+      return [{ site: 'a' }];
+    }
+
+    protected override async *extract(): AsyncIterable<SourceMessage> {}
+  }
+  class Stopping extends DrainingDestination {
+    override async load() {
+      this.log.push('load');
+      controller.abort(reason);
+      return super.load();
+    }
+  }
+  const source = new Listing();
+  const destination = new Stopping();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [source.first, source.second].map(
+          (stream) => new Copy(stream, new NamedTarget(stream.name)),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(
+    pipeline.run({ signal: controller.signal }),
+    (error) => error === reason,
+  );
+
+  assert.deepEqual(destination.log.slice(destination.log.indexOf('load')), [
+    'load',
+  ]);
+});
+
 test("connections read side by side, so one connection's pass never waits for another's", async (t) => {
   const history = new MemoryHistory();
   class Slow extends ContextSource {
@@ -4994,6 +5113,28 @@ test('the error of a dataset in a circle has one full stop after the text of its
     'Derived dataset a failed: no such table: b. The datasets read each other in a circle: a -> b -> a',
     "Derived dataset a failed: Invalid object name 'b'. The datasets read each other in a circle: a -> b -> a",
   ]);
+});
+
+test('the text of the failed copies ends as a sentence before that of the dataset, however it ends itself', () => {
+  const copies = [
+    'notes: down',
+    'notes: down.',
+    'notes: down?',
+    'notes: down\n',
+  ];
+
+  assert.deepEqual(
+    copies.map(
+      (text) =>
+        new DerivedDatasetError('a', new Error('no'), undefined, text).message,
+    ),
+    [
+      'notes: down. Derived dataset a failed: no',
+      'notes: down. Derived dataset a failed: no',
+      'notes: down? Derived dataset a failed: no',
+      'notes: down. Derived dataset a failed: no',
+    ],
+  );
 });
 
 test('over a list in a right order whose datasets fail and recover, no dataset refreshes after a failed or skipped one that it told it reads, each skip names one that is failed, and at the end each refreshed after all that it really reads', async () => {
