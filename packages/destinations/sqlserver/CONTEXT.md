@@ -152,7 +152,7 @@ A database user or role of the host that calls `positions()` and `reading()` wit
 _Avoid_: Reader (any session that queries `marts` is a reader), grantee
 
 **Application lock**:
-A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one.
+A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)), except the lock on the owner of a target: a commit, a clear and a drop lock its key in `_warehouse._elt_writers` until they end ([ADR 0024](./docs/adr/0024-a-commit-reads-the-owner-of-its-target-by-its-key.md)).
 _Avoid_: Advisory lock (Postgres's word), mutex (a lock of `@zukhruf/mutex`, which the destination does not use since elt 32d406bf)
 
 **Held transaction**:
