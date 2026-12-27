@@ -1306,7 +1306,7 @@ When a watch stops:
 
 Stop:
 
-- An abort stops the checks of each connection. It stops each pass that runs, as `run({ signal })` does: the history records the pass as `cancelled`, and the watch yields it with that outcome. No other pass starts.
+- An abort stops the checks of each connection. It stops each pass that runs, as `run({ signal })` does: the history records the pass as `cancelled`, and the watch yields it with that outcome. No other pass starts. A history whose store went silent gives up that record after a short time, and the next pass then records the attempt as `failed`.
 - Each connection then disposes its gauges, for example it waits for the end of a helper process, for at most one second. A gauge that ignores the signal stays behind, so one source cannot hang the stop of its host.
 - A `break` out of the loop also stops the checks and the pass of each connection. The history records that pass as `cancelled`.
 - A new watch reads the change signals of each source again and makes a first pass again, from the saved checkpoints.
@@ -1403,7 +1403,7 @@ try {
 `run({ signal })` stops a run on request, as Airbyte cancels a sync:
 
 - When the signal aborts, each pass applies no more messages. Each copy that still reads drops what it staged after its last commit, keeps what it committed and the checkpoints that it saved with it, and ends `cancelled`. A copy that ended before keeps its outcome.
-- The [sync history](#sync-history) records the pass as `cancelled`, with the reason of the signal as its error. Then `run()` rejects with `signal.reason`, as `fetch` does.
+- The [sync history](#sync-history) records the pass as `cancelled`, with the reason of the signal as its error. Then `run()` rejects with `signal.reason`, as `fetch` does. When the store of the history went silent, the Postgres history gives up the record 8 seconds after the abort: `run()` rejects with the error of the history, and the next pass records the attempt as `failed`.
 - `Source.read(catalog, resumed, { signal, clock })` gives a signal that aborts with the signal of the run to `open(streams, signal, states, clock)`, and to each `extract` after its context. Thus a source that waits for its upstream can stop at once. A source that ignores it stops at its next message.
 - A [snapshot diff](#snapshot-streams) yields no message while it finds no change, so it stops itself at the next record or group.
 - The destination stops the statement that runs, also one that waits for a lock, so its transaction rolls back, and it starts no other statement of the pass. See [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md).
@@ -1571,7 +1571,7 @@ Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`A
 - Each `LoadFailure` has a `failureType`. The side that raised the error decides it with `failureType(error): FailureType`.
 - The destination decides for each error that a call into it throws: its `load`, the `prepare` and the dispose of its `Load`, and each call of a `Stage`. A call of the load or of a stage that fails after the signal of the pass aborted is no failure of the destination: it rejects with the reason of the signal, and the copy ends `cancelled` ([ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md)).
 - The destination also decides for each error of its checkpoints: a claim, a read and a commit.
-- A file storage decides for each error that its `save`, `flush` or `retain` throws. A read of the file content of the source inside a `save` stays the source's.
+- A file storage decides for each error that its `save`, `flush` or `retain` throws. A `save` or a `retain` that fails after the signal of the pass aborted rejects with the reason of the signal, as a call of the load does. A read of the file content of the source inside a `save` stays the source's.
 - The sync history decides for each error that its `install`, `begin` or `checked` throws, and each error of a `RecordedPass`. A watch stops only at a `config` failure of the history. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - A derived dataset decides for each error of its refresh. Each kind answers with the destination it writes, and a composite asks the member that failed.
 - The source decides for each other error: its read, a message that breaks the contract, and a failure that ends a connection before a pass, such as a declaration that is not valid or a change signal that failed.
@@ -3172,7 +3172,7 @@ One use case each, with a full program that you can run:
 - [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md): a copy is a declaration, and the pipeline configures it at the start of each run.
 - [ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md): a copy names its stream, and the pipeline discovers each source at the start of each run, within a limit.
 - [ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): a connection keeps each snapshot index from one pass to the next while it equals the checkpoint.
-- [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md): a destination stops its statements when the signal of the pass aborts.
+- [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md): a destination stops its statements when the signal of the pass aborts (superseded in part by [ADR 0022 of elt-postgresql](../destinations/postgresql/docs/adr/0022-a-stopped-pass-ends-within-eight-seconds-over-any-link.md)).
 - [ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): a computed refresh keeps the inputs it read on disk, so its heap does not grow with them.
 - [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md): a stream whose every sync lists every row declares it, so a destination can load it again from its upstream.
 - [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a computed refresh keeps an output whose input its rule cannot identify now.
