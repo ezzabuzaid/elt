@@ -2,13 +2,18 @@ import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import { type CopyRecord, readStoredFileFields } from '@eltjs/elt';
 
+import { takeLock } from './sql-server-connection.ts';
 import { TargetHistory } from './sql-server-history.ts';
 import {
   hiddenTable,
   identifiers,
   rawTable,
 } from './sql-server-identifiers.ts';
-import { commitOnce, expireBefore } from './sql-server-numbering.ts';
+import {
+  commitOnce,
+  expireBefore,
+  forgetCommit,
+} from './sql-server-numbering.ts';
 import { inMarts, inWarehouse } from './sql-server-schemas.ts';
 import { forgetShapes } from './sql-server-shapes.ts';
 import {
@@ -17,13 +22,37 @@ import {
   writersTable,
 } from './sql-server-warehouse.ts';
 
+// The owner of the raw table target, as a clear or a drop reads it before it
+// touches a record or a row of the target. Until the transaction ends no
+// commit reads or records an owner of the target (ADR 0024): the lock on the
+// row of the owner waits for each open commit that read it, and an absent
+// owner is locked as the range where its row would be, in the mode that lets
+// a commit read the owner next to it.
+export async function holdOwner(
+  connection: SqlServerQueryable,
+  target: string,
+): Promise<string | undefined> {
+  const [row] = await connection.query(
+    `DECLARE @owner nvarchar(max);
+     SELECT @owner = [writer] FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE [target] = @target;
+     UPDATE ${writersTable} SET [writer] = [writer] WHERE [target] = @target;
+     SELECT @owner AS [writer];`,
+    { target },
+  );
+  return typeof row?.writer === 'string' ? row.writer : undefined;
+}
+
 // Records the copy that loads the raw table target, in the transaction of its
-// commit, after its owner, whose row the commit holds locked.
+// commit, after the commit locked the owner of the target. Two commits of one
+// writer share that lock, so the record has a lock of its own: with no record
+// yet, both would insert it. It is an application lock of the target, as a
+// range lock on an absent record would hold the commits of the next target.
 export async function recordCopy(
   connection: SqlServerQueryable,
   target: string,
   copy: Omit<CopyRecord, 'location'>,
 ): Promise<void> {
+  await takeLock(connection, `${copiesTable}:${identifiers.key(target)}`);
   await connection.query(
     `DELETE FROM ${copiesTable} WHERE [target] = @target;
      INSERT INTO ${copiesTable} ([target], [connection], [stream], [writer], [relation], [files])
@@ -79,7 +108,7 @@ export async function recordedCopies(
 }
 
 // Drops the target of a copy inside the transaction of connection, and gives
-// whether it was still the copy's. The lock on the row of the copy holds a
+// whether it was still the copy's. The lock on the owner of the target holds a
 // commit that takes the target over until the drop ends. The rows are
 // forgotten, as a clear forgets them. SQL Server drops a table under the views
 // that read it, so the target is emptied in place of dropped when an object of
@@ -89,22 +118,28 @@ export async function dropCopy(
   record: CopyRecord,
   { at, retention }: { at: Date; retention: Temporal.Duration },
 ): Promise<boolean> {
+  // In the order of a commit of a load: its number, the owner of the target,
+  // the record of the copy, then the rows (ADR 0024).
+  const committedIn = await commitOnce(
+    connection,
+    record.connection,
+    at,
+    retention,
+  );
+  const raw = rawTable(record.relation);
+  await holdOwner(connection, raw);
   const [held] = await connection.query(
-    `SELECT 1 AS [held] FROM ${copiesTable} WITH (UPDLOCK, HOLDLOCK) WHERE ${ofCopy}`,
+    `SELECT 1 AS [held] FROM ${copiesTable} WHERE ${ofCopy}`,
     keyed(record),
   );
-  if (held === undefined) return false;
-  const raw = rawTable(record.relation);
+  if (held === undefined) {
+    await forgetCommit(connection, committedIn);
+    return false;
+  }
   const target = inWarehouse(raw);
   const history = new TargetHistory(target);
   const hidden = hiddenTable(target);
   if (await stored(connection, target)) {
-    const committedIn = await commitOnce(
-      connection,
-      record.connection,
-      at,
-      retention,
-    );
     const view = inMarts(record.relation);
     // The reader view is the view of its name that reads the history of the
     // target, so a view that a host made under the name since is the host's.
@@ -132,7 +167,7 @@ export async function dropCopy(
       await forgetShapes(connection, history.name);
     }
     await expireBefore(connection, committedIn, 'clear');
-  }
+  } else await forgetCommit(connection, committedIn);
   await connection.query(`DROP TABLE IF EXISTS ${inWarehouse(hidden)}`, {});
   await forgetShapes(connection, hidden);
   for (const owned of [reloadsTable, writersTable])

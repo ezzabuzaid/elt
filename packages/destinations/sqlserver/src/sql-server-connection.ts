@@ -9,7 +9,8 @@ export type SqlServerLogin = ConstructorParameters<typeof SqlServerDatabase>[0];
 // transactions that take the lock of one name run one at a time (ADR 0009).
 // The views of marts take the lock of marts, as SQL Server refuses a second
 // session's CREATE VIEW of one name; _elt_loads and derived_status take the
-// lock of their table for the change of one row.
+// lock of their table for the change of one row, stream_upstreams the lock of
+// a connection, and _elt_copies the lock of a target.
 export async function takeLock(
   transaction: SqlServerQueryable,
   name: string,

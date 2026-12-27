@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { inspect } from 'node:util';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
+import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
@@ -17,6 +17,7 @@ import {
   Copy,
   CopyConfiguration,
   Gauge,
+  IterableSource,
   Pipeline,
   PipelineError,
   Source,
@@ -36,6 +37,7 @@ import {
   warehouse as warehouseDeclaration,
   warehouseSchema,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { holding } from './testing/holding.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
@@ -587,6 +589,207 @@ test(
         { text: 'the note of notes_1' },
       ],
     );
+  },
+);
+
+void test.each(
+  [
+    [
+      'a table that exists',
+      ['notes_0', 'notes_1'],
+      "UPDATE _warehouse._elt_copies SET [relation] = [relation] WHERE [target] = N'raw_notes_0'",
+    ],
+    [
+      'a new table with the name before its own',
+      ['notes_1'],
+      "INSERT INTO _warehouse._elt_copies ([target], [connection], [stream], [writer], [relation], [files]) VALUES (N'raw_notes_0', N'notes_0', N'notes', N'held', N'notes_0', N'[]')",
+    ],
+  ] as const,
+  ([other, loaded, hold]) =>
+    test(
+      `a load into an existing table ends while the first commit of a load into ${other} is still open`,
+      { skip: emulation },
+      async (t) => {
+        await using database = await scratch();
+        const { login, admin } = database;
+        const warehouse = new SqlServerDestination({ login });
+        const history = new SqlServerSyncHistory({ login });
+        const copies = {
+          notes_0: notesConnection('notes_0', warehouse, login),
+          notes_1: notesConnection('notes_1', warehouse, login),
+        };
+        const run = (name: keyof typeof copies) =>
+          new Pipeline({
+            clock: globalThis,
+            history,
+            connections: [copies[name].connection],
+            admission: new SemaphoreSlim(1),
+          }).run();
+        for (const name of loaded) await run(name);
+        copies.notes_1.source.held.push({ n: 2, text: 'more' });
+        copies.notes_0.source.held.push({ n: 2, text: 'more' });
+        // A session holds the record of the copy that the first commit of
+        // notes_0 writes after the owner of its table, so that commit stays
+        // open (platform setup that no operation of the destination gives).
+        await using holders = new SqlServerDatabase(login).dataSource();
+        const holder = await holding(holders, hold);
+        const open = run('notes_0');
+        let beside;
+        let ended = false;
+        let endedBeside;
+        try {
+          await waitingIn(admin, '_elt_copies', open, t.signal);
+          beside = run('notes_1').then(() => {
+            ended = true;
+          });
+          // Returns when notes_1 ends, or waits for the owner of a table.
+          await waitingIn(admin, '_elt_writers', beside, t.signal);
+          endedBeside = ended;
+        } finally {
+          await holder[Symbol.asyncDispose]();
+          await Promise.all([open, beside]);
+        }
+
+        assert.strictEqual(endedBeside, true);
+        assert.deepEqual(
+          await admin.query('SELECT text FROM marts.notes_1 ORDER BY n', {}),
+          [{ text: 'the note of notes_1' }, { text: 'more' }],
+        );
+      },
+    ),
+);
+
+// A connection that copies its rows into the table notes with each run of a
+// full refresh, which no checkpoint fences: a clear or another run of the
+// copy meets its commit only at the locks of the destination.
+const refreshing = (
+  login: SqlServerLogin,
+  { name, id = name, text }: { name: string; id?: string; text: string },
+) => {
+  const destination = new SqlServerDestination({ login });
+  const source = new IterableSource({
+    identity: name,
+    streams: {
+      notes: {
+        description: 'Notes.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A note.',
+          properties: {
+            text: { type: 'string', description: 'What the note says.' },
+          },
+          required: ['text'],
+        },
+        primaryKey: ['text'],
+        deletions: 'closed-world',
+        snapshot: () => [{ text }],
+      },
+    },
+  });
+  return new Pipeline({
+    clock: globalThis,
+    history: new SqlServerSyncHistory({ login }),
+    connections: [
+      new Connection({
+        name,
+        source,
+        destination,
+        steps: [
+          new Copy({ name: 'notes' }, destination.table('notes'), {
+            id,
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite',
+          }),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+};
+
+test(
+  'a clear of a full refresh copy waits for its open first commit, and then empties what it wrote',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const copy = (text: string) => refreshing(login, { name: 'notes', text });
+    await copy('first').run();
+    // A session holds the record of the copy, which the first commit of the
+    // next run takes after the owner of its table, so that commit stays open
+    // (platform setup that no operation of the destination gives).
+    await using holders = new SqlServerDatabase(login).dataSource();
+    const holder = await holding(
+      holders,
+      'UPDATE _warehouse._elt_copies SET [relation] = [relation]',
+    );
+    const open = copy('second').run();
+    let clearing;
+    let ended = false;
+    let endedBeside;
+    try {
+      await waitingIn(admin, '_elt_copies', open, t.signal);
+      clearing = copy('second')
+        .clear()
+        .then(() => {
+          ended = true;
+        });
+      // Returns when the clear ends, or waits for the owner of the table.
+      await waitingIn(admin, '_elt_writers', clearing, t.signal);
+      endedBeside = ended;
+    } finally {
+      await holder[Symbol.asyncDispose]();
+      await Promise.all([open, clearing]);
+    }
+
+    assert.strictEqual(endedBeside, false);
+    assert.deepEqual(await admin.query('SELECT text FROM marts.notes', {}), []);
+    assert.deepEqual(
+      await admin.query('SELECT [target] FROM _warehouse._elt_writers', {}),
+      [],
+    );
+  },
+);
+
+test(
+  'two connections that load one copy at the same time, with no record of it yet, both load it',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const copy = (name: string) =>
+      refreshing(login, { name, id: 'notes', text: 'one note' });
+    await copy('notes').run();
+    // The rest is platform setup that no operation of the destination gives.
+    // The record is absent, as in a database that an earlier version loaded,
+    // and each commit that deletes it, before it writes its own, stops at a
+    // gate until both commits are there, or one waits for the other.
+    await admin.query('TRUNCATE TABLE _warehouse._elt_copies', {});
+    await admin.query(
+      `CREATE TRIGGER _warehouse.gate ON _warehouse._elt_copies AFTER DELETE AS
+         EXEC sp_getapplock @Resource = N'_elt_copies gate', @LockMode = N'Shared', @LockOwner = N'Transaction', @LockTimeout = -1;`,
+      {},
+    );
+    await using holders = new SqlServerDatabase(login).dataSource();
+    const gate = await holding(
+      holders,
+      `EXEC sp_getapplock @Resource = N'_elt_copies gate', @LockMode = N'Exclusive', @LockOwner = N'Transaction';`,
+    );
+    const both = Promise.allSettled([copy('left').run(), copy('right').run()]);
+    try {
+      await waitingIn(admin, '_elt_copies', both, t.signal, 2);
+    } finally {
+      await gate[Symbol.asyncDispose]();
+      await both;
+    }
+
+    assert.deepEqual(
+      (await both).map(({ status }) => status),
+      ['fulfilled', 'fulfilled'],
+    );
+    assert.deepEqual(await admin.query('SELECT text FROM marts.notes', {}), [
+      { text: 'one note' },
+    ]);
   },
 );
 
@@ -1175,6 +1378,117 @@ test(
       await database.admin.query('SELECT text FROM marts.notes', {}),
       [{ text: 'second' }],
     );
+  },
+);
+
+test(
+  'a clear by another copy of a table that a person dropped passes after a load of another table, and releases the table',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const warehouse = new SqlServerDestination({ login });
+    await refreshing(login, { name: 'first', text: '1' }).run();
+    await admin.query(
+      'DROP VIEW marts.notes; DROP TABLE _warehouse.raw_notes',
+      {},
+    );
+    await new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login }),
+      connections: [notesConnection('others', warehouse, login).connection],
+      admission: new SemaphoreSlim(1),
+    }).run();
+    const second = refreshing(login, { name: 'second', text: '2' });
+
+    await second.clear();
+    const owners = await admin.query(
+      'SELECT [target] FROM _warehouse._elt_writers',
+      {},
+    );
+    await second.run();
+
+    assert.deepEqual(owners, [{ target: 'raw_others' }]);
+    assert.deepEqual(await admin.query('SELECT text FROM marts.notes', {}), [
+      { text: '2' },
+    ]);
+  },
+);
+
+test(
+  'a clear of a table with no owner leaves the owner of a copy whose first commit comes while the clear runs',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const destination = new SqlServerDestination({ login });
+    const copying = (id: string, waits = async () => {}) => {
+      const source = new Notes();
+      source.held = [{ n: 1, text: id }];
+      source.waits = waits;
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login }),
+        connections: [
+          new Connection({
+            name: id,
+            source,
+            destination,
+            steps: [
+              new Copy(source.stream, destination.table('notes'), {
+                id,
+                syncMode: 'incremental',
+                destinationSyncMode: 'append',
+              }),
+            ],
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      });
+    };
+    const first = copying('first');
+    await first.run();
+    await first.clear();
+    // The clear leaves the deleted row of the owner as a ghost, which a lock
+    // on the row could still take until SQL Server removes it.
+    await admin.query('ALTER TABLE _warehouse._elt_writers REBUILD', {});
+    const { reached, release, step } = heldStep();
+    const second = copying('second', step).run();
+    await Promise.race([reached, second]);
+    // The clear stops at a gate after it read the owner and deleted the rows,
+    // which an append never does (platform setup that no operation of the
+    // destination gives).
+    await admin.query(
+      `CREATE TRIGGER _warehouse.gate ON _warehouse.raw_notes AFTER DELETE AS
+         EXEC sp_getapplock @Resource = N'clear gate', @LockMode = N'Shared', @LockOwner = N'Transaction', @LockTimeout = -1;`,
+      {},
+    );
+    await using holders = new SqlServerDatabase(login).dataSource();
+    const gate = await holding(
+      holders,
+      `EXEC sp_getapplock @Resource = N'clear gate', @LockMode = N'Exclusive', @LockOwner = N'Transaction';`,
+    );
+    const clearing = first.clear();
+    try {
+      await waitingIn(admin, 'clear gate', clearing, t.signal);
+      release();
+      // Returns when the load of second ends, or waits for the clear.
+      await waitingIn(admin, '_elt_writers', second, t.signal);
+    } finally {
+      release();
+      await gate[Symbol.asyncDispose]();
+      await Promise.all([clearing, second]);
+    }
+
+    await assert.rejects(
+      first.run(),
+      (error) =>
+        error instanceof PipelineError &&
+        error.results[0]?.failures[0]?.error instanceof TargetOwnedError,
+    );
+    assert.deepEqual(await admin.query('SELECT text FROM marts.notes', {}), [
+      { text: 'second' },
+    ]);
   },
 );
 

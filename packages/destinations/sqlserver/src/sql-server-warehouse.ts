@@ -50,8 +50,8 @@ const statuses = `(N'running', N'succeeded', N'partial', N'failed', N'cancelled'
 /**
  * The objects of a warehouse whose shape no stream decides: the schemas
  * _warehouse and marts, the numbering of the commits, the tables of the
- * writers, the reloads, the shapes and the files, the sync history and
- * derived_status, with the ledger of @zukhruf/schema-drift in _warehouse. The
+ * writers, the copies, the reloads, the shapes and the files, the sync history
+ * and derived_status, with the ledger of @zukhruf/schema-drift in _warehouse. The
  * checkpoint store of @zukhruf/checkpoint makes its own tables in _warehouse
  * at its first operation. The host applies it before the first pass and after each
  * upgrade, on a SqlServerDataSource of its own, with rows: 'keep'.

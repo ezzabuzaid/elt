@@ -36,7 +36,7 @@ import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
 import { waitingAtMost } from './sql-server-connection.ts';
-import { recordCopy } from './sql-server-copies.ts';
+import { holdOwner, recordCopy } from './sql-server-copies.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import {
@@ -357,24 +357,37 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // Records the owner with the target's first commit, in its transaction.
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
-  // which then leaves neither its rows nor its checkpoint. Under read
-  // committed snapshot a plain read of the owner does not wait for a commit
-  // that inserts it, so two commits at once would both insert and the second
-  // would fail on the primary key; UPDLOCK, HOLDLOCK makes the second wait for
-  // the first and then find its owner.
+  // which then leaves neither its rows nor its checkpoint. Each read seeks the
+  // primary key and keeps its lock until the commit ends (ADR 0024). The owner
+  // of a target that exists is read with a shared lock: it holds a clear or a
+  // drop that would release the owner, and waits for no commit of another
+  // target. Only a target with no owner takes the update lock on the range of
+  // its key, so the second of two commits that would both insert the owner
+  // waits for the first and then finds its owner.
   async #own(
     connection: SqlServerQueryable,
     { writer, connection: connector }: Claimant,
   ): Promise<void> {
-    await connection.query(
-      `DELETE FROM ${writersTable} WHERE OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME([target]), N'U') IS NULL;
-       IF NOT EXISTS (SELECT 1 FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK) WHERE [target] = @target)
-         INSERT INTO ${writersTable} ([target], [writer]) VALUES (@target, @writer);`,
-      { target: this.table.raw, writer, schema: warehouse },
-    );
     const [row] = await connection.query(
-      `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
-      { target: this.table.raw },
+      `DECLARE @owner nvarchar(max);
+       IF OBJECT_ID(@table, N'U') IS NOT NULL
+         SELECT @owner = [writer] FROM ${writersTable} WITH (REPEATABLEREAD, ROWLOCK, FORCESEEK) WHERE [target] = @target;
+       IF @owner IS NULL
+       BEGIN
+         SELECT @owner = [writer] FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE [target] = @target;
+         IF @owner IS NULL
+         BEGIN
+           INSERT INTO ${writersTable} ([target], [writer]) VALUES (@target, @writer);
+           SET @owner = @writer;
+         END
+         ELSE IF OBJECT_ID(@table, N'U') IS NULL
+         BEGIN
+           UPDATE ${writersTable} SET [writer] = @writer WHERE [target] = @target;
+           SET @owner = @writer;
+         END
+       END;
+       SELECT @owner AS [writer];`,
+      { table: this.qualifiedName, target: this.table.raw, writer },
     );
     if (row?.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
@@ -1009,7 +1022,9 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // empties the table, not drops it, so the views built on it keep working,
   // and it forgets the rows it removes: each position before it expires. It
   // does so in the transaction that resets the copy's checkpoint (elt ADR
-  // 0054).
+  // 0054), and takes its locks in the order of a commit of a load: its number,
+  // the owner of the target, then the rows (ADR 0024). A table that is gone
+  // releases its owner, as in #refuse.
   override async clear(
     { writer, clock, connection: connector, reset }: Clearing<'sqlserver'>,
     committed?: (values: FieldValues) => Promise<void>,
@@ -1019,27 +1034,24 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     await declaration.check(dataSource);
     await giveEpoch(dataSource, mark);
     await reset(async ({ queryable: connection }) => {
-      const [row] = await connection.query(
-        `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
-        { target: this.table.raw },
+      const committedIn = await commitOnce(
+        connection,
+        connector,
+        new Date(clock.Date.now()),
+        this.#retention,
       );
-      if (row !== undefined && row.writer !== writer)
-        throw new TargetOwnedError(this.table.name, String(row.writer), writer);
+      const owner = await holdOwner(connection, this.table.raw);
       const [table] = await connection.query(
         `SELECT IIF(OBJECT_ID(@table, N'U') IS NULL, 0, 1) AS [made]`,
         { table: this.qualifiedName },
       );
       if (table?.made === 1) {
-        const committedIn = await commitOnce(
-          connection,
-          connector,
-          new Date(clock.Date.now()),
-          this.#retention,
-        );
+        if (owner !== undefined && owner !== writer)
+          throw new TargetOwnedError(this.table.name, owner, writer);
         await connection.query(`DELETE FROM ${this.qualifiedName}`, {});
         await expireBefore(connection, committedIn, 'clear');
         await this.history.expire(connection);
-      }
+      } else await forgetCommit(connection, committedIn);
       await connection.query(
         `DELETE FROM ${writersTable} WHERE [target] = @target`,
         { target: this.table.raw },
@@ -1321,9 +1333,11 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
           connection: SqlServerQueryable,
           committedIn: number,
         ) => {
+          // The owner before the hidden target, which a clear drops after it
+          // took the owner (ADR 0024).
+          await claim.claim(connection);
           if (mode === 'reload') await this.#createHidden(connection);
           if (open()) await this.#reload(connection, reloads);
-          await claim.claim(connection);
           // The rows of a hidden target were never shown, so only the target
           // keeps the rows a commit replaces.
           let changed = false;
