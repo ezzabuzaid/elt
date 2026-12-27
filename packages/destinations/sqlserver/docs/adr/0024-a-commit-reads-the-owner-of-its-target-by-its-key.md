@@ -28,7 +28,7 @@ A clear that finds no table takes its number back. Before, a clear took the rows
 ## Considered Options
 
 - **An update lock for each read.** A commit that inserts an owner keeps a lock on the next key of the index, in mode `RangeS-U`. An update lock on that key waits for it, so a load into an existing table would still wait for the commit that makes the table before it in the order of the names. A shared lock does not wait.
-- **A plain read of the owner, as elt-postgresql does.** It reads a row version and takes no lock, so a clear could release the owner between the read and the end of the commit, and another writer could then own the target too.
+- **A plain read of the owner, as elt-postgresql did until 2026-12-27.** It reads a row version and takes no lock, so a clear could release the owner between the read and the end of the commit, and another writer could then own the target too.
 - **The scan, with `READPAST`.** It skips the rows that other commits hold, but each commit still reads every owner to delete rows that nothing reads: `prepare` ignores the owner of a table that is gone, and the next writer of that target takes its row over.
 - **An exclusive range lock for a clear, as one `UPDATE … WITH (HOLDLOCK)` takes.** With no owner it holds the next key in mode `RangeX-X`, so a clear waits for an open load into the next table, and that load for the clear.
 
