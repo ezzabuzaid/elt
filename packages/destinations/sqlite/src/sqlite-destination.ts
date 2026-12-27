@@ -6,9 +6,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
-  Clearing,
   CopyConfiguration,
-  CopyRecord,
   Destinations,
   FailureType,
   FileStorage,
@@ -22,14 +20,12 @@ import { SQLiteAppendWriter } from './sqlite-append-writer.ts';
 import { type SQLiteReading, readAsOf, reader } from './sqlite-as-of.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
 import { SQLiteColumns } from './sqlite-columns.ts';
-import { dropCopy, forgetCopy, recordedCopies } from './sqlite-copies.ts';
 import { SQLiteDeduplicatingWriter } from './sqlite-deduplicating-writer.ts';
 import { failureType } from './sqlite-failure-type.ts';
 import { SQLiteFiles } from './sqlite-files.ts';
 import { SQLiteLoad, readNumbering, sqliteFile } from './sqlite-loads.ts';
 import { SQLiteOverwriteWriter } from './sqlite-overwrite-writer.ts';
 import { SQLiteTable } from './sqlite-table.ts';
-import { warehouse } from './sqlite-warehouse.ts';
 import type { SQLiteWriter } from './sqlite-writer.ts';
 
 // The copies' checkpoints live in the destination file, beside the rows, so a
@@ -85,10 +81,7 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
     return {
       checkpoints: new CheckpointStore(new SqliteDatabase(load.database)),
       prepare: async (configuration, target, binding) =>
-        this.createWriter(configuration, target).prepare(load, {
-          ...binding,
-          connection,
-        }),
+        this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: async () => load[Symbol.dispose](),
     };
   }
@@ -101,36 +94,6 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
       store: new CheckpointStore(new SqliteDatabase(database)),
       [Symbol.asyncDispose]: async () => database.close(),
     };
-  }
-
-  override async recordedCopies(
-    connection: string,
-  ): Promise<
-    readonly { readonly record: CopyRecord; readonly rows: number }[]
-  > {
-    using database = open(this.path, { timeout: busyTimeout });
-    warehouse.check(database);
-    return recordedCopies(database, connection);
-  }
-
-  override async dropCopy(
-    record: CopyRecord,
-    { clock, reset }: Pick<Clearing<'sqlite'>, 'clock' | 'reset'>,
-  ): Promise<boolean> {
-    let dropped = false;
-    await reset(({ connection }) => {
-      dropped = dropCopy(connection, record, {
-        clock,
-        retention: this.retention,
-      });
-      return undefined;
-    });
-    return dropped;
-  }
-
-  override async forgetCopy(record: CopyRecord): Promise<void> {
-    using database = open(this.path, { timeout: busyTimeout });
-    forgetCopy(database, record);
   }
 
   override failureType(error: unknown): FailureType {

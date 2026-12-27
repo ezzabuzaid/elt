@@ -25,14 +25,12 @@ import {
   keptColumns,
   readPartitions,
   reloadMode,
-  storedFileFields,
   wholeStream,
 } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
-import { recordingCopy } from './postgres-copies.ts';
 import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import {
@@ -51,7 +49,7 @@ import {
   rowHash,
   version,
 } from './postgres-history.ts';
-import { hiddenTable, identifiers } from './postgres-identifiers.ts';
+import { identifiers } from './postgres-identifiers.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { commitOnce, expireBefore, takenNumber } from './postgres-numbering.ts';
 import { TargetReaderView, type ViewReading } from './postgres-reader-view.ts';
@@ -61,7 +59,6 @@ import {
   type Queries,
   type Statement,
   fixedText,
-  swapTimeout,
 } from './postgres-session.ts';
 import { forgetShapes, recordShapes, renameShapes } from './postgres-shapes.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -83,6 +80,20 @@ export const op = '"_elt_op"';
 
 // Forgets the open reload of a target.
 const endReload = `DELETE FROM ${reloadsTable} WHERE "target" = $1`;
+
+// Makes the row of the owner of a target when there is none, gives the owner,
+// and holds the row to the end of the transaction. A first commit, a commit
+// that completes a reload and a clear each take the target with it, so the
+// second waits until the first ended. DO NOTHING does not lock a row that is
+// there, so a clear next to an open first commit would leave the rows of that
+// commit.
+const holdOwner = `INSERT INTO ${writersTable} AS "held" ("target", "writer") VALUES ($1, $2) ON CONFLICT ("target") DO UPDATE SET "writer" = "held"."writer" RETURNING "writer"`;
+
+// How long swapping in a rebuilt target, or changing a target's shape in
+// place, waits for its readers before the copy fails with lock_not_available
+// (55P03), a system failure: the swap or the change waits for the next run,
+// and no reader queues behind its wait for longer than this.
+const swapTimeout = '3s';
 
 // The SQLSTATEs that a cast of a stored value raises, in the check of
 // #refuseInexactCast or in the ALTER of a column's type: text that does not
@@ -124,12 +135,6 @@ const refusalOf = (cause: unknown): 'type' | 'conflict' =>
   cause instanceof postgres.PostgresError && typeRefusals.has(cause.code)
     ? 'type'
     : conflictOf(cause);
-
-// Who claims a target: the copy, and the connection that loads it.
-export type Claimant = {
-  readonly writer: string;
-  readonly connection: string;
-};
 
 // One side of a difference: a table, what tells its rows apart, and which
 // of its rows count, all of them when rows is undefined.
@@ -351,45 +356,22 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       throw new TargetOwnedError(this.table.name, row.writer, writer);
   }
 
-  // Records the owner with the target's first commit, in its transaction.
+  // Records the owner with the target's first commit, in its transaction, and
+  // takes it again with the commit that completes a reload.
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
-  // The four statements go out together, when this is called, and run in
+  // The two statements go out together, when this is called, and run in
   // order in the commit's transaction, which fails with the first of them
   // that fails; the refusal sends nothing after them.
-  async #own(
-    sql: Transaction,
-    { writer, connection }: Claimant,
-  ): Promise<void> {
-    const [, , [row]] = await Promise.all([
+  async #own(sql: Transaction, writer: string): Promise<void> {
+    const [, [row]] = await Promise.all([
       sql.unsafe(
         `DELETE FROM ${writersTable} WHERE to_regclass(format('%I.%I', $1::text, "target")) IS NULL`,
         [warehouse],
         fixedText,
       ),
-      sql.unsafe(
-        `INSERT INTO ${writersTable} ("target", "writer") VALUES ($1, $2) ON CONFLICT ("target") DO NOTHING`,
-        [this.table.raw, writer],
-        fixedText,
-      ),
-      sql.unsafe(
-        `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
-        [this.table.raw],
-        fixedText,
-      ),
-      sql.unsafe(
-        recordingCopy,
-        [
-          this.table.raw,
-          connection,
-          this.stream.name,
-          writer,
-          this.table.name,
-          JSON.stringify(storedFileFields(this.configuration)),
-        ],
-        fixedText,
-      ),
+      sql.unsafe(holdOwner, [this.table.raw, writer], fixedText),
     ]);
     if (row?.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
@@ -482,12 +464,16 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     // The host applied the warehouse declaration; a clear only checks it.
     await declaration.check(postgresSession(connection.sql));
     await reset(async ({ queryable }) => {
-      const [row] = await queryable.query(
-        `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
-        [this.table.raw],
-      );
-      if (row !== undefined && row.writer !== writer)
-        throw new TargetOwnedError(this.table.name, String(row.writer), writer);
+      // After a plain read of the owner, another writer could commit its
+      // first load, and the clear would then delete its rows and its owner
+      // while its checkpoint stays.
+      const [row] = await queryable.query(holdOwner, [this.table.raw, writer]);
+      if (row?.writer !== writer)
+        throw new TargetOwnedError(
+          this.table.name,
+          String(row?.writer),
+          writer,
+        );
       // Emptied, not dropped: the views built on the table keep working.
       // The rows it removes are forgotten: each position before the
       // clear expires, so the history keeps none of them.
@@ -563,8 +549,9 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     );
   }
 
+  // A reload's hidden target, beside the target and invisible to readers.
   get #hiddenName(): string {
-    return hiddenTable(this.qualifiedName);
+    return `_elt_next_${this.#hash}`;
   }
 
   get #hidden(): string {
@@ -1027,7 +1014,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // reload.
   async prepare(
     load: PostgresLoad,
-    { writer, connection, reloading }: Claimant & { reloading: boolean },
+    { writer, reloading }: { writer: string; reloading: boolean },
   ): Promise<Stage<'postgres'>> {
     const { sql } = load;
     const stage = quoteIdentifier(`_elt_stage_${this.#hash}`);
@@ -1186,16 +1173,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     const unclaimed = async (sql: Transaction): Promise<Following | null> => {
       if (open()) {
         const [, followed] = await Promise.all([
-          this.#own(sql, { writer, connection }),
+          this.#own(sql, writer),
           following(sql),
         ]);
         return followed;
       }
       const [claim, history] = this.#claim(found, this.replaces);
-      await Promise.all([
-        this.#own(sql, { writer, connection }),
-        sql.unsafe(claim),
-      ]);
+      await Promise.all([this.#own(sql, writer), sql.unsafe(claim)]);
       return [[], history];
     };
     let claiming = unclaimed;
@@ -1371,10 +1355,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         resets = [];
       },
       // The swap is one transaction, the checkpoint's when one commits with
-      // it.
+      // it. It takes the owner before the hidden target, as a clear takes them.
       complete: async (checkpoint) => {
         if (!open()) return;
-        const swap = async (sql: Transaction, committedIn: number) => {
+        const swap = async (sql: Transaction) => {
+          const [committedIn] = await load.numbered(sql, () =>
+            this.#own(sql, writer),
+          );
           const target = await storedFit(
             sql,
             this.table,
@@ -1400,11 +1387,8 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
           await this.#reloaded(sql);
           await this.#history.expire(sql);
         };
-        if (checkpoint === undefined) await load.commit(swap);
-        else
-          await checkpoint(async () =>
-            swap(load.sql, await load.number(load.sql)),
-          );
+        if (checkpoint === undefined) await load.transaction(swap);
+        else await checkpoint(() => swap(load.sql));
         mode = 'load';
         reloads = wholeStream;
         committed = { mode, reloads };

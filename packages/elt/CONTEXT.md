@@ -112,10 +112,6 @@ _Avoid_: View (a view is a derived dataset), raw table (the reader view is over 
 The copy that owns a target: its `id`, or the source identity and the stream name for a copy with no `id`. A target has one writer.
 _Avoid_: Owner claim, producer
 
-**Retired copy**:
-A copy that a connection loaded and that no copy of the pipeline declares, because its source dropped the stream or the host removed the copy. `pipeline.retired` lists them, and `pipeline.drop` removes what they left ([ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md)).
-_Avoid_: Orphan, stale table, removed stream (the host can remove a copy whose stream stays)
-
 **Stage**:
 The open load of one stream into its target in a pass, of the type `Stage`. What the copy applies between two commits becomes durable and visible together at `commit()`, or not at all. `discard()` drops what the copy applied after the last commit.
 _Avoid_: Transaction (a stage has many commits), buffer, batch
@@ -301,7 +297,7 @@ One derived dataset of a composite dataset. It has its own name, its own relatio
 _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row of a table rule)
 
 **Refresh**:
-The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed. A clear, and a drop of retired copies, also ask for one, which makes nothing: it only removes what the dataset made of the rows that went.
+The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed. A clear also asks for one, which makes nothing: it only removes what the dataset made of the rows that went.
 _Avoid_: Rebuild, recompute, sync, update
 
 **Skip**:
@@ -313,7 +309,7 @@ What the refreshes of one derived dataset left, which readers see in `derived_st
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:
-A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed. A clear, and a drop of retired copies, reject with the same errors, but skip no dataset and try none again.
+A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed. A clear rejects with the same errors, but skips no dataset and tries none again.
 _Avoid_: Crash, error (a rule failure is also an error)
 
 **Escalated failure**:

@@ -3,9 +3,7 @@ import { SqlServerDatabase as CheckpointDatabase } from '@zukhruf/database/sqlse
 import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 
 import {
-  type Clearing,
   type CopyConfiguration,
-  type CopyRecord,
   Destination,
   type Destinations,
   type FailureType,
@@ -22,18 +20,12 @@ import { type SqlServerReading, readAsOf } from './sql-server-as-of.ts';
 import type { SqlServerColumn } from './sql-server-column.ts';
 import { SqlServerColumns } from './sql-server-columns.ts';
 import type { SqlServerLogin } from './sql-server-connection.ts';
-import { dropCopy, forgetCopy, recordedCopies } from './sql-server-copies.ts';
 import { SqlServerDeduplicatingWriter } from './sql-server-deduplicating-writer.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { SqlServerFiles } from './sql-server-files.ts';
 import { identifiers } from './sql-server-identifiers.ts';
 import { type SqlServerLoad, openSqlServerLoad } from './sql-server-load.ts';
-import {
-  databaseCopy,
-  giveEpoch,
-  readNumbering,
-  sqlServerDatabase,
-} from './sql-server-numbering.ts';
+import { readNumbering, sqlServerDatabase } from './sql-server-numbering.ts';
 import { SqlServerOverwriteDeduplicatingWriter } from './sql-server-overwrite-deduplicating-writer.ts';
 import { SqlServerOverwriteWriter } from './sql-server-overwrite-writer.ts';
 import { warehouse as schema } from './sql-server-schemas.ts';
@@ -122,10 +114,7 @@ export class SqlServerDestination extends Destination<
         new CheckpointDatabase(load.dataSource, { schema }),
       ),
       prepare: (configuration, target, binding) =>
-        this.createWriter(configuration, target).prepare(load, {
-          ...binding,
-          connection: owner.connection,
-        }),
+        this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
     };
   }
@@ -146,37 +135,6 @@ export class SqlServerDestination extends Destination<
       await dataSource[Symbol.asyncDispose]();
       throw error;
     }
-  }
-
-  override async recordedCopies(
-    connection: string,
-  ): Promise<
-    readonly { readonly record: CopyRecord; readonly rows: number }[]
-  > {
-    await using dataSource = this.#database.dataSource();
-    await warehouse.check(dataSource);
-    return await recordedCopies(dataSource, connection);
-  }
-
-  override async dropCopy(
-    record: CopyRecord,
-    { clock, reset }: Pick<Clearing<'sqlserver'>, 'clock' | 'reset'>,
-  ): Promise<boolean> {
-    await using dataSource = this.#database.dataSource();
-    await giveEpoch(dataSource, await databaseCopy(dataSource));
-    let dropped = false;
-    await reset(async ({ queryable }) => {
-      dropped = await dropCopy(queryable, record, {
-        at: new Date(clock.Date.now()),
-        retention: this.retention,
-      });
-    });
-    return dropped;
-  }
-
-  override async forgetCopy(record: CopyRecord): Promise<void> {
-    await using dataSource = this.#database.dataSource();
-    await forgetCopy(dataSource, record);
   }
 
   override failureType(error: unknown): FailureType {

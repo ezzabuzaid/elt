@@ -105,7 +105,7 @@ The run loads the two rows into the raw table `raw_tasks`, and readers query the
 
 ## The warehouse
 
-The file of a destination holds objects whose shape no stream decides: the numbering of the commits, the tables of the writers, the copies (`_elt_copies`), the reloads, the recorded shapes, the files and the histories, the [catalog](#the-catalog), and the sync history with `_elt_derived_status` and its views. `warehouse` is their declaration, a `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite`. The host applies it to the file before the first load, and again after each upgrade of elt-sqlite. The destination makes none of these objects ([ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
+The file of a destination holds objects whose shape no stream decides: the numbering of the commits, the tables of the writers, the reloads, the recorded shapes, the files and the histories, the [catalog](#the-catalog), and the sync history with `_elt_derived_status` and its views. `warehouse` is their declaration, a `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite`. The host applies it to the file before the first load, and again after each upgrade of elt-sqlite. The destination makes none of these objects ([ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
 
 ```ts
 import { open } from '@zukhruf/sqlite-open';
@@ -177,7 +177,6 @@ Tables:
 - An evolve that changes the storage type of a column, or that empties a returning column, changes or removes the value of each row that has one. Thus the evolve takes a commit number of the load, the [history](#commit-numbers-and-positions) keeps each such row as it was, and the row gets the number in `committed_in`. Its `_elt_row_hash` counted the old value, so it becomes null: a null hash matches no record, and the next commit that writes the row gives it a new version. A column that the table adds is null in each row, and a null value does not count in `_elt_row_hash`. Thus it changes no row. In an evolve, a column that the stream lost keeps its values in the raw table, so its loss changes no row either: see [Kept columns](#kept-columns).
 - An overwrite does not evolve. When the stored definition or the reader view does not agree with the stream, it reloads the stream into a hidden table `_elt_next_<hash>`. The hidden table replaces the table and its reader view when the stream ends ([resets](../../elt/README.md#resets)). This is the swap. The new table has only the columns of the stream, so the column that the stream lost, each [kept column](#kept-columns) and each column that a host added goes. An overwrite that fails before the swap leaves the old table whole (`src/kept-columns.test.ts`). A view that reads the reader view reads the new rows when the new shape keeps the columns it reads: the rename into the table's name runs with `legacy_alter_table` on, so it does not parse that view while the reader view is gone. Otherwise the swap fails with `The swap breaks the view <name>.`, and the table and its views stay as they were, as for a view that reads the raw table.
 - The writer of each target is in the reserved table `_elt_writers` ([target ownership](../../elt/README.md#target-ownership)).
-- The copy of each table, with its connection, is in `_elt_copies`, so a host can drop the [retired copies](../../elt/README.md#target-ownership) of a connection.
 
 Counts:
 
@@ -743,7 +742,6 @@ src/
   busy-timeout.ts            busyTimeout: how long a connection waits for the commit of another
   sqlite-writer.ts           the stage, the commit, evolve, reload and the difference of a table
   sqlite-shapes.ts           SQLiteShapes: the recorded shape of each list and object column, in _elt_shapes
-  sqlite-copies.ts           the record of the copy of each target in _elt_copies, and the drop of a retired copy
   sqlite-loads.ts            SQLiteLoad: the loads and commit numbers of a file, its positions and its retention
   sqlite-history.ts          SQLiteHistory: the history of a table, and the rows that the retention deletes
   sqlite-as-of.ts            readings, asOfSelect and asOfFunctions: the file as of a position

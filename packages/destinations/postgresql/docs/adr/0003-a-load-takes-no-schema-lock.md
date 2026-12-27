@@ -1,5 +1,7 @@
 # A load takes no schema lock
 
+Superseded in part on 2026-12-27 for a load and a clear of one table. A full refresh has no checkpoint, so the checkpoint store does not keep a clear apart from it: a clear next to the open first commit of a full refresh left the rows of that commit. The first commit of a load, the commit that completes a reload and a clear now each hold the row of their table in `_elt_writers` to the end of their transaction (`holdOwner` in `postgres-writer.ts`). It is a row lock of one table, so loads of different tables still run side by side.
+
 Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint store: it makes its two tables. Each load's `CheckpointStore` over a `PostgresDatabase` of the load's connection provisions `zukhruf_checkpoints` and `zukhruf_checkpoint_states` at its first operation, and that provision takes the lock of `@zukhruf/schema-drift` ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The rest of the 2026-12-02 paragraph holds.
 
 Superseded in part on 2026-12-02 (#2625) for the DDL locks of the fixed objects. The checkpoint store and `install()` make no tables, so they take no lock of the schema; the host's `warehouse.apply` takes a lock that its transaction owns (schema-drift ADR 0014). `publishPostgresViews` keeps the lock of `marts` ([ADR 0014](./0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).

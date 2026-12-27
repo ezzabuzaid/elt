@@ -183,13 +183,6 @@ export class PostgresLoad implements AsyncDisposable {
     );
   }
 
-  // A transaction that is a commit of this load, with its number.
-  commit<T>(
-    work: (sql: Transaction, committedIn: number) => Promise<T>,
-  ): Promise<T> {
-    return this.transaction(async (sql) => work(sql, await this.number(sql)));
-  }
-
   // Releases the connection, then ends the session.
   async [Symbol.asyncDispose](): Promise<void> {
     await using _connection = this.#connection;

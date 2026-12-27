@@ -35,13 +35,11 @@ import {
   keptColumns,
   readPartitions,
   reloadMode,
-  storedFileFields,
   wholeStream,
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
-import { recordCopy } from './sqlite-copies.ts';
 import { describe, describedTypes } from './sqlite-descriptions.ts';
 import type { SQLiteDestination } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
@@ -100,9 +98,6 @@ const heldType = (dataType: string) =>
 // What a commit writes in the destination's own columns of each row that it
 // inserts or updates: when its load began, and its number.
 export type Stamp = { readonly loadedAt: string; readonly committedIn: number };
-
-// Who claims a target: the copy, and the connection that loads it.
-export type Claimant = { readonly writer: string; readonly connection: string };
 
 // One side of a difference: a table, what tells its rows apart, and which
 // of its rows count, all of them when rows is undefined.
@@ -325,7 +320,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
-  private own(database: DatabaseSync, { writer, connection }: Claimant): void {
+  private own(database: DatabaseSync, writer: string): void {
     database.exec(
       `DELETE FROM ${writersTable} WHERE "target" NOT IN (SELECT lower("name") FROM sqlite_schema WHERE "type" = 'table')`,
     );
@@ -339,14 +334,6 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       .get(this.table.location)?.writer;
     if (owner !== writer)
       throw new TargetOwnedError(this.table.name, String(owner), writer);
-    recordCopy(database, {
-      connection,
-      stream: this.stream.name,
-      writer,
-      location: this.table.location,
-      relation: this.table.name,
-      files: storedFileFields(this.configuration),
-    });
   }
 
   private exists(database: DatabaseSync, location: string): boolean {
@@ -463,12 +450,8 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   // The target as its first commit makes it: its owner, the table, the shapes
   // of its columns, its history, the index its mode owns, its reader view and
   // its descriptions.
-  #create(
-    database: DatabaseSync,
-    claimant: Claimant,
-    replacing: boolean,
-  ): void {
-    this.own(database, claimant);
+  #create(database: DatabaseSync, writer: string, replacing: boolean): void {
+    this.own(database, writer);
     database.exec(this.table.createTableSQL);
     this.#shapes.record(database, this.table.raw);
     this.history.create(database, this.written);
@@ -546,11 +529,14 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       .run(this.table.location);
   }
 
+  // A reload's hidden target, beside the target and invisible to readers.
+  get #hiddenName(): string {
+    return `_elt_next_${this.hash}`;
+  }
+
   #dropHidden(database: DatabaseSync): void {
-    database.exec(
-      `DROP TABLE IF EXISTS ${quoteIdentifier(this.table.hiddenName)}`,
-    );
-    this.#shapes.forget(database, this.table.hiddenName);
+    database.exec(`DROP TABLE IF EXISTS ${quoteIdentifier(this.#hiddenName)}`);
+    this.#shapes.forget(database, this.#hiddenName);
   }
 
   // Whether the table stored under the name has the definition, by the text
@@ -599,8 +585,8 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   #hiddenFit(database: DatabaseSync): StoredFit {
     return this.#defined(
       database,
-      this.table.hiddenName,
-      this.table.definition(quoteIdentifier(this.table.hiddenName)),
+      this.#hiddenName,
+      this.table.definition(quoteIdentifier(this.#hiddenName)),
     );
   }
 
@@ -961,7 +947,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       } finally {
         database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
       }
-      this.#shapes.forget(database, this.table.hiddenName);
+      this.#shapes.forget(database, this.#hiddenName);
       this.#shapes.forget(database, this.table.raw);
       this.#shapes.record(database, this.table.raw);
     });
@@ -979,7 +965,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   // commit, and gives its rows to the target at complete().
   prepare(
     load: SQLiteLoad,
-    { writer, connection, reloading }: Claimant & { reloading: boolean },
+    { writer, reloading }: { writer: string; reloading: boolean },
   ): Stage<'sqlite'> {
     const { database, loadedAt } = load;
     const name = quoteIdentifier(`_elt_stage_${this.hash}`);
@@ -987,7 +973,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     // The rows of a commit that belong to the partitions a reload reloads.
     const reloadName = quoteIdentifier(`_elt_reload_stage_${this.hash}`);
     const reloadStage = `temp.${reloadName}`;
-    const hidden = quoteIdentifier(this.table.hiddenName);
+    const hidden = quoteIdentifier(this.#hiddenName);
     const staging = (table: string) =>
       `CREATE TEMP TABLE ${table} (${seq} INTEGER PRIMARY KEY, ${op} TEXT NOT NULL, ${this.table.columns.map((column) => `${column.quotedName} ${column.storageType}`).join(', ')}, ${version} TEXT)`;
     let mode: ReloadMode;
@@ -997,7 +983,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     const open = (at: ReloadMode) => at === 'reload' || at === 'continue';
     const into = () => (open(mode) ? hidden : this.table.quotedRaw);
     const tables = () =>
-      [this.table.raw, ...(open(mode) ? [this.table.hiddenName] : [])].filter(
+      [this.table.raw, ...(open(mode) ? [this.#hiddenName] : [])].filter(
         (table) => this.exists(database, identifiers.key(table)),
       );
     mode = transaction(
@@ -1050,10 +1036,10 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     // stage's.
     const claimTarget = () => {
       if (open(mode)) {
-        this.own(database, { writer, connection });
+        this.own(database, writer);
         return false;
       }
-      this.#create(database, { writer, connection }, this.replaces);
+      this.#create(database, writer, this.replaces);
       return this.replaces;
     };
     const claimed = () => false;
@@ -1111,7 +1097,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
               if (mode === 'reload') {
                 this.#dropHidden(database);
                 database.exec(`CREATE TABLE ${this.table.definition(hidden)}`);
-                this.#shapes.record(database, this.table.hiddenName);
+                this.#shapes.record(database, this.#hiddenName);
                 this.build(database, hidden);
               }
               if (open(mode)) this.#reload(database, reloads);

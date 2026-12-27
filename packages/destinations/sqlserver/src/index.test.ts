@@ -380,6 +380,25 @@ async function waitingIn(
   await Promise.race([waitFor(waiting, { signal, interval: 100 }), settled]);
 }
 
+// Stops each transaction that inserts into a table of _warehouse, or deletes
+// from it, at a gate, until the disposal of what it gives (platform setup that
+// no operation of the destination gives).
+async function gated(
+  admin: SqlServerQueryable,
+  holders: SqlServerQueryable,
+  { table, on }: { table: string; on: 'INSERT' | 'DELETE' },
+) {
+  await admin.query(
+    `CREATE TRIGGER _warehouse.gate ON _warehouse.${table} AFTER ${on} AS
+       EXEC sp_getapplock @Resource = N'test gate', @LockMode = N'Shared', @LockOwner = N'Transaction', @LockTimeout = -1;`,
+    {},
+  );
+  return await holding(
+    holders,
+    `EXEC sp_getapplock @Resource = N'test gate', @LockMode = N'Exclusive', @LockOwner = N'Transaction';`,
+  );
+}
+
 test(
   'connections of one pipeline that open their loads in one database at the same time each load their notes, and none is chosen as a deadlock victim',
   { skip: emulation },
@@ -594,18 +613,10 @@ test(
 
 void test.each(
   [
-    [
-      'a table that exists',
-      ['notes_0', 'notes_1'],
-      "UPDATE _warehouse._elt_copies SET [relation] = [relation] WHERE [target] = N'raw_notes_0'",
-    ],
-    [
-      'a new table with the name before its own',
-      ['notes_1'],
-      "INSERT INTO _warehouse._elt_copies ([target], [connection], [stream], [writer], [relation], [files]) VALUES (N'raw_notes_0', N'notes_0', N'notes', N'held', N'notes_0', N'[]')",
-    ],
+    ['a table that exists', ['notes_0', 'notes_1'], 'raw_notes_0'],
+    ['a new table with the name before its own', ['notes_1'], '_elt_writers'],
   ] as const,
-  ([other, loaded, hold]) =>
+  ([other, loaded, table]) =>
     test(
       `a load into an existing table ends while the first commit of a load into ${other} is still open`,
       { skip: emulation },
@@ -628,17 +639,16 @@ void test.each(
         for (const name of loaded) await run(name);
         copies.notes_1.source.held.push({ n: 2, text: 'more' });
         copies.notes_0.source.held.push({ n: 2, text: 'more' });
-        // A session holds the record of the copy that the first commit of
-        // notes_0 writes after the owner of its table, so that commit stays
-        // open (platform setup that no operation of the destination gives).
+        // The first commit of notes_0 stops once it holds the owner of its
+        // table: at its first row, or at the owner that it inserts.
         await using holders = new SqlServerDatabase(login).dataSource();
-        const holder = await holding(holders, hold);
+        const gate = await gated(admin, holders, { table, on: 'INSERT' });
         const open = run('notes_0');
         let beside;
         let ended = false;
         let endedBeside;
         try {
-          await waitingIn(admin, '_elt_copies', open, t.signal);
+          await waitingIn(admin, 'test gate', open, t.signal);
           beside = run('notes_1').then(() => {
             ended = true;
           });
@@ -646,7 +656,7 @@ void test.each(
           await waitingIn(admin, '_elt_writers', beside, t.signal);
           endedBeside = ended;
         } finally {
-          await holder[Symbol.asyncDispose]();
+          await gate[Symbol.asyncDispose]();
           await Promise.all([open, beside]);
         }
 
@@ -715,20 +725,19 @@ test(
     const { login, admin } = database;
     const copy = (text: string) => refreshing(login, { name: 'notes', text });
     await copy('first').run();
-    // A session holds the record of the copy, which the first commit of the
-    // next run takes after the owner of its table, so that commit stays open
-    // (platform setup that no operation of the destination gives).
+    // The first commit of the next run stops at its first row, once it holds
+    // the owner of its table.
     await using holders = new SqlServerDatabase(login).dataSource();
-    const holder = await holding(
-      holders,
-      'UPDATE _warehouse._elt_copies SET [relation] = [relation]',
-    );
+    const gate = await gated(admin, holders, {
+      table: 'raw_notes',
+      on: 'INSERT',
+    });
     const open = copy('second').run();
     let clearing;
     let ended = false;
     let endedBeside;
     try {
-      await waitingIn(admin, '_elt_copies', open, t.signal);
+      await waitingIn(admin, 'test gate', open, t.signal);
       clearing = copy('second')
         .clear()
         .then(() => {
@@ -738,7 +747,7 @@ test(
       await waitingIn(admin, '_elt_writers', clearing, t.signal);
       endedBeside = ended;
     } finally {
-      await holder[Symbol.asyncDispose]();
+      await gate[Symbol.asyncDispose]();
       await Promise.all([open, clearing]);
     }
 
@@ -752,43 +761,35 @@ test(
 );
 
 test(
-  'two connections that load one copy at the same time, with no record of it yet, both load it',
+  'two connections that load one copy at the same time leave the rows of one of them',
   { skip: emulation },
   async (t) => {
     await using database = await scratch();
     const { login, admin } = database;
     const copy = (name: string) =>
-      refreshing(login, { name, id: 'notes', text: 'one note' });
-    await copy('notes').run();
-    // The rest is platform setup that no operation of the destination gives.
-    // The record is absent, as in a database that an earlier version loaded,
-    // and each commit that deletes it, before it writes its own, stops at a
-    // gate until both commits are there, or one waits for the other.
-    await admin.query('TRUNCATE TABLE _warehouse._elt_copies', {});
-    await admin.query(
-      `CREATE TRIGGER _warehouse.gate ON _warehouse._elt_copies AFTER DELETE AS
-         EXEC sp_getapplock @Resource = N'_elt_copies gate', @LockMode = N'Shared', @LockOwner = N'Transaction', @LockTimeout = -1;`,
-      {},
-    );
+      refreshing(login, { name, id: 'notes', text: name });
+    await copy('first').run();
+    // The first commit of left stops at its first row, and that of right comes
+    // meanwhile.
     await using holders = new SqlServerDatabase(login).dataSource();
-    const gate = await holding(
-      holders,
-      `EXEC sp_getapplock @Resource = N'_elt_copies gate', @LockMode = N'Exclusive', @LockOwner = N'Transaction';`,
-    );
-    const both = Promise.allSettled([copy('left').run(), copy('right').run()]);
+    const gate = await gated(admin, holders, {
+      table: 'raw_notes',
+      on: 'INSERT',
+    });
+    const left = copy('left').run();
+    let right;
     try {
-      await waitingIn(admin, '_elt_copies', both, t.signal, 2);
+      await waitingIn(admin, 'test gate', left, t.signal);
+      right = copy('right').run();
+      // Returns when both wait, for whatever, or when right ends.
+      await waitingIn(admin, ' ', right, t.signal, 2);
     } finally {
       await gate[Symbol.asyncDispose]();
-      await both;
+      await Promise.all([left, right]);
     }
 
-    assert.deepEqual(
-      (await both).map(({ status }) => status),
-      ['fulfilled', 'fulfilled'],
-    );
     assert.deepEqual(await admin.query('SELECT text FROM marts.notes', {}), [
-      { text: 'one note' },
+      { text: 'right' },
     ]);
   },
 );
@@ -1455,22 +1456,16 @@ test(
     const { reached, release, step } = heldStep();
     const second = copying('second', step).run();
     await Promise.race([reached, second]);
-    // The clear stops at a gate after it read the owner and deleted the rows,
-    // which an append never does (platform setup that no operation of the
-    // destination gives).
-    await admin.query(
-      `CREATE TRIGGER _warehouse.gate ON _warehouse.raw_notes AFTER DELETE AS
-         EXEC sp_getapplock @Resource = N'clear gate', @LockMode = N'Shared', @LockOwner = N'Transaction', @LockTimeout = -1;`,
-      {},
-    );
+    // The clear stops after it read the owner and deleted the rows, which an
+    // append never does.
     await using holders = new SqlServerDatabase(login).dataSource();
-    const gate = await holding(
-      holders,
-      `EXEC sp_getapplock @Resource = N'clear gate', @LockMode = N'Exclusive', @LockOwner = N'Transaction';`,
-    );
+    const gate = await gated(admin, holders, {
+      table: 'raw_notes',
+      on: 'DELETE',
+    });
     const clearing = first.clear();
     try {
-      await waitingIn(admin, 'clear gate', clearing, t.signal);
+      await waitingIn(admin, 'test gate', clearing, t.signal);
       release();
       // Returns when the load of second ends, or waits for the clear.
       await waitingIn(admin, '_elt_writers', second, t.signal);

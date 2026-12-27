@@ -238,8 +238,7 @@ Each commit:
 - Each row has `committed_in` (`INTEGER`), the number of the commit that last wrote it. See [commit numbers and positions](#commit-numbers-and-positions).
 - An overwrite replaces the rows of the table by difference, with `DELETE`, not `TRUNCATE`, at the commit of its stream: each stored row that no staged record matches by `_elt_row_hash` goes, each record that no row matches enters, and each row that matches stays as it is. Two identical rows match as a multiset, so a keyless overwrite that sends one of them again removes only the other. The exclusive lock of `TRUNCATE` would block readers until the commit ends. Until then, readers see the earlier load. A [reset](../../elt/README.md#resets) deletes its scope in the same way. See [ADR 0004](./docs/adr/0004-an-overwrite-deletes-rows-and-does-not-truncate.md).
 - Deduplication upserts on a unique index that is named after the table and the key (`_elt_dedup_<hash>`). Postgres makes the index one time, and makes it again only when the key changes. A load that replaces the rows makes the index after it removes the rows that leave.
-- The writer of each table is in `_warehouse._elt_writers`, by the [target ownership](../../elt/README.md#target-ownership) rule.
-- The copy of each table, with its connection, is in `_warehouse._elt_copies`, so a host can drop the [retired copies](../../elt/README.md#target-ownership) of a connection.
+- The writer of each table is in `_warehouse._elt_writers`, by the [target ownership](../../elt/README.md#target-ownership) rule. The first commit of a load, the commit that completes a reload and a clear each hold the row of the writer to the end of their transaction. Thus two of them on one table run one after the other, and two on different tables do not wait for each other ([ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md)).
 
 Shape changes:
 
@@ -358,7 +357,7 @@ A reading as of a position:
 
 ## Apply the warehouse
 
-`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the copies (`_warehouse._elt_copies`), of the reloads, of the recorded shapes (`_warehouse._elt_shapes`) and of the files, and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
+`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads, of the recorded shapes (`_warehouse._elt_shapes`) and of the files, and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
 
 - The host applies it before the first pass, and again after each upgrade of elt-postgresql: `warehouse.apply(postgresSession(sql), { rows })`. `rows: 'keep'` keeps the rows of a stale table; `rows: 'replace'` makes it again, empty.
 - A load, `install()`, a clear, the file storage and a view's refresh only check it, and throw `SchemaDriftError` that names each missing or stale object. They run no DDL on these objects.
@@ -864,7 +863,7 @@ src/
   postgres-table.ts               PostgresTable: the reader name, the raw table and the columns
   postgres-columns.ts             PostgresColumns: the explicit columns, and the columns of a stream schema
   postgres-column.ts              PostgresColumn: the type of each column, and the encode of its value
-  postgres-identifiers.ts         the naming rule of Postgres, rawTable, and hiddenTable: the hidden target of a reload
+  postgres-identifiers.ts         the naming rule of Postgres, and rawTable
   identifier.ts                   the refusal of a name that Postgres cannot hold, and literal
   postgres-warehouse.ts           warehouse: the declaration that the host applies, with the catalog
   postgres-schemas.ts             marts and _warehouse, inMarts and inWarehouse
@@ -876,7 +875,6 @@ src/
   postgres-deduplicating-writer.ts the writer of a deduplicating load
   postgres-fit.ts                 the stored columns of a table, and whether they fit the stream
   postgres-shapes.ts              the statements that record the shapes of nested columns in _elt_shapes
-  postgres-copies.ts              the record of the copy of each target in _elt_copies, and the drop of a retired copy
   postgres-comments.ts            the comments of a target
   postgres-reader-view.ts         the reader view of a table, as of a position
   postgres-history.ts             the history of a table, and the row hash

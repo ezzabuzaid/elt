@@ -7,7 +7,7 @@ import {
   type SemaphoreSlim,
   delay,
 } from '@zukhruf/async';
-import { CheckpointFencedError, type Engine } from '@zukhruf/checkpoint';
+import { CheckpointFencedError } from '@zukhruf/checkpoint';
 
 import {
   type DeclaredCopy,
@@ -45,9 +45,7 @@ import {
 } from './derived-dataset.ts';
 import { DerivedGraph } from './derived-graph.ts';
 import { DerivedRefreshes } from './derived-refreshes.ts';
-import type { Destinations } from './destination.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
-import type { FileStorage } from './file-storage.ts';
 import { interleave } from './interleave.ts';
 import {
   PassFailed,
@@ -59,7 +57,6 @@ import {
 } from './pass-channels.ts';
 import { RaisedFailure, raisedFrom } from './raised-failure.ts';
 import { replicate } from './replication.ts';
-import { type CopyRecord, RetiredCopy } from './retired-copy.ts';
 import { brokenSignals, watchSignals } from './signal-watch.ts';
 import { SnapshotIndexes } from './snapshot-indexes.ts';
 import type { FailureType, Source } from './source.ts';
@@ -325,55 +322,6 @@ export class Pipeline<Target extends DestinationTarget> {
     for (const copy of await this.#configured(steps, 'cleared'))
       await clearCopy(copy, this.#clock);
     if (steps.length > 0) await this.#forgetDerived();
-  }
-
-  // The retired copies of a connection in destination: what a connection of
-  // that name loaded with a copy that no connection of this pipeline declares,
-  // because its source dropped the stream or the host removed the copy. The
-  // connection itself need not be declared, and then each of its copies is
-  // retired. It changes nothing, so a host can count the rows and ask before
-  // it drops them (ADR 0064).
-  async retired(
-    connection: string,
-    destination: Destinations<Target>[Engine],
-  ): Promise<readonly RetiredCopy<Target>[]> {
-    return (await destination.recordedCopies(connection))
-      .filter(({ record }) => !this.#declares(record))
-      .map((copy) => new RetiredCopy(destination, copy));
-  }
-
-  // Drops what retired copies left: the target with its history and its
-  // reader relation, the checkpoints, the stored files, and what the derived
-  // datasets made of the rows, as a clear removes it. files holds each storage
-  // that a copy stored files in; a missing one is refused before anything
-  // goes. A target that another copy took over is left as it is. The copies are
-  // forgotten last, so after a stop or a failure retired() still gives them,
-  // and the same drop again removes the rest (ADR 0064).
-  async drop(
-    copies: readonly RetiredCopy<Target>[],
-    { files }: { readonly files: readonly FileStorage[] },
-  ): Promise<void> {
-    for (const copy of copies) {
-      if (this.#declares(copy.record))
-        throw new TypeError(
-          `Stream ${copy.record.stream} of connection ${copy.record.connection} is declared; clear its copy instead`,
-        );
-      copy.storages(files);
-    }
-    if (copies.length === 0) return;
-    for (const copy of copies) await copy.drop(this.#clock, files);
-    await this.#forgetDerived();
-    for (const copy of copies) await copy.forget();
-  }
-
-  // Whether a copy of any connection writes the location of a record with its
-  // writer, so a renamed connection keeps what it loaded under its old name.
-  #declares({ location, writer }: CopyRecord): boolean {
-    return this.#copies.some(
-      ({ connection: { source, destination }, copy }) =>
-        copy.writer(source) === writer &&
-        destination.location(copy.to) === location,
-    );
   }
 
   // No dataset is skipped for one that failed (ADR 0061), as each compares its

@@ -125,13 +125,6 @@ export {
   WholeStream,
   wholeStream,
 } from './core/reloads.ts';
-export {
-  type CopyRecord,
-  RetiredCopy,
-  type StoredFileField,
-  readStoredFileFields,
-  storedFileFields,
-} from './core/retired-copy.ts';
 export { StreamChangeError } from './core/stream-change.ts';
 export {
   type FieldSchema,

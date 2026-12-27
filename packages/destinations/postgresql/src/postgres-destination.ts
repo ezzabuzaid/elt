@@ -2,9 +2,7 @@ import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
 import { PostgresDatabase } from '@zukhruf/database/postgres';
 
 import {
-  type Clearing,
   type CopyConfiguration,
-  type CopyRecord,
   Destination,
   type Destinations,
   type FailureType,
@@ -20,7 +18,6 @@ import { type PostgresReading, readAsOf } from './postgres-as-of.ts';
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
-import { dropCopy, forgetCopy, recordedCopies } from './postgres-copies.ts';
 import { PostgresDeduplicatingWriter } from './postgres-deduplicating-writer.ts';
 import { failureType } from './postgres-failure-type.ts';
 import { PostgresFiles } from './postgres-files.ts';
@@ -30,7 +27,6 @@ import { PostgresOverwriteWriter } from './postgres-overwrite-writer.ts';
 import { warehouse } from './postgres-schemas.ts';
 import { PostgresSession, connectionUrl } from './postgres-session.ts';
 import { PostgresTable } from './postgres-table.ts';
-import { warehouse as declaration } from './postgres-warehouse.ts';
 import type { PostgresWriter } from './postgres-writer.ts';
 
 // Loads into one database: each target is a reader view in marts over a raw
@@ -109,10 +105,7 @@ export class PostgresDestination extends Destination<
         new PostgresDatabase(load.queryable, { schema: warehouse }),
       ),
       prepare: (configuration, target, binding) =>
-        this.createWriter(configuration, target).prepare(load, {
-          ...binding,
-          connection: owner.connection,
-        }),
+        this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
     };
   }
@@ -129,36 +122,6 @@ export class PostgresDestination extends Destination<
       ),
       [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
     };
-  }
-
-  override async recordedCopies(
-    connection: string,
-  ): Promise<
-    readonly { readonly record: CopyRecord; readonly rows: number }[]
-  > {
-    await using session = new PostgresSession(this.#url, 'elt');
-    const queryable = postgresSession(session.sql);
-    await declaration.check(queryable);
-    return await recordedCopies(queryable, connection);
-  }
-
-  override async dropCopy(
-    record: CopyRecord,
-    { clock, reset }: Pick<Clearing<'postgres'>, 'clock' | 'reset'>,
-  ): Promise<boolean> {
-    let dropped = false;
-    await reset(async ({ queryable }) => {
-      dropped = await dropCopy(queryable, record, {
-        at: new Date(clock.Date.now()),
-        retention: this.retention,
-      });
-    });
-    return dropped;
-  }
-
-  override async forgetCopy(record: CopyRecord): Promise<void> {
-    await using session = new PostgresSession(this.#url, 'elt');
-    await forgetCopy(postgresSession(session.sql), record);
   }
 
   override failureType(error: unknown): FailureType {

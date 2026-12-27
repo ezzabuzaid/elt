@@ -18,17 +18,6 @@ function raisingContent(source: Source, content: FileContent): FileContent {
   return new RaisingContent(content.path);
 }
 
-// The scope of the files that a writer stores for one field of a location.
-export const fileScope = ({
-  location,
-  writer,
-  field,
-}: {
-  readonly location: string;
-  readonly writer: string;
-  readonly field: string;
-}): string => JSON.stringify({ location, writer, field });
-
 // The shared transfer owns coordination. Stores own bytes; destinations only
 // expose the scalar values their rows actually retain after deduplication.
 // What a call into a storage throws fails as a RaisedFailure of the storage;
@@ -52,8 +41,11 @@ export class FileTransfer {
   }
 
   private scope(read: FileRead): string {
-    const { location, writer } = this;
-    return fileScope({ location, writer, field: read.name });
+    return JSON.stringify({
+      location: this.location,
+      writer: this.writer,
+      field: read.name,
+    });
   }
 
   async record(record: unknown): Promise<unknown> {

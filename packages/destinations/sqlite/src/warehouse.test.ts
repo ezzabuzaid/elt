@@ -142,7 +142,6 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
     { name: '_elt_commits', kind: 'table', drift: 'missing' },
     { name: '_elt_commits_load', kind: 'index', drift: 'missing' },
     { name: '_elt_writers', kind: 'table', drift: 'missing' },
-    { name: '_elt_copies', kind: 'table', drift: 'missing' },
     { name: '_elt_reloads', kind: 'table', drift: 'missing' },
     { name: '_elt_shapes', kind: 'table', drift: 'missing' },
     { name: '_elt_files', kind: 'table', drift: 'missing' },

@@ -5,11 +5,11 @@ A host wants the data that elt copies in a SQL Server or Azure SQL database, wit
 ## Language
 
 **Schema**:
-One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the copies (`_elt_copies`), the checkpoints, the numbering and the sync history. A host names no schema.
+One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
 _Avoid_: Database (a database holds the two schemas), owner
 
 **Warehouse declaration**:
-The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object whose shape no stream decides: the two schemas, the numbering, the writers, the copies (`_elt_copies`), the reloads, the files, the sync history and `derived_status`. The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. The views of the sync history and the catalog in `marts` stay with `install()`, since a SQL Server declaration cannot describe them yet. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object whose shape no stream decides: the two schemas, the numbering, the writers, the reloads, the files, the sync history and `derived_status`. The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. The views of the sync history and the catalog in `marts` stay with `install()`, since a SQL Server declaration cannot describe them yet. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
 _Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two SQL Server schemas)
 
 **Login**:
@@ -152,7 +152,7 @@ A database user or role of the host that calls `positions()` and `reading()` wit
 _Avoid_: Reader (any session that queries `marts` is a reader), grantee
 
 **Application lock**:
-A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)), except the lock on the owner of a target: a commit, a clear and a drop lock its key in `_warehouse._elt_writers` until they end ([ADR 0024](./docs/adr/0024-a-commit-reads-the-owner-of-its-target-by-its-key.md)).
+A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)), except the lock on the owner of a target: a commit and a clear lock its key in `_warehouse._elt_writers` until they end, and the first commit of a load then also takes an application lock of the target ([ADR 0024](./docs/adr/0024-a-commit-reads-the-owner-of-its-target-by-its-key.md)).
 _Avoid_: Advisory lock (Postgres's word), mutex (a lock of `@zukhruf/mutex`, which the destination does not use since elt 32d406bf)
 
 **Held transaction**:

@@ -1,5 +1,3 @@
-import { hash } from 'node:crypto';
-
 import { Identifiers } from '@eltjs/elt';
 
 // SQL Server keeps 128 characters of a name, and the default collation of a
@@ -45,8 +43,3 @@ export function quote(name: string): string {
 export function literal(text: string): string {
   return `N'${text.replaceAll("'", "''")}'`;
 }
-
-// The hidden target of a reload, beside the target and invisible to readers,
-// by the target's qualified name.
-export const hiddenTable = (target: string) =>
-  `_elt_next_${hash('sha256', target).slice(0, 40)}`;

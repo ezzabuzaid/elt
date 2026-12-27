@@ -1,6 +1,6 @@
 # A host drops what a connection loaded with copies that it declares no longer
 
-Status: Accepted 2026-12-27.
+Status: withdrawn 2026-12-27 (accepted the same day). No host called `Pipeline.retired` or `Pipeline.drop`, reviews confirmed faults in them, and stored data can be wiped and loaded again at any time, which removes each leftover table. So both calls went, with the `_elt_copies` table. Backlog #11491 holds the faults, and the design to start from when a host has a table that a rebuild of the warehouse may not remove. The text below is the decision as it was.
 
 Decision-makers: the implementer, by the leading tools below, on the request of the main session. Ezz has not reviewed it.
 

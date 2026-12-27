@@ -89,7 +89,7 @@ The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the c
 _Avoid_: Checkpoint file, state database
 
 **Warehouse declaration**:
-`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_copies`, `_elt_reloads`, `_elt_shapes`, `_elt_files`, `_elt_histories`, the catalog, and the sync history with its views. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
+`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_shapes`, `_elt_files`, `_elt_histories`, the catalog, and the sync history with its views. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
 _Avoid_: Schema, migration, system tables
 
 **Sole writer**:

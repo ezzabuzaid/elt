@@ -29,14 +29,12 @@ import {
   keptColumns,
   readPartitions,
   reloadMode,
-  storedFileFields,
   wholeStream,
 } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
-import { waitingAtMost } from './sql-server-connection.ts';
-import { holdOwner, recordCopy } from './sql-server-copies.ts';
+import { takeLock, waitingAtMost } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import {
@@ -47,7 +45,7 @@ import {
   targetFit,
 } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
-import { hiddenTable, identifiers, quote } from './sql-server-identifiers.ts';
+import { identifiers, quote } from './sql-server-identifiers.ts';
 import {
   type SqlServerLoad,
   reloadStagePrefix,
@@ -130,12 +128,6 @@ const columnsByKey = async (
     ]),
   );
 
-// Who claims a target: the copy, and the connection that loads it.
-export type Claimant = {
-  readonly writer: string;
-  readonly connection: string;
-};
-
 // Loads a stream into its raw table: what each mode shares, the claim of the
 // target, the stage of each commit, and the clear. Each mode merges the stage
 // into the table in its own way. Each row is told apart by _elt_row, its
@@ -197,7 +189,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   }
 
   get #hiddenName(): string {
-    return hiddenTable(this.qualifiedName);
+    return `_elt_next_${this.#hash}`;
   }
 
   // The name that the target takes in the swap of a reload, before it goes.
@@ -359,15 +351,15 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint. Each read seeks the
   // primary key and keeps its lock until the commit ends (ADR 0024). The owner
-  // of a target that exists is read with a shared lock: it holds a clear or a
-  // drop that would release the owner, and waits for no commit of another
-  // target. Only a target with no owner takes the update lock on the range of
-  // its key, so the second of two commits that would both insert the owner
-  // waits for the first and then finds its owner.
-  async #own(
-    connection: SqlServerQueryable,
-    { writer, connection: connector }: Claimant,
-  ): Promise<void> {
+  // of a target that exists is read with a shared lock: it holds a clear that
+  // would release the owner, and waits for no commit of another target. Only a
+  // target with no owner takes the update lock on the range of its key, so the
+  // second of two commits that would both insert the owner waits for the first
+  // and then finds its owner. Two commits of one writer share the lock on the
+  // owner, so the application lock of the target then lets one first commit at
+  // a time touch its rows: two loads of one copy at once would else each
+  // replace the rows that it read, and leave the rows of both.
+  async #own(connection: SqlServerQueryable, writer: string): Promise<void> {
     const [row] = await connection.query(
       `DECLARE @owner nvarchar(max);
        IF OBJECT_ID(@table, N'U') IS NOT NULL
@@ -391,22 +383,34 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     );
     if (row?.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
-    await recordCopy(connection, this.table.raw, {
-      connection: connector,
-      stream: this.stream.name,
-      writer,
-      relation: this.table.name,
-      files: storedFileFields(this.configuration),
-    });
+    await takeLock(
+      connection,
+      `${writersTable}:${identifiers.key(this.table.raw)}`,
+    );
+  }
+
+  // The owner of the target, as a clear reads it before it touches a row of
+  // the target. Until the transaction ends no commit reads or records an owner
+  // of the target (ADR 0024): the lock on the row of the owner waits for each
+  // open commit that read it, and an absent owner is locked as the range where
+  // its row would be, in the mode that lets a commit read the owner next to it.
+  async #holdOwner(
+    connection: SqlServerQueryable,
+  ): Promise<string | undefined> {
+    const [row] = await connection.query(
+      `DECLARE @owner nvarchar(max);
+       SELECT @owner = [writer] FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE [target] = @target;
+       UPDATE ${writersTable} SET [writer] = [writer] WHERE [target] = @target;
+       SELECT @owner AS [writer];`,
+      { target: this.table.raw },
+    );
+    return typeof row?.writer === 'string' ? row.writer : undefined;
   }
 
   // The target as its first commit makes it: its owner, the table, its
   // shapes, its history and its descriptions, and the reader view.
-  async #create(
-    connection: SqlServerQueryable,
-    claimant: Claimant,
-  ): Promise<void> {
-    await this.#own(connection, claimant);
+  async #create(connection: SqlServerQueryable, writer: string): Promise<void> {
+    await this.#own(connection, writer);
     await connection.query(
       `IF OBJECT_ID(@table, N'U') IS NULL
        BEGIN
@@ -1040,7 +1044,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         new Date(clock.Date.now()),
         this.#retention,
       );
-      const owner = await holdOwner(connection, this.table.raw);
+      const owner = await this.#holdOwner(connection);
       const [table] = await connection.query(
         `SELECT IIF(OBJECT_ID(@table, N'U') IS NULL, 0, 1) AS [made]`,
         { table: this.qualifiedName },
@@ -1079,11 +1083,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // table, or the hidden target of a new reload.
   async prepare(
     load: SqlServerLoad,
-    {
-      writer,
-      connection: connector,
-      reloading,
-    }: Claimant & { reloading: boolean },
+    { writer, reloading }: { writer: string; reloading: boolean },
   ): Promise<Stage<'sqlserver'>> {
     const connection = load.dataSource;
     const stage = inWarehouse(`${stagePrefix}${load.id}_${this.#hash}`);
@@ -1243,21 +1243,19 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     const unclaimed = (): Claim => {
       if (open())
         return {
-          claim: (connection) =>
-            this.#own(connection, { writer, connection: connector }),
+          claim: (connection) => this.#own(connection, writer),
           changedNone: forgetCommit,
           replaces: false,
         };
       if (mode === 'create')
         return {
-          claim: (connection) =>
-            this.#create(connection, { writer, connection: connector }),
+          claim: (connection) => this.#create(connection, writer),
           changedNone: async () => {},
           replaces: this.replaces,
         };
       return {
         claim: async (connection) => {
-          await this.#own(connection, { writer, connection: connector });
+          await this.#own(connection, writer);
           await this.#view.describe(connection);
         },
         changedNone: forgetCommit,

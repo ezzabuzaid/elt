@@ -1972,6 +1972,342 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
   );
 });
 
+// Resolves once count sessions of the database wait for a lock, or once run
+// ended.
+async function waitingSessions(
+  sql: postgres.Sql,
+  count: number,
+  run: Promise<unknown>,
+  signal: AbortSignal,
+): Promise<void> {
+  let ended = false;
+  const settled = run.finally(() => {
+    ended = true;
+  });
+  const blocked = async () => {
+    if (ended) return;
+    const [row] = await sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+    assert.equal(row?.n, count);
+  };
+  await Promise.race([waitFor(blocked, { signal }), settled]);
+}
+
+void test.each(['a load', 'a clear'] as const, (second) =>
+  test(`${second} of a full refresh copy that comes while its first commit is open waits for that commit, and then leaves no row of it`, async (t) => {
+    await using database = await databases.database();
+    await using clients = new AsyncDisposableStack();
+    const sql = clients.adopt(
+      postgres(database.connectionString, { max: 2, onnotice: () => {} }),
+      (sql) => sql.end(),
+    );
+    const stream = new Stream({
+      name: 'notes',
+      jsonSchema: {
+        type: 'object',
+        description: 'A note.',
+        properties: { id: { type: 'string', description: 'Id of the note.' } },
+        required: ['id'],
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['full_refresh'],
+    });
+    const destination = new PostgresDestination({
+      url: database.connectionString,
+    });
+    // Two connections that load one copy, which no checkpoint fences.
+    const copying = (name: string) => {
+      const source = new Messages(stream, name);
+      source.messages = rows(stream, [{ id: name }]);
+      return new Pipeline({
+        clock: globalThis,
+        history: new PostgresSyncHistory({ url: database.connectionString }),
+        connections: [
+          new Connection({
+            name,
+            source,
+            destination,
+            steps: [
+              new Copy(stream, destination.table('notes'), {
+                id: 'notes',
+                syncMode: 'full_refresh',
+                destinationSyncMode: 'overwrite',
+              }),
+            ],
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      });
+    };
+    await copying('first').run();
+    // The first commit of left stops at its first row (platform setup that no
+    // operation of the destination gives).
+    await sql.unsafe(
+      `CREATE FUNCTION public.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
+       CREATE TRIGGER gate AFTER INSERT ON _warehouse.raw_notes FOR EACH ROW EXECUTE FUNCTION public.gate()`,
+    );
+    const gate = await sql.reserve();
+    await gate`SELECT pg_advisory_lock(1)`;
+    const left = copying('left').run();
+    let right: Promise<unknown> | undefined;
+    try {
+      await waitingSessions(sql, 1, left, t.signal);
+      right =
+        second === 'a load' ? copying('right').run() : copying('right').clear();
+      await waitingSessions(sql, 2, right, t.signal);
+    } finally {
+      await gate`SELECT pg_advisory_unlock(1)`;
+      gate.release();
+      await Promise.all([left, right]);
+    }
+
+    assert.deepEqual(
+      [...(await sql`SELECT id FROM marts.notes`)],
+      second === 'a load' ? [{ id: 'right' }] : [],
+    );
+  }),
+);
+
+test('a load and a clear do not wait for the open first commit of another target', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, { max: 2, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const stream = new Stream({
+    name: 'notes',
+    jsonSchema: {
+      type: 'object',
+      description: 'A note.',
+      properties: { id: { type: 'string', description: 'Id of the note.' } },
+      required: ['id'],
+    },
+    primaryKey: ['id'],
+    supportedSyncModes: ['full_refresh'],
+  });
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  const copying = (table: string, id: string) => {
+    const source = new Messages(stream, table);
+    source.messages = rows(stream, [{ id }]);
+    return new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: database.connectionString }),
+      connections: [
+        new Connection({
+          name: table,
+          source,
+          destination,
+          steps: [
+            new Copy(stream, destination.table(table), {
+              id: table,
+              syncMode: 'full_refresh',
+              destinationSyncMode: 'overwrite',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+  };
+  for (const table of ['held', 'loaded', 'cleared'])
+    await copying(table, 'old').run();
+  // The first commit of held stops at its first row (platform setup that no
+  // operation of the destination gives).
+  await sql.unsafe(
+    `CREATE FUNCTION public.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
+     CREATE TRIGGER gate AFTER INSERT ON _warehouse.raw_held FOR EACH ROW EXECUTE FUNCTION public.gate()`,
+  );
+  const gate = await sql.reserve();
+  await gate`SELECT pg_advisory_lock(1)`;
+  const holding = copying('held', 'new').run();
+  let whileHeld;
+  try {
+    await waitingSessions(sql, 1, holding, t.signal);
+    await copying('loaded', 'new').run();
+    await copying('cleared', 'new').clear();
+    whileHeld = await sql`
+      SELECT 'held' AS "table", id FROM marts.held
+      UNION ALL SELECT 'loaded', id FROM marts.loaded
+      UNION ALL SELECT 'cleared', id FROM marts.cleared`;
+  } finally {
+    await gate`SELECT pg_advisory_unlock(1)`;
+    gate.release();
+    await holding;
+  }
+
+  assert.deepEqual(
+    [...whileHeld],
+    [
+      { table: 'held', id: 'old' },
+      { table: 'loaded', id: 'new' },
+    ],
+  );
+});
+
+test('a clear that comes while a completed reload replaces the target waits for that commit, and then leaves no row of it', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, { max: 2, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  // A full refresh whose stream has the fields, so a field more reloads it.
+  const copying = (...fields: string[]) => {
+    const stream = new Stream({
+      name: 'notes',
+      jsonSchema: {
+        type: 'object',
+        description: 'A note.',
+        properties: Object.fromEntries(
+          fields.map((field) => [
+            field,
+            { type: 'string', description: `The ${field} of the note.` },
+          ]),
+        ),
+        required: fields,
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['full_refresh'],
+    });
+    const source = new Messages(stream);
+    source.messages = rows(stream, [
+      Object.fromEntries(fields.map((field) => [field, field])),
+    ]);
+    return new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: database.connectionString }),
+      connections: [
+        new Connection({
+          name: 'notes',
+          source,
+          destination,
+          steps: [
+            new Copy(stream, destination.table('notes'), {
+              id: 'notes',
+              syncMode: 'full_refresh',
+              destinationSyncMode: 'overwrite',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+  };
+  await copying('id').run();
+  // The commit that completes the reload stops once it holds the hidden target
+  // and before it replaces the target, when the history keeps the old row
+  // (platform setup that no operation of the destination gives).
+  const [history] = await sql<{ name: string }[]>`
+    SELECT tablename AS name FROM pg_tables
+    WHERE schemaname = '_warehouse' AND starts_with(tablename, '_elt_history_')`;
+  assert.ok(history);
+  await sql.unsafe(
+    `CREATE FUNCTION public.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
+     CREATE TRIGGER gate AFTER INSERT ON _warehouse."${history.name}" FOR EACH ROW EXECUTE FUNCTION public.gate()`,
+  );
+  const gate = await sql.reserve();
+  await gate`SELECT pg_advisory_lock(1)`;
+  const reloading = copying('id', 'title').run();
+  let clearing: Promise<unknown> | undefined;
+  try {
+    await waitingSessions(sql, 1, reloading, t.signal);
+    clearing = copying('id', 'title').clear();
+    await waitingSessions(sql, 2, clearing, t.signal);
+  } finally {
+    await gate`SELECT pg_advisory_unlock(1)`;
+    gate.release();
+    await Promise.all([reloading, clearing]);
+  }
+
+  assert.deepEqual([...(await sql`SELECT id, title FROM marts.notes`)], []);
+});
+
+test('a clear of a table with no owner leaves the rows and the owner of a copy whose first commit comes while the clear runs', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, { max: 2, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const stream = new Stream({
+    name: 'notes',
+    jsonSchema: {
+      type: 'object',
+      description: 'A note.',
+      properties: { id: { type: 'string', description: 'Id of the note.' } },
+      required: ['id'],
+    },
+    primaryKey: ['id'],
+    sourceDefinedCursor: true,
+    supportedSyncModes: ['full_refresh', 'incremental'],
+  });
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  const copying = (id: string) => {
+    const source = new Messages(stream, id);
+    source.messages = rows(stream, [{ id }]);
+    return new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: database.connectionString }),
+      connections: [
+        new Connection({
+          name: id,
+          source,
+          destination,
+          steps: [
+            new Copy(stream, destination.table('notes'), {
+              id,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+  };
+  const first = copying('first');
+  await first.run();
+  await first.clear();
+  // The next clear of first stops at a gate after it read the owner and before
+  // it deletes the rows, when it records its load (platform setup that no
+  // operation of the destination gives).
+  await sql.unsafe(
+    `CREATE FUNCTION public.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
+     CREATE TRIGGER gate AFTER INSERT ON _warehouse."_elt_loads" FOR EACH ROW WHEN (NEW.connector = 'first') EXECUTE FUNCTION public.gate()`,
+  );
+  const gate = await sql.reserve();
+  await gate`SELECT pg_advisory_lock(1)`;
+  const clearing = first.clear();
+  let loading;
+  try {
+    await waitingSessions(sql, 1, clearing, t.signal);
+    loading = copying('second').run();
+    await waitingSessions(sql, 2, loading, t.signal);
+  } finally {
+    await gate`SELECT pg_advisory_unlock(1)`;
+    gate.release();
+    await Promise.all([clearing, loading]);
+  }
+
+  assert.deepEqual(
+    [...(await sql`SELECT id FROM marts.notes`)],
+    [{ id: 'second' }],
+  );
+  assert.deepEqual(
+    [...(await sql`SELECT target, writer FROM _warehouse._elt_writers`)],
+    [{ target: 'raw_notes', writer: '{"copy":"second"}' }],
+  );
+});
+
 test('clear empties a table and keeps views on it, releasing its owner and checkpoint; a table dropped by hand reloads from no checkpoint', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
