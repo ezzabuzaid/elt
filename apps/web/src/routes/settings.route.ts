@@ -10,8 +10,14 @@ export default function (router: Hono) {
   router.put(
     '/settings',
     validate((payload) => ({
-      inputs: payload.body('inputs', settingsSchema.shape.inputs),
-      include: payload.body('include', settingsSchema.shape.include),
+      inputs: {
+        select: payload.body.inputs,
+        against: settingsSchema.shape.inputs,
+      },
+      include: {
+        select: payload.body.include,
+        against: settingsSchema.shape.include,
+      },
     })),
     async (c) => {
       await settings.save(c.var.input);
