@@ -37,6 +37,22 @@ export async function raised<T>(
   }
 }
 
+// As raised, for a call that signal stops: one that fails once signal aborted
+// failed because the side stopped its work, so it rejects with the signal's
+// reason, as Go's database/sql gives ctx.Err() (ADR 0050).
+export async function raisedUnlessStopped<T>(
+  side: FailureSide,
+  signal: AbortSignal | undefined,
+  call: () => PromiseLike<T>,
+): Promise<T> {
+  try {
+    return await raised(side, call);
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  }
+}
+
 export function raisedFrom(
   side: FailureSide,
   error: unknown,

@@ -1,5 +1,7 @@
 import postgres from 'postgres';
 
+import type { PipelineClock } from '@eltjs/elt';
+
 // A session, or a transaction of one, for work that runs only statements.
 export type Queries = Pick<postgres.Sql, 'unsafe'>;
 
@@ -79,24 +81,98 @@ export class Stopping implements Queries {
   }
 }
 
+// The seconds that postgres.js waits for the connection to close once each
+// statement ended.
+const closeLimit = 5;
+
 // One session, closed however the work using it ends.
 export class PostgresSession implements AsyncDisposable {
   readonly sql: postgres.Sql;
 
-  constructor(url: string, applicationName: string) {
+  // cancelTimeout: the seconds that a canceled statement waits for its answer
+  // before its connection closes: cancel_timeout of postgres.js, which is 5
+  // unless set.
+  constructor(
+    url: string,
+    applicationName: string,
+    options?: { readonly cancelTimeout: number },
+  ) {
     this.sql = postgres(url, {
       max: 1,
       // postgres.js replaces a connection after 30 to 60 minutes by default,
       // which silently drops a session's TEMP stages and session locks.
       max_lifetime: null,
       query_timeout: statementLimit(url),
+      ...(options === undefined
+        ? {}
+        : { cancel_timeout: options.cancelTimeout }),
       onnotice: () => {},
       connection: { application_name: applicationName },
     });
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
-    await this.sql.end({ timeout: 5 });
+    await this.sql.end({ timeout: closeLimit });
+  }
+}
+
+// How long a session still runs once the signal of its owner aborted, however
+// many statements it still sends: the cancel of the one that runs, the
+// ROLLBACK, the drop of the stages, the close of the load, the record of the
+// end of the pass and the close of the connection. Each session of a pass
+// counts from the same abort, so the limit holds for them together, and a
+// host that must stop within 10 s does, also over a silent link, where each
+// statement alone would wait for the statement limit. When it cuts a session,
+// Postgres rolls back what the session had open, drops its TEMP tables and
+// lets go of its locks once it sees the connection end, and the next pass
+// records the attempt as failed, as after a kill (ADR 0022).
+const stopLimitMs = 8_000;
+
+// What stops the owner of a session, and the clock on which the session
+// waits after it.
+export type SessionOwner = {
+  readonly signal: AbortSignal | undefined;
+  readonly clock: PipelineClock;
+};
+
+// The session of a pass or of a refresh, which ends within stopLimitMs once
+// the signal of its owner aborted: when it does not close by then, its
+// connection does.
+export class OwnedSession extends PostgresSession {
+  readonly #clock: PipelineClock;
+  // What the dispose ends: the wait for the abort and, after it, the timer.
+  readonly #waits = new DisposableStack();
+  // When the session must have ended, on the clock: never, until the abort.
+  #endsAt = Infinity;
+
+  constructor(
+    url: string,
+    applicationName: string,
+    { signal, clock }: SessionOwner,
+  ) {
+    super(url, applicationName);
+    this.#clock = clock;
+    const stop = () => {
+      this.#endsAt = clock.performance.now() + stopLimitMs;
+      const timer = clock.setTimeout(
+        () => void this.sql.end({ timeout: 0 }),
+        stopLimitMs,
+      );
+      this.#waits.defer(() => clock.clearTimeout(timer));
+    };
+    if (signal?.aborted === true) stop();
+    else {
+      signal?.addEventListener('abort', stop, { once: true });
+      this.#waits.defer(() => signal?.removeEventListener('abort', stop));
+    }
+  }
+
+  // postgres.js keeps the timeout of its first end(), so the timer goes and
+  // the close gets what is left of stopLimitMs.
+  override async [Symbol.asyncDispose](): Promise<void> {
+    this.#waits.dispose();
+    const left = (this.#endsAt - this.#clock.performance.now()) / 1000;
+    await this.sql.end({ timeout: Math.min(closeLimit, Math.max(0, left)) });
   }
 }
 

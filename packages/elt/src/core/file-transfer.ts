@@ -1,6 +1,6 @@
 import { FileContent } from './file-content.ts';
 import type { FileRead } from './file-read.ts';
-import { raised, raisedFrom } from './raised-failure.ts';
+import { raised, raisedFrom, raisedUnlessStopped } from './raised-failure.ts';
 import type { Source } from './source.ts';
 import type { FieldValues } from './writer.ts';
 
@@ -21,7 +21,9 @@ function raisingContent(source: Source, content: FileContent): FileContent {
 // The shared transfer owns coordination. Stores own bytes; destinations only
 // expose the scalar values their rows actually retain after deduplication.
 // What a call into a storage throws fails as a RaisedFailure of the storage;
-// what a read of the source's file content throws, as one of the source.
+// what a read of the source's file content throws, as one of the source. A save
+// and a retain stop with the pass, and then reject with the reason of its
+// signal.
 export class FileTransfer {
   readonly #source: Source;
   readonly reads: readonly FileRead[];
@@ -48,7 +50,7 @@ export class FileTransfer {
     });
   }
 
-  async record(record: unknown): Promise<unknown> {
+  async record(record: unknown, signal: AbortSignal): Promise<unknown> {
     let data = record;
     for (const read of this.reads) {
       const storage = read.file.storage;
@@ -58,8 +60,8 @@ export class FileTransfer {
       if (!(content instanceof FileContent))
         throw new TypeError('Stored files require source file content');
       const source = this.#source;
-      const reference = await raised(storage, () =>
-        storage.save(this.scope(read), raisingContent(source, content)),
+      const reference = await raisedUnlessStopped(storage, signal, () =>
+        storage.save(this.scope(read), raisingContent(source, content), signal),
       );
       if (
         typeof reference !== 'string' ||
@@ -83,7 +85,10 @@ export class FileTransfer {
     }
   }
 
-  async reconcile(values: FieldValues): Promise<void> {
+  async reconcile(
+    values: FieldValues,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
     for (const read of this.reads) {
       const storage = read.file.storage;
       if (storage === undefined) continue;
@@ -94,7 +99,9 @@ export class FileTransfer {
           throw new TypeError('Stored file references must be text or null');
         references.add(value);
       }
-      await raised(storage, () => storage.retain(this.scope(read), references));
+      await raisedUnlessStopped(storage, signal, () =>
+        storage.retain(this.scope(read), references, signal),
+      );
     }
   }
 }

@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 
+import type { PipelineClock } from '../core/clock.ts';
 import type { Connection } from '../core/connection.ts';
 import { type Copy, type CopyOutcome, describeFailures } from '../core/copy.ts';
 import type { ExtractionCoverage, FailureType } from '../core/source.ts';
@@ -70,11 +71,19 @@ export abstract class SyncHistory<Target extends DestinationTarget> {
   ): Promise<void>;
 
   // Durable when it resolves, so a pass that never finishes stays visible as
-  // unfinished rather than missing. at is when the pass starts.
+  // unfinished rather than missing. at is when the pass starts. stop.signal
+  // stops the pass, and not the history, which then records how the pass
+  // ended. But a history whose store can go silent waits for it only for a
+  // short time after the abort, on stop.clock, and gives up the attempt, which
+  // stays unfinished as after a kill.
   abstract begin(
     connection: Connection<Target>,
     copies: readonly DeclaredCopy<Target>[],
     at: Date,
+    stop: {
+      readonly signal: AbortSignal | undefined;
+      readonly clock: PipelineClock;
+    },
   ): Promise<RecordedPass<Target>>;
 
   // At that moment a watch's source checked its streams and found them

@@ -31,15 +31,18 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
 
   // The host applied the warehouse, which holds the table; the storage only
   // checks it.
-  // Runs the statement when the statements before it have settled.
+  // Runs the statement when the statements before it have settled, unless
+  // signal aborts first; an abort while it runs cancels it.
   #query(
     dataSource: MssqlDataSource,
     text: string,
     parameters: SqlServerParameters,
+    signal: AbortSignal | undefined,
   ): Promise<readonly SqlServerRow[]> {
-    return this.#statements.run(() => dataSource.query(text, parameters), {
-      signal: undefined,
-    });
+    return this.#statements.run(
+      () => dataSource.query(text, parameters, { signal }),
+      { signal },
+    );
   }
 
   protected override async connect(): Promise<MssqlDataSource> {
@@ -62,6 +65,7 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     key: string,
     file: string,
     bytes: Uint8Array,
+    signal: AbortSignal,
   ): Promise<void> {
     await this.#query(
       connection,
@@ -71,6 +75,7 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
         name: file,
         chunk: JSON.stringify({ b: bytes.toBase64() }),
       },
+      signal,
     );
   }
 
@@ -82,6 +87,7 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     file: string,
     n: number,
     bytes: Uint8Array,
+    signal: AbortSignal,
   ): Promise<void> {
     await this.#query(
       connection,
@@ -91,6 +97,7 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
         name: file,
         chunk: JSON.stringify({ n, b: bytes.toBase64() }),
       },
+      signal,
     );
   }
 
@@ -99,11 +106,13 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     key: string,
     from: string,
     to: string,
+    signal: AbortSignal,
   ): Promise<void> {
     await this.#query(
       connection,
       `UPDATE ${table} SET [name] = ${name('to')} WHERE [scope] = ${scope} AND [name] = ${name('from')} AND NOT EXISTS (SELECT 1 FROM ${table} WHERE [scope] = ${scope} AND [name] = ${name('to')})`,
       { scope: key, from, to },
+      signal,
     );
   }
 
@@ -111,23 +120,27 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     connection: MssqlDataSource,
     key: string,
     names: readonly string[],
+    signal: AbortSignal | undefined,
   ): Promise<void> {
     await this.#query(
       connection,
       `DELETE FROM ${table} WHERE [scope] = ${scope} AND [name] IN (SELECT CAST([value] AS varchar(128)) FROM OPENJSON(@names))`,
       { scope: key, names: JSON.stringify(names) },
+      signal,
     );
   }
 
   protected override async names(
     connection: MssqlDataSource,
     key: string,
+    signal: AbortSignal | undefined,
   ): Promise<readonly string[]> {
     return (
       await this.#query(
         connection,
         `SELECT [name] FROM ${table} WHERE [scope] = ${scope} AND [n] = 0`,
         { scope: key },
+        signal,
       )
     ).map((row) => String(row.name));
   }
@@ -138,11 +151,13 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     file: string,
     n: number,
     length: number,
+    signal: AbortSignal | undefined,
   ): Promise<Uint8Array | undefined> {
     const [row] = await this.#query(
       connection,
       `SELECT SUBSTRING([bytes], 1, CAST(@length AS int)) AS [bytes] FROM ${table} WHERE [scope] = ${scope} AND [name] = ${name('name')} AND [n] = CAST(@n AS bigint)`,
       { scope: key, name: file, n: String(n), length: String(length) },
+      signal,
     );
     if (row === undefined) return undefined;
     if (!(row.bytes instanceof Uint8Array))

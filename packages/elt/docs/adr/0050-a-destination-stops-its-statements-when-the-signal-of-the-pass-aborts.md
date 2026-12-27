@@ -1,5 +1,7 @@
 # A destination stops its statements when the signal of the pass aborts
 
+Superseded in part on 2026-12-27 (Context Compiler backlog #9491) for what runs after the abort. The save and the retain of a file storage now take the signal of the pass too, and stop on it. `SyncHistory.begin` takes the signal and the clock of the pipeline: the signal still stops no statement of the history, but the Postgres destination and its history give what runs after the abort 8 s together ([elt-postgresql ADR 0022](../../../destinations/postgresql/docs/adr/0022-a-stopped-pass-ends-within-eight-seconds-over-any-link.md)). The decision stays as it is.
+
 Status: Accepted 2026-12-21 (Context Compiler backlog #9405).
 
 Decision-makers: Ezz approved on 2026-12-21 to "reproduce a write that outlives the sleep abort, then make elt's Postgres statements cancel on the pass signal". The session that built it chose the shape below from Go's database/sql.

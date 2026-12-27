@@ -4633,9 +4633,13 @@ test('stored files recover cleanup failures at the next run and isolate copies s
   let savedFile = false;
   let rejectSave = false;
   const files = new (class extends LocalFiles {
-    override async save(scope: string, content: FileContent) {
+    override async save(
+      scope: string,
+      content: FileContent,
+      signal: AbortSignal,
+    ) {
       if (rejectSave) throw new Error('storage unavailable');
-      const reference = await super.save(scope, content);
+      const reference = await super.save(scope, content, signal);
       savedFile = true;
       return reference;
     }

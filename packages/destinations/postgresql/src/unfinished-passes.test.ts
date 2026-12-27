@@ -224,7 +224,10 @@ test('an attempt that begins while a pass of its connection runs, as a failed ch
   await wait.reached;
   {
     const at = new Date(Date.UTC(2026, 0, 1));
-    await using signal = await history.begin(connection, [], at);
+    await using signal = await history.begin(connection, [], at, {
+      signal: undefined,
+      clock: globalThis,
+    });
     await signal.fail(new Error('The change signal failed'), 'system', at);
   }
 

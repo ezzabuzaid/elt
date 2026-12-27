@@ -218,7 +218,11 @@ const entries = [
       const file = join(directory, 'note.txt');
       await writeFile(file, 'a note');
       await using files = destination.files();
-      return await files.save('notes', new FileContent(file));
+      return await files.save(
+        'notes',
+        new FileContent(file),
+        new AbortController().signal,
+      );
     },
   },
   {

@@ -22,8 +22,14 @@ export abstract class FileStorage implements AsyncDisposable {
 
   // Resolves only after the complete object is published. Retries must reuse
   // the reference, and new content must not overwrite a referenced object.
-  // Call flush before committing rows that reference these saves.
-  abstract save(scope: string, content: FileContent): Promise<string>;
+  // Call flush before committing rows that reference these saves. Once signal
+  // aborts, the save sends no more of the file and rejects; the next retain
+  // removes what it left, which no reference names.
+  abstract save(
+    scope: string,
+    content: FileContent,
+    signal: AbortSignal,
+  ): Promise<string>;
 
   // Makes this scope's completed saves durable before their rows commit.
   // Safe to repeat, including for a scope with no saves.
@@ -31,9 +37,12 @@ export abstract class FileStorage implements AsyncDisposable {
 
   // Reconciles this scope against the destination's committed references,
   // including objects left by an interrupted save, rejected row or failed run.
+  // Once signal aborts it rejects, and the next retain removes the rest; a
+  // clear, which nothing stops, gives none.
   abstract retain(
     scope: string,
     references: ReadonlySet<string>,
+    signal: AbortSignal | undefined,
   ): Promise<void>;
 
   // A path to the stored file of ref that stays readable until it is

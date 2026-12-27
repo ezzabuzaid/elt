@@ -13,7 +13,7 @@ import {
   releaseGate,
 } from './postgres-numbering.ts';
 import {
-  PostgresSession,
+  OwnedSession,
   type Queries,
   type Statement,
   Stopping,
@@ -117,7 +117,9 @@ export class PostgresLoad implements AsyncDisposable {
     signal: AbortSignal | undefined,
   ): Promise<PostgresLoad> {
     await using connection = new AsyncDisposableStack();
-    const session = connection.use(new PostgresSession(url, 'elt'));
+    const session = connection.use(
+      new OwnedSession(url, 'elt', { signal, clock: retaining.clock }),
+    );
     const loadedAt = new Date(retaining.clock.Date.now());
     // The host applied the warehouse declaration; a load only checks it.
     await warehouse.check(postgresSession(session.sql));

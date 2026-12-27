@@ -83,6 +83,7 @@ async function begin(url: string, name: string, at: Date) {
     connection,
     [{ copy, coverage: source.coverage() }],
     at,
+    { signal: undefined, clock: globalThis },
   );
 }
 

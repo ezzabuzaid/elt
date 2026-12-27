@@ -50,7 +50,11 @@ export class LocalFiles extends FileStorage {
     return true;
   }
 
-  override async save(scope: string, content: FileContent): Promise<string> {
+  override async save(
+    scope: string,
+    content: FileContent,
+    signal: AbortSignal,
+  ): Promise<string> {
     const folder = this.scopeFolder(scope);
     const directory = join(this.directory, folder);
     // Sync newly created directory entries as well as the file publication.
@@ -71,6 +75,7 @@ export class LocalFiles extends FileStorage {
       {
         await using file = await open(temporary, 'wx', 0o600);
         for await (const chunk of content.chunks(4 * 1024 * 1024)) {
+          signal.throwIfAborted();
           hash.update(chunk);
           await file.writeFile(chunk);
         }

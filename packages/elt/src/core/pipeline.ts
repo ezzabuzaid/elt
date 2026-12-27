@@ -1069,11 +1069,14 @@ export class Pipeline<Target extends DestinationTarget> {
       // is asked again, as a copy that failed so is read again.
       const next = await this.#configure(connection, waits);
       if (next.kind === 'refused') {
-        await this.#recordFailure(connection, next.failure, next.stopped).catch(
-          (error: unknown) => {
-            throw unrecordedFailure(connection, next.failure, error);
-          },
-        );
+        await this.#recordFailure(
+          connection,
+          next.failure,
+          next.stopped,
+          waits,
+        ).catch((error: unknown) => {
+          throw unrecordedFailure(connection, next.failure, error);
+        });
         throw next.failure;
       }
       plan = next;
@@ -1128,7 +1131,10 @@ export class Pipeline<Target extends DestinationTarget> {
       { readonly record: RecordedPass<Target> } | { readonly error: unknown };
     try {
       begun = {
-        record: await this.history.begin(connection, declared, this.#now()),
+        record: await this.history.begin(connection, declared, this.#now(), {
+          signal,
+          clock: this.#clock,
+        }),
       };
     } catch (error) {
       begun = { error };
@@ -1363,7 +1369,7 @@ export class Pipeline<Target extends DestinationTarget> {
   ): Promise<void> {
     for (let retries = 0; ; retries += 1)
       try {
-        await this.#recordFailure(connection, failure, stopped);
+        await this.#recordFailure(connection, failure, stopped, signal);
         return;
       } catch (error) {
         if (this.history.failureType(error) === 'config')
@@ -1388,6 +1394,7 @@ export class Pipeline<Target extends DestinationTarget> {
     connection: Connection<Target>,
     failure: unknown,
     stopped: readonly DeclaredCopy<Target>[],
+    signal: AbortSignal | undefined,
   ): Promise<void> {
     const error = unraised(failure);
     const failureType =
@@ -1399,6 +1406,7 @@ export class Pipeline<Target extends DestinationTarget> {
         connection,
         stopped,
         this.#now(),
+        { signal, clock: this.#clock },
       );
       await record.fail(error, failureType, this.#now());
     }
@@ -1500,7 +1508,7 @@ export class Pipeline<Target extends DestinationTarget> {
     signal?.throwIfAborted();
     const refused = results.filter((result) => result.kind === 'refused');
     for (const { connection, failure, stopped } of refused)
-      await this.#recordFailure(connection, failure, stopped).catch(
+      await this.#recordFailure(connection, failure, stopped, signal).catch(
         (unrecorded: unknown) => {
           throw unrecordedFailure(connection, failure, unrecorded);
         },

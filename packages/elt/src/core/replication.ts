@@ -22,7 +22,12 @@ import { FileTransfer } from './file-transfer.ts';
 import { lossless, wellFormed } from './lossless-json.ts';
 import type { Partition } from './partition.ts';
 import { CopyProgress, passChannels } from './pass-channels.ts';
-import { RaisedFailure, raised, raisedFrom } from './raised-failure.ts';
+import {
+  RaisedFailure,
+  raised,
+  raisedFrom,
+  raisedUnlessStopped,
+} from './raised-failure.ts';
 import type { ClaimedStates, SnapshotIndexes } from './snapshot-indexes.ts';
 import {
   type DeleteMessage,
@@ -348,7 +353,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           snapshots,
         );
       }
-      await replication.files.reconcile(replication.stage.values);
+      await replication.files.reconcile(replication.stage.values, signal);
       prepared.push(replication);
     } catch (error) {
       if (replication.stage !== undefined)
@@ -390,7 +395,10 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
             replication.pending.deleted = 0;
             replication.failed = true;
             replication.recordFailure(message.partition, message.error);
-            await replication.files.reconcile(started(replication).values);
+            await replication.files.reconcile(
+              started(replication).values,
+              signal,
+            );
             replication.report();
           } else {
             replication.ended = true;
@@ -450,7 +458,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
             operation.type === 'RECORD'
               ? {
                   ...operation,
-                  data: await replication.files.record(operation.data),
+                  data: await replication.files.record(operation.data, signal),
                 }
               : operation,
           );
@@ -465,6 +473,10 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           replication.report();
         }
       } catch (error) {
+        // The stop ends every stream that is open, this one with them, and
+        // asks the source for no further message.
+        if (!replication.ended && cancelledBy(signal, error))
+          signal.throwIfAborted();
         await breakStage(replication, error, signal);
         replication.cancelled ||= fenced(error);
       }
@@ -477,10 +489,13 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           signal,
         );
   } catch (error) {
-    for (const replication of prepared)
-      if (!replication.ended && !replication.broken) {
-        await breakStage(replication, error, signal);
-      }
+    // Together, so a destination whose connection takes a statement before it
+    // answered the last one drops the stages of all streams in one round trip.
+    await Promise.all(
+      prepared
+        .filter(({ ended, broken }) => !ended && !broken)
+        .map((replication) => breakStage(replication, error, signal)),
+    );
   }
 }
 
@@ -700,29 +715,21 @@ function fenced(error: unknown): boolean {
 // The destination's load, whose calls and whose stages' calls throw what
 // fails as a RaisedFailure of the destination. A call that fails once the
 // pass's signal aborted failed because the destination stopped its statement,
-// so it rejects with the signal's reason, as Go's database/sql gives ctx.Err()
-// (ADR 0050). The dispose of a stage or of the load runs after the abort too,
-// and what fails in it is its own failure.
+// so it rejects with the signal's reason (ADR 0050). The dispose of a stage or
+// of the load runs after the abort too, and what fails in it is its own
+// failure.
 async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
   destination: Destinations<Target>[E],
   options: { clock: PipelineClock; connection: string; signal: AbortSignal },
 ): Promise<Load<Target, E>> {
   const { signal } = options;
-  const raisedUnlessStopped = async <T>(
-    call: () => PromiseLike<T>,
-  ): Promise<T> => {
-    try {
-      return await raised(destination, call);
-    } catch (error) {
-      signal.throwIfAborted();
-      throw error;
-    }
-  };
-  const load = await raisedUnlessStopped(() => destination.load(options));
+  const calling = <T>(call: () => PromiseLike<T>): Promise<T> =>
+    raisedUnlessStopped(destination, signal, call);
+  const load = await calling(() => destination.load(options));
   return {
     checkpoints: load.checkpoints,
     prepare: async (configuration, target, binding) => {
-      const stage = await raisedUnlessStopped(() =>
+      const stage = await calling(() =>
         load.prepare(configuration, target, binding),
       );
       return {
@@ -740,12 +747,10 @@ async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
             throw raisedFrom(destination, error);
           }
         },
-        complete: (checkpoint) =>
-          raisedUnlessStopped(() => stage.complete(checkpoint)),
-        apply: (operation) => raisedUnlessStopped(() => stage.apply(operation)),
-        commit: (checkpoint) =>
-          raisedUnlessStopped(() => stage.commit(checkpoint)),
-        discard: () => raisedUnlessStopped(() => stage.discard()),
+        complete: (checkpoint) => calling(() => stage.complete(checkpoint)),
+        apply: (operation) => calling(() => stage.apply(operation)),
+        commit: (checkpoint) => calling(() => stage.commit(checkpoint)),
+        discard: () => calling(() => stage.discard()),
         [Symbol.asyncDispose]: () =>
           raised(destination, () => stage[Symbol.asyncDispose]()),
       };
@@ -789,7 +794,7 @@ async function commit<Target extends DestinationTarget, E extends Engine>(
   const stage = started(replication);
   const land = once(async () => {
     committedRows(replication);
-    await replication.files.reconcile(stage.values);
+    await replication.files.reconcile(stage.values, signal);
     // The commit ends once its stored files are reconciled: a refresh that
     // starts earlier could read a file the reconcile still needs.
     replication.published();

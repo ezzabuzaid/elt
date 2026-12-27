@@ -84,7 +84,7 @@ export async function clearCopy<Target extends DestinationTarget>(
   // the storage threw it.
   try {
     await emptyTarget(destination, configured, { writer, clock }, (values) =>
-      files.reconcile(values),
+      files.reconcile(values, undefined),
     );
   } catch (error) {
     throw error instanceof RaisedFailure ? error.error : error;

@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -482,7 +483,7 @@ test('a ref that the SQLite file does not hold fails only its row, with a messag
   );
 });
 
-test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async () => {
+test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
   const path = join(scratch.path, 'data.sqlite');
   const big = randomBytes(large);
@@ -492,7 +493,7 @@ test('a save of bytes the scope holds gives the ref of the stored file and store
   await writeFile(join(scratch.path, 'copy.bin'), big);
   await using files = withWarehouse(new SQLiteDestination({ path })).files();
   const save = (name: string) =>
-    files.save('notes', new FileContent(join(scratch.path, name)));
+    files.save('notes', new FileContent(join(scratch.path, name)), t.signal);
 
   const refs = {
     note: [await save('note.txt'), await save('copy.txt')],
@@ -521,7 +522,7 @@ test('a save of bytes the scope holds gives the ref of the stored file and store
   );
 });
 
-test('a storage whose first save failed on a file where the host applied nothing connects again at its next save, once the host applied the warehouse', async () => {
+test('a storage whose first save failed on a file where the host applied nothing connects again at its next save, once the host applied the warehouse', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
   await writeFile(join(scratch.path, 'note.txt'), 'note');
   const destination = new SQLiteDestination({
@@ -529,7 +530,11 @@ test('a storage whose first save failed on a file where the host applied nothing
   });
   await using files = destination.files();
   const save = () =>
-    files.save('notes', new FileContent(join(scratch.path, 'note.txt')));
+    files.save(
+      'notes',
+      new FileContent(join(scratch.path, 'note.txt')),
+      t.signal,
+    );
   await assert.rejects(save(), SchemaDriftError);
   withWarehouse(destination);
 
@@ -538,7 +543,7 @@ test('a storage whose first save failed on a file where the host applied nothing
   assert.equal(ref, `${hash('sha256', 'notes')}/${hash('sha256', 'note')}.txt`);
 });
 
-test('a dispose while a save of three chunks runs waits for the save, which stores the whole file', async () => {
+test('a dispose while a save of three chunks runs waits for the save, which stores the whole file', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
   const big = randomBytes(large);
   await writeFile(join(scratch.path, 'big.bin'), big);
@@ -549,6 +554,7 @@ test('a dispose while a save of three chunks runs waits for the save, which stor
   const saved = files.save(
     'notes',
     new FileContent(join(scratch.path, 'big.bin')),
+    t.signal,
   );
 
   await files[Symbol.asyncDispose]();
@@ -556,4 +562,55 @@ test('a dispose while a save of three chunks runs waits for the save, which stor
   const ref = await saved;
   await using reader = destination.files();
   assert.ok(Buffer.from(await reader.head(ref, large)).equals(big));
+});
+
+// A file that calls midway once it gave its second chunk, before its third.
+class Interrupted extends FileContent {
+  readonly #midway: () => void;
+
+  constructor(path: string, midway: () => void) {
+    super(path);
+    this.#midway = midway;
+  }
+
+  override async *chunks(size: number): AsyncGenerator<Uint8Array> {
+    let given = 0;
+    for await (const chunk of super.chunks(size)) {
+      given += 1;
+      if (given === 3) {
+        await setImmediate();
+        this.#midway();
+      }
+      yield chunk;
+    }
+  }
+}
+
+test('a save stopped between two chunks rejects with the reason and stores no more of the file, and once the next save stored it whole, a retain removes what the stopped one left', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const path = join(scratch.path, 'data.sqlite');
+  const big = randomBytes(large);
+  const file = join(scratch.path, 'big.bin');
+  await writeFile(file, big);
+  await using files = withWarehouse(new SQLiteDestination({ path })).files();
+  const stop = new AbortController();
+  const reason = new Error('The host stops.');
+  const chunks = () =>
+    read(path, 'SELECT count(*) AS "chunks" FROM _elt_files');
+
+  const [stopped] = await Promise.allSettled([
+    files.save(
+      'notes',
+      new Interrupted(file, () => stop.abort(reason)),
+      stop.signal,
+    ),
+  ]);
+  const left = chunks();
+  const ref = await files.save('notes', new FileContent(file), t.signal);
+  await files.retain('notes', new Set([ref]), t.signal);
+
+  assert.deepEqual(stopped, { status: 'rejected', reason });
+  assert.deepEqual(left, [{ chunks: 2 }]);
+  assert.deepEqual(chunks(), [{ chunks: 3 }]);
+  assert.ok(Buffer.from(await files.head(ref, large)).equals(big));
 });

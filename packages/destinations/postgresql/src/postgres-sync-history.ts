@@ -22,7 +22,11 @@ import {
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDestination } from './postgres-destination.ts';
 import { failureType } from './postgres-failure-type.ts';
-import { PostgresSession } from './postgres-session.ts';
+import {
+  OwnedSession,
+  PostgresSession,
+  type SessionOwner,
+} from './postgres-session.ts';
 import {
   attemptLock,
   attempts,
@@ -73,15 +77,18 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   // tell a running job from an abandoned one by its advisory lock. The
   // session's connection is reserved, so postgres.js never replaces it: once
   // the session ends, finish and fail fail, and the next begin records the
-  // attempt as failed, as it records one whose process stopped (ADR 0016).
+  // attempt as failed, as it records one whose process stopped (ADR 0016). So
+  // it does with one whose end the session could not record within the limit
+  // of a stopped pass (ADR 0022).
   override async begin(
     connection: Connection<PostgresTable>,
     copies: readonly DeclaredCopy<PostgresTable>[],
     at: Date,
+    stop: SessionOwner,
   ): Promise<RecordedPass<PostgresTable>> {
     await using pass = new AsyncDisposableStack();
     const session = pass.use(
-      new PostgresSession(this.#url, 'elt-sync-history'),
+      new OwnedSession(this.#url, 'elt-sync-history', stop),
     );
     const sql = pass.use(await session.sql.reserve());
     const id = await inTransaction(sql, async () => {

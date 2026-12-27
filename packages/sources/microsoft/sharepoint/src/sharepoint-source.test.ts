@@ -2121,9 +2121,13 @@ test('a scoped first read that fails partway keeps the files it stored, so the n
   await using graph = microsoft(world);
   let saves = 0;
   const files = new (class extends LocalFiles {
-    override async save(scope: string, content: FileContent) {
+    override async save(
+      scope: string,
+      content: FileContent,
+      signal: AbortSignal,
+    ) {
       saves++;
-      return super.save(scope, content);
+      return super.save(scope, content, signal);
     }
   })({ directory: join(dir.path, 'files') });
   const pipeline = await warehouse(
@@ -2279,8 +2283,12 @@ test('a folder that a later delta moves into a scope folder, whose listing fails
   await using graph = microsoft(world);
   const saved: string[] = [];
   const files = new (class extends LocalFiles {
-    override async save(scope: string, content: FileContent) {
-      const ref = await super.save(scope, content);
+    override async save(
+      scope: string,
+      content: FileContent,
+      signal: AbortSignal,
+    ) {
+      const ref = await super.save(scope, content, signal);
       saved.push(ref);
       return ref;
     }

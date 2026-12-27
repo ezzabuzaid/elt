@@ -1116,17 +1116,17 @@ const attachmentText = new ComputedDataset({
 
 For a different storage, extend the exported `FileStorage`:
 
-| Member                       | Gives                                                                                                                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `identity`                   | A stable identity. It is part of the checkpoint stream of the copy.                                                                                                         |
-| `reference`                  | A sentence that tells readers what a ref is. Postgres writes it as the comment of the ref column.                                                                           |
-| `save(scope, content)`       | Saves a `FileContent`, and returns a complete, immutable ref. A save again of the same file returns the same ref. A storage that keeps the bytes gives equal files one ref. |
-| `flush(scope)`               | Makes the completed saves durable before their rows commit. It is safe to repeat, also for a scope with no saves.                                                           |
-| `retain(scope, references)`  | Removes only the objects of this scope that no committed ref names.                                                                                                         |
-| `open(ref, signal?)`         | A `{ path }` that stays readable until it is disposed. A ref that the storage does not hold throws `StoredFileMissingError`.                                                |
-| `head(ref, length, signal?)` | The first `length` bytes of the stored file, or all of them when the file is shorter, with no copy of the file.                                                             |
-| `failureType(error)`         | The [failure type](#failure-types) of each error that `save`, `flush` or `retain` raised.                                                                                   |
-| `[Symbol.asyncDispose]()`    | Frees what the storage holds, such as a connection, once its calls have settled. `LocalFiles` holds nothing.                                                                |
+| Member                              | Gives                                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `identity`                          | A stable identity. It is part of the checkpoint stream of the copy.                                                                                                                                                                         |
+| `reference`                         | A sentence that tells readers what a ref is. Postgres writes it as the comment of the ref column.                                                                                                                                           |
+| `save(scope, content, signal)`      | Saves a `FileContent`, and returns a complete, immutable ref. Once `signal` aborts, it sends no more of the file and rejects. A save again of the same file returns the same ref. A storage that keeps the bytes gives equal files one ref. |
+| `flush(scope)`                      | Makes the completed saves durable before their rows commit. It is safe to repeat, also for a scope with no saves.                                                                                                                           |
+| `retain(scope, references, signal)` | Removes only the objects of this scope that no committed ref names. Once `signal` aborts, it rejects, and the next `retain` removes the rest. A clear gives no signal.                                                                      |
+| `open(ref, signal?)`                | A `{ path }` that stays readable until it is disposed. A ref that the storage does not hold throws `StoredFileMissingError`.                                                                                                                |
+| `head(ref, length, signal?)`        | The first `length` bytes of the stored file, or all of them when the file is shorter, with no copy of the file.                                                                                                                             |
+| `failureType(error)`                | The [failure type](#failure-types) of each error that `save`, `flush` or `retain` raised.                                                                                                                                                   |
+| `[Symbol.asyncDispose]()`           | Frees what the storage holds, such as a connection, once its calls have settled. `LocalFiles` holds nothing.                                                                                                                                |
 
 - The transfer reads refs as text that it does not interpret. Thus an S3 storage can return its own form of ref, with no change to the destinations.
 - Three kinds exist now: `LocalFiles`, the [database file storage](#files-in-the-database) of each SQL destination, and `OriginalFiles` of `source-local-directory`, which leaves each file where the user keeps it and removes none. The reconcile of the first two scans the kept refs and the files of the scope at each commit: the folder of the scope, or the rows of its chunk 0. None keeps a separate index of objects.
@@ -1468,7 +1468,7 @@ The contract:
 
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
 - `install(connections, at)` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
-- `begin(connection, copies, at)` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing.
+- `begin(connection, copies, at, { signal, clock })` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing. `signal` stops the pass, not the history, which then records how the pass ended. But a history whose store can go silent waits for it only for a short time after the abort, on `clock`, and the attempt then stays unfinished, as after a kill. The Postgres history waits 8 s ([elt-postgresql ADR 0022](../destinations/postgresql/docs/adr/0022-a-stopped-pass-ends-within-eight-seconds-over-any-link.md)).
 - `begin` returns a `RecordedPass`. `finish(outcomes, upstreams, at)` closes it with what each copy loaded and with the [answer](#how-current-a-stream-is) of the source for each stream, also for a stream that did not load. A stream whose source could not tell has no answer there. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
 - A pass ends `succeeded`, `partial`, `failed` or, when the signal of its run stopped it, `cancelled`.
@@ -1580,7 +1580,7 @@ Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`A
 - `Destination.failureType`, `FileStorage.failureType`, `SyncHistory.failureType` and `DerivedDataset.failureType` are abstract, so each side decides for its own errors. The destinations of this repository say which of their errors are `config` in their READMEs.
 - A source lists in `configErrors` the error classes that mean `config`. The default `failureType` returns `config` for an instance of a listed class and `system` for each other error. Thus a source that lists nothing calls each failure `system`.
 - The Apple sources list the `*UnavailableError` of their SDKs (the macOS access that the store of the app needs). SQL Server lists a refused login, a denied permission, and an address whose database `DB_NAME()` spells in another way.
-- A source overrides `failureType` to type an error class `transient`, which `configErrors` cannot express: Apple Mail's `MailChangingError` (Mail rewrote a file during the read), Google Health's rate limit and SQL Server's lost session. A source that decides from more than the class overrides it too. Search Console maps a `401` or `403` from Google.
+- A source overrides `failureType` to type an error class `transient`, which `configErrors` cannot express: Apple Mail's `MailChangingError` (Mail rewrote a file during the read), Google Health's rate limit and SQL Server's lost session. Calendar, Search Console and Google Health also give `transient` for a request that Google did not answer (`GoogleUnreachableError`, through `googleFailureType` of `@eltjs/google-auth`). A source that decides from more than the class overrides it too. Search Console maps a `401` or `403` from Google.
 - `fileSystemFailureType(error)` gives the failure type that the code of a file-system error gives alone: `config` for `EACCES`, `EPERM` and `EROFS`, and `undefined` for each other error, such as `ENOENT`. For `undefined`, the side that raised the error decides, so its `failureType` returns `fileSystemFailureType(error) ?? 'system'`, or another type of its own in place of `'system'` ([test](./src/file-system-failure-type.test.ts), [ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md)).
 - `sync_attempts` and `sync_status` hold the `failure_type` of the pass: `config` when any failure is `config`, else `system` when any failure is `system`, `transient` for a pass whose failures are all `transient`, and NULL after success, while it runs, or when it was cancelled. Each entry of `extraction_coverage.failures` holds its own.
 - The error of a `config` failure tells what the user can change. The `*UnavailableError` of an Apple store names the macOS access it needs and the client macOS charges for it (`@zukhruf/tcc`). A [watch](#watch-for-changes) loads again only a stream that failed for a `system` or a `transient` reason.
@@ -2577,6 +2577,10 @@ abstract class SyncHistory<Target extends DestinationTarget> {
     connection: Connection<Target>,
     copies: readonly DeclaredCopy<Target>[],
     at: Date,
+    stop: {
+      readonly signal: AbortSignal | undefined;
+      readonly clock: PipelineClock;
+    },
   ): Promise<RecordedPass<Target>>;
   checked(
     connection: Connection<Target>,
@@ -2687,11 +2691,16 @@ function fileExtension(name: string): string;
 abstract class FileStorage implements AsyncDisposable {
   abstract readonly identity: string;
   abstract readonly reference: string;
-  abstract save(scope: string, content: FileContent): Promise<string>;
+  abstract save(
+    scope: string,
+    content: FileContent,
+    signal: AbortSignal,
+  ): Promise<string>;
   abstract flush(scope: string): Promise<void>;
   abstract retain(
     scope: string,
     references: ReadonlySet<string>,
+    signal: AbortSignal | undefined,
   ): Promise<void>;
   abstract open(
     ref: string,

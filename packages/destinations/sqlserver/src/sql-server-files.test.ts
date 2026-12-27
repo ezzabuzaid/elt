@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -572,7 +573,7 @@ test(
 test(
   'a storage stores many files over one session of its own: 200 saves at once leave one session in the database, and each file reads back',
   { skip: emulation },
-  async () => {
+  async (t) => {
     await using database = await scratchDatabase();
     const { login } = database;
     await using scratch = await new TemporaryFiles().directory('elt-db-files-');
@@ -587,7 +588,7 @@ test(
     await using files = new SqlServerDestination({ login }).files();
 
     const refs = await Promise.all(
-      paths.map((path) => files.save('notes', new FileContent(path))),
+      paths.map((path) => files.save('notes', new FileContent(path), t.signal)),
     );
 
     assert.deepEqual(
@@ -609,7 +610,7 @@ test(
 test(
   'a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three',
   { skip: emulation },
-  async () => {
+  async (t) => {
     await using database = await scratchDatabase();
     const { login } = database;
     await using scratch = await new TemporaryFiles().directory('elt-db-files-');
@@ -620,7 +621,7 @@ test(
     await writeFile(join(scratch.path, 'copy.bin'), big);
     await using files = new SqlServerDestination({ login }).files();
     const save = (name: string) =>
-      files.save('notes', new FileContent(join(scratch.path, name)));
+      files.save('notes', new FileContent(join(scratch.path, name)), t.signal);
 
     const refs = {
       note: [await save('note.txt'), await save('copy.txt')],
@@ -646,5 +647,61 @@ test(
         ],
       },
     );
+  },
+);
+
+// A file that calls midway once it gave its second chunk, before its third.
+class Interrupted extends FileContent {
+  readonly #midway: () => void;
+
+  constructor(path: string, midway: () => void) {
+    super(path);
+    this.#midway = midway;
+  }
+
+  override async *chunks(size: number): AsyncGenerator<Uint8Array> {
+    let given = 0;
+    for await (const chunk of super.chunks(size)) {
+      given += 1;
+      if (given === 3) {
+        await setImmediate();
+        this.#midway();
+      }
+      yield chunk;
+    }
+  }
+}
+
+test(
+  'a save stopped between two chunks rejects with the reason and stores no more of the file, and once the next save stored it whole, a retain removes what the stopped one left',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratchDatabase();
+    const { login } = database;
+    await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+    const big = randomBytes(large);
+    const file = join(scratch.path, 'big.bin');
+    await writeFile(file, big);
+    await using files = new SqlServerDestination({ login }).files();
+    const stop = new AbortController();
+    const reason = new Error('The host stops.');
+    const chunks = () =>
+      database.read('SELECT COUNT(*) AS [chunks] FROM _warehouse._elt_files');
+
+    const [stopped] = await Promise.allSettled([
+      files.save(
+        'notes',
+        new Interrupted(file, () => stop.abort(reason)),
+        stop.signal,
+      ),
+    ]);
+    const left = await chunks();
+    const ref = await files.save('notes', new FileContent(file), t.signal);
+    await files.retain('notes', new Set([ref]), t.signal);
+
+    assert.deepEqual(stopped, { status: 'rejected', reason });
+    assert.deepEqual(left, [{ chunks: 2 }]);
+    assert.deepEqual(await chunks(), [{ chunks: 3 }]);
+    assert.ok(Buffer.from(await files.head(ref, large)).equals(big));
   },
 );

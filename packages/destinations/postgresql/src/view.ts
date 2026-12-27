@@ -20,7 +20,7 @@ import {
 import { failureType } from './postgres-failure-type.ts';
 import { identifiers } from './postgres-identifiers.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
-import { PostgresSession, Stopping } from './postgres-session.ts';
+import { OwnedSession, PostgresSession, Stopping } from './postgres-session.ts';
 import { recordSkipped } from './postgres-skipped.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
@@ -180,7 +180,10 @@ export class View extends DerivedDataset<PostgresTable> {
     // with the pass's (elt ADR 0050). The ROLLBACK that postgres.js sends
     // after a stop, and the end of the session, run without it, so the
     // session holds no transaction.
-    await using session = new PostgresSession(this.into.url, 'elt-derived');
+    await using session = new OwnedSession(this.into.url, 'elt-derived', {
+      signal,
+      clock,
+    });
     // marts and derived_status are the warehouse declaration's, which the
     // host applied.
     await declaration.check(postgresSession(session.sql), { signal });

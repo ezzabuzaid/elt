@@ -481,7 +481,7 @@ const storageSessions = (url: string) =>
     `SELECT pid, backend_start FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'elt-files'`,
   );
 
-test('a storage stores many files over one session of its own, which its dispose closes: 200 saves at once open one session, and each file reads back', async () => {
+test('a storage stores many files over one session of its own, which its dispose closes: 200 saves at once open one session, and each file reads back', async (t) => {
   await using database = await databases.database();
   const url = database.connectionString;
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
@@ -497,7 +497,7 @@ test('a storage stores many files over one session of its own, which its dispose
   const observed = await (async () => {
     await using files = destination.files();
     const refs = await Promise.all(
-      paths.map((path) => files.save('notes', new FileContent(path))),
+      paths.map((path) => files.save('notes', new FileContent(path), t.signal)),
     );
     const sessions = await storageSessions(url);
     const stored = await Promise.all(
@@ -514,7 +514,7 @@ test('a storage stores many files over one session of its own, which its dispose
   );
 });
 
-test('a save of a file of one chunk writes one row under the name of its bytes: the table counts one insert for each new file, none for a file it holds, and no update or delete', async () => {
+test('a save of a file of one chunk writes one row under the name of its bytes: the table counts one insert for each new file, none for a file it holds, and no update or delete', async (t) => {
   await using database = await databases.database();
   const url = database.connectionString;
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
@@ -531,7 +531,11 @@ test('a save of a file of one chunk writes one row under the name of its bytes: 
   {
     await using files = destination.files();
     for (const name of Object.keys(contents))
-      await files.save('notes', new FileContent(join(scratch.path, name)));
+      await files.save(
+        'notes',
+        new FileContent(join(scratch.path, name)),
+        t.signal,
+      );
   }
 
   assert.deepEqual(
@@ -543,7 +547,7 @@ test('a save of a file of one chunk writes one row under the name of its bytes: 
   );
 });
 
-test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async () => {
+test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async (t) => {
   await using database = await databases.database();
   const url = database.connectionString;
   await using scratch = await new TemporaryFiles().directory('elt-db-files-');
@@ -554,7 +558,7 @@ test('a save of bytes the scope holds gives the ref of the stored file and store
   await writeFile(join(scratch.path, 'copy.bin'), big);
   await using files = new PostgresDestination({ url }).files();
   const save = (name: string) =>
-    files.save('notes', new FileContent(join(scratch.path, name)));
+    files.save('notes', new FileContent(join(scratch.path, name)), t.signal);
 
   const refs = {
     note: [await save('note.txt'), await save('copy.txt')],

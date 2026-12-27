@@ -74,7 +74,8 @@ export class DerivedGraph<Target extends DestinationTarget> {
   // really reads, whatever links too many the datasets tell, since a store
   // infers what SQL reads. The caller refreshes each one before it asks for
   // the next, since a refresh can make what a later dataset needs to tell what
-  // it reads. It ends when signal stops it between two questions or in one.
+  // it reads. It ends when signal stops it between two questions or in one,
+  // and gives no dataset after the stop, also when it had nothing to ask.
   async *order(
     signal: AbortSignal | undefined,
   ): AsyncGenerator<Given<Target>, void, undefined> {
@@ -83,7 +84,7 @@ export class DerivedGraph<Target extends DestinationTarget> {
     try {
       for (;;) {
         const next = await this.#next(left, progress, signal);
-        if (next === undefined) return;
+        if (next === undefined || signal?.aborted === true) return;
         left.delete(next.dataset);
         yield next;
         progress.refreshed.push(next.dataset);
