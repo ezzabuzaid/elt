@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { mkdirSync } from 'node:fs';
 import {
   chmod,
@@ -1186,53 +1188,70 @@ test('a Chromium History that the user cleared, whose new visits reuse the old i
   );
 });
 
-test('a Chromium pass with no History change reads no id range again, which costs a fraction of a pass that reads every range', async (t) => {
+test('a Chromium pass with no History change reads no id range of visits again, and a pass after a change in every range reads each one', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
-  const folder = join(dia.root(scratch.path), 'Default');
-  await mkdir(folder, { recursive: true });
-  const path = join(folder, 'History');
-  {
-    // 20 ranges of 1,000 visits, each with a 1 KB referrer, so that reading
-    // a range costs far more than its digest.
-    using database = createHistory(path);
-    addUrl(database, 1, 'https://example.com/', t1);
-    database.exec(
-      `WITH RECURSIVE visit(n) AS (
-         SELECT 1 UNION ALL SELECT n + 1 FROM visit WHERE n < 20000
-       )
-       INSERT INTO visits (id, url, visit_time, from_visit, external_referrer_url)
-         SELECT n, 1, ${t1} - n, 0, 'https://referrer.example/' || hex(randomblob(500))
-         FROM visit;`,
-    );
-  }
+  const path = await agedHistory(scratch.path, dia, [
+    { id: 1, days: 30 },
+    { id: 1500, days: 20 },
+    { id: 2500, days: 10 },
+  ]);
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
     t.signal,
   );
   await chromium.load();
-  const timed = async () => {
-    const started = process.cpuUsage();
-    const loaded = written(await chromium.load());
-    const { user, system } = process.cpuUsage(started);
-    return { visits: loaded.historyVisits, cpu: user + system };
+  // Node.js publishes each statement that a connection finished, with its
+  // bound values, in the async context that ran it, so a load hears none of
+  // the tests that run beside this one. Every read of the visits table
+  // counts, whatever its form; the one for the digests of the ranges reads
+  // every row.
+  const context = new AsyncLocalStorage<string[]>();
+  const finished = (message: unknown) => {
+    const reads = context.getStore();
+    if (reads === undefined) return;
+    if (typeof message !== 'object' || message === null) return;
+    if (!('sql' in message) || typeof message.sql !== 'string') return;
+    if (!/\b(?:FROM|JOIN) visits\b/.test(message.sql)) return;
+    const range = /BETWEEN \S+ AND \S+/.exec(message.sql)?.[0];
+    // node:sqlite binds a number as a REAL, which SQLite writes as 999.0.
+    reads.push(range?.replaceAll('.0', '') ?? 'every row');
+  };
+  const observed = async () => {
+    const reads: string[] = [];
+    subscribe('sqlite.db.query', finished);
+    try {
+      const { historyVisits } = written(
+        await context.run(reads, () => chromium.load()),
+      );
+      return { historyVisits, reads };
+    } finally {
+      unsubscribe('sqlite.db.query', finished);
+    }
   };
 
-  const unchanged = await timed();
+  const unchanged = await observed();
   {
     // Chromium writes 0 or NULL for no visit: the stored rows change in
     // every range, and the records stay the same.
     using database = open(path, { journal: new RollbackJournal() });
-    database.exec('UPDATE visits SET from_visit = NULL');
+    database.exec('UPDATE visits SET from_visit = 0');
   }
-  const reread = await timed();
+  const reread = await observed();
 
-  assert.deepEqual(unchanged.visits, { count: 0, deleted: 0 });
-  assert.deepEqual(reread.visits, { count: 0, deleted: 0 });
-  assert.ok(
-    unchanged.cpu * 2 < reread.cpu,
-    `${unchanged.cpu} µs with no change, ${reread.cpu} µs reading every range`,
-  );
+  assert.deepEqual(unchanged, {
+    historyVisits: { count: 0, deleted: 0 },
+    reads: ['every row'],
+  });
+  assert.deepEqual(reread, {
+    historyVisits: { count: 0, deleted: 0 },
+    reads: [
+      'every row',
+      'BETWEEN 0 AND 999',
+      'BETWEEN 1000 AND 1999',
+      'BETWEEN 2000 AND 2999',
+    ],
+  });
 });
 
 test('a Chromium import scope selects profiles for every stream, and dates for visits only', async (t) => {
