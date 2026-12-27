@@ -234,6 +234,7 @@ export {
   copyStatus,
   type DeclaredCopy,
   errorMessage,
+  type HistoryStop,
   passError,
   passFailureType,
   passStatus,

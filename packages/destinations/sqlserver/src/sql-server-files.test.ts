@@ -705,3 +705,33 @@ test(
     assert.ok(Buffer.from(await files.head(ref, large)).equals(big));
   },
 );
+
+test(
+  'a retain removes a pending chunk that has no chunk 0, and keeps the file that a row names',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratchDatabase();
+    const { login } = database;
+    await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+    const file = join(scratch.path, 'note.txt');
+    await writeFile(file, 'note');
+    await using files = new SqlServerDestination({ login }).files();
+    const ref = await files.save('notes', new FileContent(file), t.signal);
+    // The test inserts the row itself: a save leaves a later chunk alone only
+    // when the server commits it after a retain removed the ones before it,
+    // and no test can time that commit.
+    await database.read(
+      `INSERT INTO _warehouse._elt_files ([scope], [name], [n], [bytes]) SELECT [scope], '.pending-late', 2, [bytes] FROM _warehouse._elt_files`,
+    );
+
+    await files.retain('notes', new Set([ref]), t.signal);
+
+    assert.deepEqual(
+      await database.read(
+        'SELECT [name], CAST([n] AS int) AS [n] FROM _warehouse._elt_files',
+      ),
+      [{ name: `${hash('sha256', 'note')}.txt`, n: 0 }],
+    );
+    assert.equal(Buffer.from(await files.head(ref, 64)).toString(), 'note');
+  },
+);

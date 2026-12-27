@@ -1467,14 +1467,14 @@ As the platform of Airbyte keeps the jobs and attempts of each connection apart 
 The contract:
 
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
-- `install(connections, at)` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
-- `begin(connection, copies, at, { signal, clock })` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing. `signal` stops the pass, not the history, which then records how the pass ended. But a history whose store can go silent waits for it only for a short time after the abort, on `clock`, and the attempt then stays unfinished, as after a kill. The Postgres history waits 8 s ([elt-postgresql ADR 0022](../destinations/postgresql/docs/adr/0022-a-stopped-pass-ends-within-eight-seconds-over-any-link.md)).
+- `install(connections, at, { signal, clock })` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+- `begin(connection, copies, at, { signal, clock })` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing. `signal` stops the pass, not the history, which then records how the pass ended. But a history whose store can go silent waits for it only for a short time after the abort, on `clock`, and the attempt then stays unfinished, as after a kill. `install`, `checked` and `recordChecks` get the same `{ signal, clock }` for this. When the history fails to install after the signal of a run aborted, `run()` rejects with the reason of the signal. The Postgres history waits 8 s ([elt-postgresql ADR 0022](../destinations/postgresql/docs/adr/0022-a-stopped-pass-ends-within-eight-seconds-over-any-link.md)).
 - `begin` returns a `RecordedPass`. `finish(outcomes, upstreams, at)` closes it with what each copy loaded and with the [answer](#how-current-a-stream-is) of the source for each stream, also for a stream that did not load. A stream whose source could not tell has no answer there. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
 - A pass ends `succeeded`, `partial`, `failed` or, when the signal of its run stopped it, `cancelled`.
 - A history does not read a clock. `at` is the time of the event, which the pipeline reads from its clock: the start of a pass, its end, or the install. A history records `at`, not the time of its database, so the times of a pass and of a check come from one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
 - A subclass implements `failureType(error)`: the type of an error that the history threw. Only the history knows which errors of its store mean that a person must change the setup. The histories of elt give what their destination gives, and `config` also for a table or a column of the history that is not there. A watch stops at a `config` failure, and a `system` failure fails only the pass or the check that met it. See [When a watch stops](#when-a-watch-stops) and [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
-- A subclass implements `recordChecks(connection, checks)`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at, upstream }`, with what the source answers then. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
+- A subclass implements `recordChecks(connection, checks, { signal, clock })`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at, upstream }`, with what the source answers then. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
 - Readers see the history through the relations of `syncHistoryRelations`, which the history of each SQL destination publishes with these descriptions (elt-postgresql adds to three of them how it reads an attempt whose session ended): `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`. The history of the Parquet destination publishes the first four, with no descriptions. A pass that succeeded says nothing of the derived data: each view and computed dataset writes its own row of `derived_status` at each refresh, with its state, the time that its data is as of, and for a computed dataset how many inputs it has still to compute. See [ADR 0025](./docs/adr/0025-each-derived-dataset-tells-readers-how-current-it-is.md).
 - The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that each history stores. `checkedUpstream(check)` and `passUpstreams(outcomes, upstreams, startedAt)` make the `RecordedUpstream` rows: the time that the stream is current as of, which is null for a stream that did not load completely, and the answer. A history keeps the later of the stored time and the new one, and replaces the rest. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
 
@@ -2572,27 +2572,31 @@ abstract class SyncHistory<Target extends DestinationTarget> {
   abstract install(
     connections: readonly Connection<Target>[],
     at: Date,
+    stop: HistoryStop,
   ): Promise<void>;
   abstract begin(
     connection: Connection<Target>,
     copies: readonly DeclaredCopy<Target>[],
     at: Date,
-    stop: {
-      readonly signal: AbortSignal | undefined;
-      readonly clock: PipelineClock;
-    },
+    stop: HistoryStop,
   ): Promise<RecordedPass<Target>>;
   checked(
     connection: Connection<Target>,
     at: Date,
     current: (at: Date) => Promise<readonly StreamCheck[]>,
+    stop: HistoryStop,
   ): Promise<void>;
   protected abstract recordChecks(
     connection: Connection<Target>,
     checks: readonly StreamCheck[],
+    stop: HistoryStop,
   ): Promise<void>;
   abstract failureType(error: unknown): FailureType;
 }
+type HistoryStop = {
+  readonly signal: AbortSignal | undefined;
+  readonly clock: PipelineClock;
+};
 type DeclaredCopy<Target> =
   | { readonly copy: Copy<Target>; readonly coverage: ExtractionCoverage }
   | { readonly copy: Copy<Target> }; // its stream was never described

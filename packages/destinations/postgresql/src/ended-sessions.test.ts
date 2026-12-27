@@ -78,7 +78,10 @@ async function begin(url: string, name: string, at: Date) {
     steps: [copy],
   });
   const history = new PostgresSyncHistory({ url });
-  await history.install([connection]);
+  await history.install([connection], at, {
+    signal: undefined,
+    clock: globalThis,
+  });
   return await history.begin(
     connection,
     [{ copy, coverage: source.coverage() }],

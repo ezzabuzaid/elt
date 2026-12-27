@@ -18,7 +18,9 @@ const storedChunkSize = 4 * 1024 * 1024;
 interface Hold<Connection extends AsyncDisposable | Disposable> {
   // The connect that the operations share, which this call starts when the
   // storage holds none.
-  connecting(connect: () => Promise<Connection>): Connecting<Connection>;
+  connecting(
+    connect: (signal: AbortSignal) => Promise<Connection>,
+  ): Connecting<Connection>;
   close(): Promise<void>;
 }
 
@@ -27,8 +29,10 @@ interface Hold<Connection extends AsyncDisposable | Disposable> {
 class Unconnected<
   Connection extends AsyncDisposable | Disposable,
 > implements Hold<Connection> {
-  connecting(connect: () => Promise<Connection>): Connecting<Connection> {
-    return new Connecting(Future.run(connect));
+  connecting(
+    connect: (signal: AbortSignal) => Promise<Connection>,
+  ): Connecting<Connection> {
+    return new Connecting(connect);
   }
 
   async close(): Promise<void> {}
@@ -40,18 +44,25 @@ class Connecting<
   Connection extends AsyncDisposable | Disposable,
 > implements Hold<Connection> {
   readonly connection: Future<Connection>;
+  readonly #unwanted = new AbortController();
 
-  constructor(connection: Future<Connection>) {
-    this.connection = connection;
+  constructor(connect: (signal: AbortSignal) => Promise<Connection>) {
+    this.connection = Future.run(() => connect(this.#unwanted.signal));
   }
 
   connecting(): this {
     return this;
   }
 
+  // No operation waits for the connection any more, so a connect that a stop
+  // left behind ends now, over a link that went silent too. One that failed
+  // left no connection to close.
   async close(): Promise<void> {
+    this.#unwanted.abort();
+    const [connected] = await Promise.allSettled([this.connection.wait()]);
+    if (connected.status === 'rejected') return;
     await using stack = new AsyncDisposableStack();
-    stack.use(await this.connection.wait());
+    stack.use(connected.value);
   }
 }
 
@@ -88,8 +99,9 @@ export abstract class DatabaseFiles<
   }
 
   // A connection of the storage's own, whose table the subclass checks. The
-  // storage connects once, so it checks the table once.
-  protected abstract connect(): Promise<Connection>;
+  // storage connects once, so it checks the table once. signal aborts when the
+  // storage closes: a connect that still runs then ends soon and rejects.
+  protected abstract connect(signal: AbortSignal): Promise<Connection>;
 
   // Inserts the one chunk of the file name of scope when scope has no file
   // name, in one statement.
@@ -128,7 +140,10 @@ export abstract class DatabaseFiles<
     signal: AbortSignal | undefined,
   ): Promise<void>;
 
-  // The name of each file of scope: the files whose chunk 0 is stored.
+  // The name of each chunk of scope, one time each: of its files, and of the
+  // pending chunks that a failed or a stopped save left, also without a chunk
+  // 0, as a server can commit a chunk of a stopped save after a retain removed
+  // the ones before it.
   protected abstract names(
     connection: Connection,
     scope: string,
@@ -156,7 +171,7 @@ export abstract class DatabaseFiles<
     work: (connection: Connection) => Promise<T>,
   ): Promise<T> {
     using _running = this.#running.add();
-    const hold = this.#hold.connecting(() => this.connect());
+    const hold = this.#hold.connecting((closed) => this.connect(closed));
     this.#hold = hold;
     const connected = hold.connection.wait().catch((error: unknown) => {
       if (this.#hold === hold) this.#hold = new Unconnected();

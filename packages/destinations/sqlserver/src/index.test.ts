@@ -817,12 +817,16 @@ test(
     for (const at of minutes) {
       const recorded = await Promise.allSettled(
         connections.map((connection) =>
-          history.checked(connection, at, async (at) =>
-            streams.map((stream) => ({
-              stream,
-              at,
-              upstream: { kind: 'live' as const },
-            })),
+          history.checked(
+            connection,
+            at,
+            async (at) =>
+              streams.map((stream) => ({
+                stream,
+                at,
+                upstream: { kind: 'live' as const },
+              })),
+            { signal: undefined, clock: globalThis },
           ),
         ),
       );

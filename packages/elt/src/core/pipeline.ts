@@ -820,10 +820,15 @@ export class Pipeline<Target extends DestinationTarget> {
             if (current.length > 0)
               try {
                 let checks: readonly StreamCheck[] = [];
-                await this.history.checked(connection, at, async () => {
-                  checks = await checked(connection.source, current);
-                  return checks;
-                });
+                await this.history.checked(
+                  connection,
+                  at,
+                  async () => {
+                    checks = await checked(connection.source, current);
+                    return checks;
+                  },
+                  { signal: watching, clock: this.#clock },
+                );
                 this.#recorded(
                   connection,
                   new Map(
@@ -1501,7 +1506,15 @@ export class Pipeline<Target extends DestinationTarget> {
     this.#assertDistinct();
     for (const connection of this.connections)
       this.history.validate(connection);
-    await this.history.install(this.connections, this.#now());
+    try {
+      await this.history.install(this.connections, this.#now(), {
+        signal,
+        clock: this.#clock,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
     const results = await Promise.all(
       this.connections.map((connection) => this.#configure(connection, signal)),
     );

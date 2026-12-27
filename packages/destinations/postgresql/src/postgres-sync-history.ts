@@ -5,6 +5,7 @@ import {
   type CopyOutcome,
   type DeclaredCopy,
   type FailureType,
+  type HistoryStop,
   type RecordedPass,
   type RecordedUpstream,
   type StreamCheck,
@@ -22,11 +23,7 @@ import {
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDestination } from './postgres-destination.ts';
 import { failureType } from './postgres-failure-type.ts';
-import {
-  OwnedSession,
-  PostgresSession,
-  type SessionOwner,
-} from './postgres-session.ts';
+import { OwnedSession } from './postgres-session.ts';
 import {
   attemptLock,
   attempts,
@@ -62,8 +59,9 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   protected override async recordChecks(
     connection: Connection<PostgresTable>,
     streamChecks: readonly StreamCheck[],
+    stop: HistoryStop,
   ): Promise<void> {
-    await this.#connect((sql) =>
+    await this.#connect(stop, (sql) =>
       recordUpstreams(sql, connection.name, streamChecks.map(checkedUpstream)),
     );
   }
@@ -84,7 +82,7 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     connection: Connection<PostgresTable>,
     copies: readonly DeclaredCopy<PostgresTable>[],
     at: Date,
-    stop: SessionOwner,
+    stop: HistoryStop,
   ): Promise<RecordedPass<PostgresTable>> {
     await using pass = new AsyncDisposableStack();
     const session = pass.use(
@@ -152,8 +150,10 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   // wait for each other and never deadlock (40P01).
   override async install(
     connections: readonly Connection<PostgresTable>[],
+    _at: Date,
+    stop: HistoryStop,
   ): Promise<void> {
-    await this.#connect(async (sql) => {
+    await this.#connect(stop, async (sql) => {
       await warehouse.check(postgresSession(sql));
       await sql`
         INSERT INTO ${sql.unsafe(connectionStreams)} (connector, streams)
@@ -182,8 +182,11 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
       : failureType(error);
   }
 
-  async #connect<T>(work: (sql: postgres.Sql) => Promise<T>): Promise<T> {
-    await using session = new PostgresSession(this.#url, 'elt-sync-history');
+  async #connect<T>(
+    stop: HistoryStop,
+    work: (sql: postgres.Sql) => Promise<T>,
+  ): Promise<T> {
+    await using session = new OwnedSession(this.#url, 'elt-sync-history', stop);
     return await work(session.sql);
   }
 }

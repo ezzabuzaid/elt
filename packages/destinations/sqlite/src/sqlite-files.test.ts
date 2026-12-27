@@ -614,3 +614,27 @@ test('a save stopped between two chunks rejects with the reason and stores no mo
   assert.deepEqual(chunks(), [{ chunks: 3 }]);
   assert.ok(Buffer.from(await files.head(ref, large)).equals(big));
 });
+
+test('a retain removes a pending chunk that has no chunk 0, and keeps the file that a row names', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const path = join(scratch.path, 'data.sqlite');
+  const file = join(scratch.path, 'note.txt');
+  await writeFile(file, 'note');
+  await using files = withWarehouse(new SQLiteDestination({ path })).files();
+  const ref = await files.save('notes', new FileContent(file), t.signal);
+  // The test inserts the row itself: a stopped save leaves its chunks from
+  // chunk 0 on, so no save leaves a later chunk alone.
+  {
+    using database = open(path);
+    database.exec(
+      `INSERT INTO _elt_files (scope, name, n, bytes) SELECT scope, '.pending-late', 2, bytes FROM _elt_files`,
+    );
+  }
+
+  await files.retain('notes', new Set([ref]), t.signal);
+
+  assert.deepEqual(read(path, 'SELECT name, n FROM _elt_files'), [
+    { name: `${hash('sha256', 'note')}.txt`, n: 0 },
+  ]);
+  assert.equal(Buffer.from(await files.head(ref, 64)).toString(), 'note');
+});

@@ -1,6 +1,6 @@
 import postgres from 'postgres';
 
-import type { PipelineClock } from '@eltjs/elt';
+import type { HistoryStop, PipelineClock } from '@eltjs/elt';
 
 // A session, or a transaction of one, for work that runs only statements.
 export type Queries = Pick<postgres.Sql, 'unsafe'>;
@@ -128,13 +128,6 @@ export class PostgresSession implements AsyncDisposable {
 // records the attempt as failed, as after a kill (ADR 0022).
 const stopLimitMs = 8_000;
 
-// What stops the owner of a session, and the clock on which the session
-// waits after it.
-export type SessionOwner = {
-  readonly signal: AbortSignal | undefined;
-  readonly clock: PipelineClock;
-};
-
 // The session of a pass or of a refresh, which ends within stopLimitMs once
 // the signal of its owner aborted: when it does not close by then, its
 // connection does.
@@ -148,7 +141,7 @@ export class OwnedSession extends PostgresSession {
   constructor(
     url: string,
     applicationName: string,
-    { signal, clock }: SessionOwner,
+    { signal, clock }: HistoryStop,
   ) {
     super(url, applicationName);
     this.#clock = clock;

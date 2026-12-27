@@ -93,7 +93,7 @@ export class SQLiteFiles extends DatabaseFiles<DatabaseSync> {
     scope: string,
   ): Promise<readonly string[]> {
     return database
-      .prepare(`SELECT "name" FROM ${filesTable} WHERE "scope" = ? AND "n" = 0`)
+      .prepare(`SELECT DISTINCT "name" FROM ${filesTable} WHERE "scope" = ?`)
       .all(scope)
       .map(({ name }) => String(name));
   }

@@ -42,6 +42,16 @@ export type RecordedPass<Target extends DestinationTarget> = AsyncDisposable & {
   fail(error: unknown, failureType: FailureType, at: Date): Promise<void>;
 };
 
+// The stop of what a history records, a pass or a watch, and the clock of its
+// pipeline. The signal stops that work, and not the history, which then still
+// records how it ended. But a history whose store can go silent waits for it
+// only for a short time after the abort, on the clock, and then gives up what
+// it was recording.
+export type HistoryStop = {
+  readonly signal: AbortSignal | undefined;
+  readonly clock: PipelineClock;
+};
+
 // How often a history records the checks that found a connection's streams
 // unchanged. A source checks about every second; a reader needs
 // current_as_of only to about a minute, and every record is a write.
@@ -68,22 +78,17 @@ export abstract class SyncHistory<Target extends DestinationTarget> {
   abstract install(
     connections: readonly Connection<Target>[],
     at: Date,
+    stop: HistoryStop,
   ): Promise<void>;
 
   // Durable when it resolves, so a pass that never finishes stays visible as
-  // unfinished rather than missing. at is when the pass starts. stop.signal
-  // stops the pass, and not the history, which then records how the pass
-  // ended. But a history whose store can go silent waits for it only for a
-  // short time after the abort, on stop.clock, and gives up the attempt, which
-  // stays unfinished as after a kill.
+  // unfinished rather than missing. at is when the pass starts. An attempt
+  // that the history gave up after the stop stays unfinished as after a kill.
   abstract begin(
     connection: Connection<Target>,
     copies: readonly DeclaredCopy<Target>[],
     at: Date,
-    stop: {
-      readonly signal: AbortSignal | undefined;
-      readonly clock: PipelineClock;
-    },
+    stop: HistoryStop,
   ): Promise<RecordedPass<Target>>;
 
   // At that moment a watch's source checked its streams and found them
@@ -96,17 +101,19 @@ export abstract class SyncHistory<Target extends DestinationTarget> {
     connection: Connection<Target>,
     at: Date,
     current: (at: Date) => Promise<readonly StreamCheck[]>,
+    stop: HistoryStop,
   ): Promise<void> {
     const last = this.#checkedAt.get(connection.name);
     if (last !== undefined && at.getTime() - last < checkRecordMs) return;
     this.#checkedAt.set(connection.name, at.getTime());
-    await this.recordChecks(connection, await current(at));
+    await this.recordChecks(connection, await current(at), stop);
   }
 
   // Durable when it resolves.
   protected abstract recordChecks(
     connection: Connection<Target>,
     checks: readonly StreamCheck[],
+    stop: HistoryStop,
   ): Promise<void>;
 
   // What kind of failure an error that this history raised is: what its
@@ -197,11 +204,18 @@ function recordedUpstream(
   };
 }
 
-// The message of a thrown value: an Error's message, or the value as a string,
-// since JavaScript can throw a value that is not an Error. Error.isError also
-// knows an Error from another realm, which instanceof Error does not.
+// The message of a thrown value, or the value as a string when it has none,
+// since JavaScript can throw a value that is not an Error. The message alone
+// tells, not Error.isError, which does not know a copy of an Error that a
+// driver made with Object.create, as postgres.js copies the error of a lost
+// connection.
 export function errorMessage(error: unknown): string {
-  return Error.isError(error) ? error.message : String(error);
+  return typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+    ? error.message
+    : String(error);
 }
 
 export function copyStatus({

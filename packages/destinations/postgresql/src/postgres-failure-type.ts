@@ -78,7 +78,10 @@ const connectionCodes = new Set([
 // such as SQL that the server refuses. The checkpoint store and the
 // warehouse declaration run on the port of @zukhruf/sql, which gives an error
 // of its own with the error of postgres.js as its cause (mapDriverError), so
-// that cause tells the failure.
+// that cause tells the failure. When a connection closes, each statement that
+// was sent on it fails with a copy that postgres.js makes of the error with
+// Object.create (copy in its connection.js), which Error.isError does not
+// know, so the code alone tells a failed connection.
 export function failureType(error: unknown): FailureType {
   if (
     error instanceof PostgresError ||
@@ -93,7 +96,8 @@ export function failureType(error: unknown): FailureType {
     return 'config';
   if (error instanceof postgres.PostgresError)
     return transientCodes.has(error.code) ? 'transient' : 'system';
-  return Error.isError(error) &&
+  return typeof error === 'object' &&
+    error !== null &&
     'code' in error &&
     typeof error.code === 'string' &&
     connectionCodes.has(error.code)

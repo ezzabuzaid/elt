@@ -45,10 +45,12 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     );
   }
 
-  protected override async connect(): Promise<MssqlDataSource> {
+  protected override async connect(
+    signal: AbortSignal,
+  ): Promise<MssqlDataSource> {
     const dataSource = this.#database.dataSource();
     try {
-      await warehouse.check(dataSource);
+      await warehouse.check(dataSource, { signal });
       return dataSource;
     } catch (error) {
       await dataSource[Symbol.asyncDispose]();
@@ -138,7 +140,7 @@ export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
     return (
       await this.#query(
         connection,
-        `SELECT [name] FROM ${table} WHERE [scope] = ${scope} AND [n] = 0`,
+        `SELECT DISTINCT [name] FROM ${table} WHERE [scope] = ${scope}`,
         { scope: key },
         signal,
       )
