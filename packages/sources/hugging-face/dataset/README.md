@@ -320,7 +320,7 @@ An example is `{"config":"search","revision":"main","undeclared":["forgotten.par
 
 ## Errors
 
-The [failure type](../../../elt/README.md#failure-types) says what helps. elt tries a `transient` failure again, until 5 failures in a row ([ADR 0043 of elt](../../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). Only you can fix a `config` failure.
+The [failure type](../../../elt/README.md#failure-types) says what helps. elt tries a `transient` failure again: a run until 5 failures in a row, and a watch for as long as it runs ([ADR 0043 of elt](../../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). Only you can fix a `config` failure.
 
 | Error                                                                                                | When                                                                                                                                                                                                                                                                       | Type                                          |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
