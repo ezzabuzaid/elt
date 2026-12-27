@@ -16,6 +16,7 @@ import { GOOGLE_ANALYTICS_SCOPE, GOOGLE_BIGQUERY_SCOPE } from './scopes.ts';
 const APP = new GoogleOAuthApp({
   clientId: 'client-id',
   clientSecret: 'client-secret',
+  clock: globalThis,
 });
 const REDIRECT_URI = 'http://127.0.0.1:49152/oauth/callback';
 const USER = 'user-1';

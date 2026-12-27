@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { Clock } from '@zukhruf/async';
 import {
   CodeChallengeMethod,
   type Credentials,
@@ -41,13 +42,17 @@ export type GoogleOAuthAccountPrompt =
 export class GoogleOAuthApp {
   readonly #clientId: string;
   readonly #clientSecret: string;
+  readonly #clock: Clock;
 
   constructor(options: {
     readonly clientId: string;
     readonly clientSecret: string;
+    /** The clock that the limit of each request runs on: an app gives globalThis. */
+    readonly clock: Clock;
   }) {
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
+    this.#clock = options.clock;
   }
 
   async authorize(
@@ -172,6 +177,7 @@ export class GoogleOAuthApp {
     const oauth = new GoogleClient({
       clientId: credential.clientId,
       clientSecret: this.#clientSecret,
+      clock: this.#clock,
     });
     oauth.refreshHandler = async () => {
       const { data } = await oauth.transporter.request<{
@@ -228,6 +234,7 @@ export class GoogleOAuthApp {
     await new GoogleClient({
       clientId: grant.credential.clientId,
       clientSecret: this.#clientSecret,
+      clock: this.#clock,
     }).revokeToken(grant.credential.refreshToken);
   }
 
@@ -235,6 +242,7 @@ export class GoogleOAuthApp {
     return new GoogleClient({
       clientId: this.#clientId,
       clientSecret: this.#clientSecret,
+      clock: this.#clock,
       redirectUri,
     });
   }

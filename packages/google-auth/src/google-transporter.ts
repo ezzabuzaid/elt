@@ -1,3 +1,6 @@
+import { Readable } from 'node:stream';
+
+import { type Clock, timeout } from '@zukhruf/async';
 import { gaxios } from 'google-auth-library';
 
 import { GoogleClientError } from './errors.ts';
@@ -6,6 +9,7 @@ import {
   inFixedWords,
   safeError,
 } from './platform/google/google-errors.ts';
+import { SILENCE_LIMIT_MS, silent, untilSilent } from './silence.ts';
 
 // What gaxios accepts without a `validateStatus` of the caller.
 const isSuccess = (status: number) => status >= 200 && status < 300;
@@ -15,8 +19,21 @@ const isSuccess = (status: number) => status >= 200 && status < 300;
  * show the request. gaxios hides some secrets of a request in its error, and
  * leaves a refresh token, a code and a verifier in clear text (gaxios
  * common.js `defaultErrorRedactor`).
+ *
+ * No request waits for ever: each try has `SILENCE_LIMIT_MS` for its answer,
+ * and a streamed body has it again after each part. The `timeout` option of
+ * gaxios 7.3.1 does not do this: from the second try on it loses the signal of
+ * the caller or ends the try with the timer of the first, and it counts a
+ * streamed body as a whole (gaxios.js `#appendTimeoutToSignal`).
  */
 export class GoogleTransporter extends gaxios.Gaxios {
+  readonly #clock: Clock;
+
+  constructor({ clock }: { readonly clock: Clock }) {
+    super();
+    this.#clock = clock;
+  }
+
   /**
    * Every failure of the request leaves as `safeError` says, from the first
    * step of gaxios on: it reads the headers, the address and the proxy of the
@@ -55,9 +72,9 @@ export class GoogleTransporter extends gaxios.Gaxios {
         adapter: async (prepared, send) => {
           sending.request = prepared;
           sending.accepted = false;
-          const response = await (adapter === undefined
-            ? send(prepared)
-            : adapter(prepared, send));
+          const response = await this.#answer(prepared, (limited) =>
+            adapter === undefined ? send(limited) : adapter(limited, send),
+          );
           return Object.defineProperty(response, 'config', {
             enumerable: false,
           });
@@ -77,6 +94,35 @@ export class GoogleTransporter extends gaxios.Gaxios {
         secrets: sending.secrets,
         signal: sending.request?.signal ?? options.signal,
       });
+    }
+  }
+
+  /**
+   * The answer to one try. gaxios tries one that took too long again when the
+   * retry of the request is on, as it does each failure without an answer.
+   */
+  async #answer(
+    request: gaxios.GaxiosOptionsPrepared,
+    send: (
+      limited: gaxios.GaxiosOptionsPrepared,
+    ) => Promise<gaxios.GaxiosResponse>,
+  ): Promise<gaxios.GaxiosResponse> {
+    using limit = timeout(SILENCE_LIMIT_MS, { clock: this.#clock });
+    const { signal } = request;
+    try {
+      const response = await send({
+        ...request,
+        signal: signal ? AbortSignal.any([signal, limit.signal]) : limit.signal,
+      });
+      const body: unknown = response.data;
+      if (body instanceof Readable)
+        response.data = untilSilent(body, request.url.host, this.#clock);
+      return response;
+    } catch (error) {
+      // node-fetch gives an error of its own for each signal that aborts.
+      if (limit.signal.aborted && signal?.aborted !== true)
+        throw silent(request.url.host);
+      throw error;
     }
   }
 

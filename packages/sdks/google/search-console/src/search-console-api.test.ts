@@ -20,6 +20,7 @@ function signedIn(clientId: string) {
   return new GoogleOAuthApp({
     clientId,
     clientSecret: 'client-secret',
+    clock: globalThis,
   }).client(
     new GoogleGrant({
       kind: 'GOOGLE_BIGQUERY_OAUTH',

@@ -42,6 +42,33 @@ const grant = await storedGoogleGrant({ clientId, scopes, directory });
 
 Give `googleSession` a `signal`. When it aborts, the session rejects at once with the reason of the signal, and the wait for the browser ends, so the process can end. It does not stop a request that Google already has. Thus, when the user gave the consent just before the stop, the grant is stored after the session rejected, unless the process ended first. The next `googleSession` then uses it.
 
+## When Google says nothing
+
+A network can keep a connection open and send nothing. No request of the client waits for that for ever:
+
+| What Google does                                                                               | When the request fails                                                                                               |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| It does not connect, does not answer, or stops in the middle of an answer that is not streamed | 120 s after the start of the try. An answer that is still arriving at that time fails too.                           |
+| It stops in the middle of a streamed body, such as that of `download`                          | 120 s after the last part. The whole body can take any time, and the time in which the reader takes no part is free. |
+
+The failure is a `GoogleUnreachableError` with the code `ETIMEDOUT`, and `googleFailureType` gives `transient` for it. The limit has no option. It is the `_DEFAULT_TIMEOUT` of [google-auth for Python](https://github.com/googleapis/google-auth-library-python/blob/2ea24b03436765fa3cf279ce148482ff6332136b/google/auth/transport/requests.py#L47).
+
+The limit is for one try, so the retry of a request adds to it:
+
+| Request                                                                   | Silent from the start                        | The longest time                                                                                                          |
+| ------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| One with no retry                                                         | 120 s, one try                               | 120 s                                                                                                                     |
+| One with `googleRetry`                                                    | 120 s, one try: a silence is not tried again | Five tries of 120 s and four waits of at most 60 s: 14 minutes. Google must refuse late four times, with a `Retry-After`. |
+| The request for an access token, and each request with only `retry: true` | Three tries of 120 s: 6 minutes              | Four tries of 120 s: 8 minutes. Google must refuse late three times.                                                      |
+
+A request can need an access token first, also in the middle of a read, when the old token expires. The time of the token request then comes before the time of the request.
+
+A `signal` ends all of this for its caller at once, also the wait for the access token. It does not stop the token request itself, because other callers of the same client can wait at that time, and because the answer can bring a new refresh token that the store must get. The token request goes on alone, to its answer or its limit, and keeps the process alive until then, unless the process exits.
+
+`getAccessToken`, `getRequestHeaders` and `GoogleGrantOpener.open` take no `signal`. To stop a wait for one of them, use `untilAborted` of `@zukhruf/async`.
+
+`GoogleOAuthApp` takes the `clock` on which the limit runs, and `googleSession` gives it its own: an app gives `globalThis`.
+
 ## Errors
 
 | Error                       | When                                                                                                                                                                                                                              | What the caller does                                                                             |

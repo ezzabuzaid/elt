@@ -15,6 +15,7 @@ import { GOOGLE_BIGQUERY_SCOPE } from './scopes.ts';
 const APP = new GoogleOAuthApp({
   clientId: 'client-id',
   clientSecret: 'client-secret',
+  clock: globalThis,
 });
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';

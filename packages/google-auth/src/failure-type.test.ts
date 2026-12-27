@@ -8,6 +8,7 @@ import { OAuth2Client } from 'google-auth-library';
 import {
   GoogleGrantRevokedError,
   GoogleRefusalError,
+  GoogleUnreachableError,
   googleFailureType,
 } from './index.ts';
 
@@ -107,5 +108,18 @@ test('an error whose cause is the answer of Google is judged by that answer', as
       }),
     ),
     'system',
+  );
+});
+
+test('a request that Google did not answer is transient, also as the cause of an error', () => {
+  const unanswered = new GoogleUnreachableError('oauth2.googleapis.com', {
+    attempts: 3,
+    code: 'ETIMEDOUT',
+  });
+
+  assert.equal(googleFailureType(unanswered), 'transient');
+  assert.equal(
+    googleFailureType(new Error('No attachment', { cause: unanswered })),
+    'transient',
   );
 });

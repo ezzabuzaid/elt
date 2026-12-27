@@ -23,7 +23,10 @@ export type GoogleSessionOptions = {
   readonly directory: string;
   readonly openBrowser?: (url: string) => Promise<void>;
   readonly timeoutMs?: number;
-  /** The clock that the sign-in times out on: an app gives globalThis. */
+  /**
+   * The clock that the sign-in and each request of the session time out on: an
+   * app gives globalThis.
+   */
   readonly clock: Clock;
   /**
    * Stops the session: it rejects with the signal's reason, and the wait for
@@ -51,7 +54,7 @@ export async function googleSession({
 }: GoogleSessionOptions): Promise<GoogleRequester> {
   if (!clientId || !clientSecret)
     throw new TypeError('A Google session needs an OAuth client id and secret');
-  const app = new GoogleOAuthApp({ clientId, clientSecret });
+  const app = new GoogleOAuthApp({ clientId, clientSecret, clock });
   const store = new GrantFiles(directory);
   const consent = new GoogleConsent({ app, vault: vaultOver(store) });
   const opener = new GoogleGrantOpener({ app, store });

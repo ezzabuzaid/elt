@@ -1,3 +1,4 @@
+import { type Clock, untilAborted } from '@zukhruf/async';
 import {
   type LoginTicket,
   OAuth2Client,
@@ -35,10 +36,13 @@ export class GoogleClient extends OAuth2Client {
     readonly clientId: string;
     readonly clientSecret: string;
     readonly redirectUri?: string;
+    /** The clock that the limit of each request runs on. */
+    readonly clock: Clock;
   }) {
+    const { clock, ...oauth } = options;
     super({
-      ...options,
-      transporter: new GoogleTransporter(),
+      ...oauth,
+      transporter: new GoogleTransporter({ clock }),
       // The library's own interceptors write each answer of the token endpoint
       // and the address of a revocation, with their tokens, to stderr when
       // `GOOGLE_SDK_NODE_LOGGING` is set (authclient.js
@@ -70,13 +74,21 @@ export class GoogleClient extends OAuth2Client {
     response.then((answer) => callback(null, answer), callback);
   }
 
+  /**
+   * The signal ends the wait of its caller at once, also while the client
+   * refreshes the access token. The token request itself goes on, to its answer
+   * or its limit: it can bring a new refresh token, which the store must get,
+   * and the access token serves the other callers of this client.
+   */
   async #request<T>(options: gaxios.GaxiosOptions) {
+    const signal = options.signal ?? undefined;
+    signal?.throwIfAborted();
     this.#checkCredentials();
     const headers = inFixedWords(
       () => new Headers(options.headers),
       'A header of a request to Google is not valid.',
     );
-    return super.request<T>({ ...options, headers });
+    return untilAborted(super.request<T>({ ...options, headers }), signal);
   }
 
   override async fetch<T>(

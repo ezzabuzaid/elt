@@ -16,6 +16,7 @@ import { GoogleGrant } from './grant.ts';
 const APP = new GoogleOAuthApp({
   clientId: 'client-id',
   clientSecret: 'app-secret',
+  clock: globalThis,
 });
 const REF = 'google-data-grants/u/accounts/a.json';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';

@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
-import { Latch, Lock, SemaphoreSlim } from '@zukhruf/async';
+import { type Clock, Latch, Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -23,6 +23,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
+import { TestClock } from '@zukhruf/testing/clock';
 
 import {
   Connection,
@@ -48,6 +49,9 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
+  GOOGLE_DRIVE_READONLY_SCOPE,
+  GoogleGrant,
+  GoogleOAuthApp,
   GoogleRefusalError,
   type GoogleRequester,
   GoogleUnreachableError,
@@ -3311,6 +3315,7 @@ async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
     },
   };
   return {
+    origin,
     requester,
     stalled: stalled.wait(),
     async [Symbol.asyncDispose]() {
@@ -3878,4 +3883,173 @@ test('a Calendar watch keeps every stream current while EventKit reports no chan
   } finally {
     await watching.return(undefined);
   }
+});
+
+// Opens a Google session as a host does over a stored grant: with the token
+// request, which goes to `origin`.
+async function googleSessionAt(
+  origin: string,
+  clock: Clock,
+): Promise<GoogleRequester> {
+  const client = new GoogleOAuthApp({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    clock,
+  }).client(
+    new GoogleGrant({
+      clientId: 'client-id',
+      kind: 'GOOGLE_BIGQUERY_OAUTH',
+      refreshToken: 'refresh-token',
+      scope: GOOGLE_DRIVE_READONLY_SCOPE,
+    }),
+    [GOOGLE_DRIVE_READONLY_SCOPE],
+  );
+  Object.assign(client.endpoints, { oauth2TokenUrl: `${origin}/token` });
+  await client.getAccessToken();
+  return client;
+}
+
+// A pass of one event with one Drive attachment.
+function attachmentPass(
+  stub: StubEventKitHelper,
+  directory: string,
+  attachments: CalendarAttachmentFetcher,
+) {
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      icsItem(
+        'google',
+        googleAttachmentsICS(['https://drive.google.com/file/d/f1/view']),
+      ),
+    ],
+  });
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+    attachments,
+  });
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(directory, 'calendar.sqlite') }),
+  );
+  const files = new LocalFiles({ directory: join(directory, 'files') });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [
+          new Copy(
+            source.icsAttachments,
+            destination.table('attachments', (c) => [
+              c.text('ref').from(source.icsAttachments.file.store(files)),
+            ]),
+          ),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  return { pipeline, path: destination.path };
+}
+
+test('a Calendar pass that waits for a silent token request of Google ends at once when the host stops it', async () => {
+  await using stub = await StubEventKitHelper.create();
+  await using google = await stalledGoogle(new Map());
+  await using scratch = await new TemporaryFiles().directory('gcal-token-');
+  const { pipeline, path } = attachmentPass(
+    stub,
+    scratch.path,
+    googleCalendarAttachments(() => googleSessionAt(google.origin, globalThis)),
+  );
+  const sleep = new AbortController();
+  const sleeping = new Error('the Mac is going to sleep');
+
+  const loading = pipeline.run({ signal: sleep.signal });
+  await google.stalled;
+  sleep.abort(sleeping);
+
+  await assert.rejects(loading, (error: unknown) => error === sleeping);
+  assert.deepEqual(storedRows(path, 'SELECT status FROM sync_attempts'), [
+    { status: 'cancelled' },
+  ]);
+});
+
+test('a Calendar pass whose token request Google never answers fails by itself for a transient reason', async (t) => {
+  await using stub = await StubEventKitHelper.create();
+  await using google = await stalledGoogle(new Map());
+  await using scratch = await new TemporaryFiles().directory('gcal-token-');
+  await using clock = new TestClock(t, 0);
+  const { pipeline, path } = attachmentPass(
+    stub,
+    scratch.path,
+    googleCalendarAttachments(() => googleSessionAt(google.origin, clock)),
+  );
+  const done = new AbortController();
+
+  const loading = pipeline.run({ signal: done.signal });
+  // The token request has three tries of 120 s.
+  for (const _try of [1, 2, 3]) {
+    await waitFor(
+      () => {
+        assert.ok(clock.countTimers() > 0, 'no token request is sent');
+      },
+      { signal: t.signal, interval: 10 },
+    );
+    await clock.tick(120_000);
+  }
+  const attempts = () =>
+    storedRows(
+      path,
+      "SELECT status, failure_type FROM sync_attempts WHERE status <> 'running'",
+    );
+  await waitFor(
+    () => {
+      assert.ok(attempts().length > 0, 'the attempt still runs');
+    },
+    { signal: t.signal, interval: 10 },
+  );
+  const recorded = attempts();
+  // The run waits to try the copy again.
+  done.abort();
+  await assert.rejects(loading, { name: 'AbortError' });
+
+  assert.deepEqual(recorded, [{ status: 'failed', failure_type: 'transient' }]);
+});
+
+test('a read that stops while the Google session opens leaves that session to the next read', async () => {
+  await using scratch = await new TemporaryFiles().directory('gcal-shared-');
+  const { requester } = googleRecorder(({ url }) =>
+    url.includes('?fields')
+      ? { mimeType: 'image/png' }
+      : new Uint8Array([1, 2]).buffer,
+  );
+  const opening = Promise.withResolvers<GoogleRequester>();
+  let opened = 0;
+  const fetcher = googleCalendarAttachments(() => {
+    opened += 1;
+    return opening.promise;
+  });
+  const attachment = {
+    uri: 'https://drive.google.com/file/d/f1/view',
+    filename: null,
+    formatType: null,
+    calendarId: 'calendar',
+    calendarItemId: 'item',
+  };
+  const read = new AbortController();
+  const sleeping = new Error('the Mac is going to sleep');
+
+  const stopped = fetcher(attachment, join(scratch.path, 'a'), read.signal);
+  read.abort(sleeping);
+  await assert.rejects(stopped, (error: unknown) => error === sleeping);
+  const path = join(scratch.path, 'b');
+  const next = fetcher(attachment, path, undefined);
+  opening.resolve(requester);
+
+  assert.equal(await next, true);
+  assert.deepEqual([...(await readFile(path))], [1, 2]);
+  assert.equal(opened, 1);
 });
