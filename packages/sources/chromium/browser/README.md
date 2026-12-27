@@ -122,7 +122,7 @@ A check reads the profile folders one time for all the stores. macOS changes the
 
 A data folder that this process may not list or enter does not stop the watch. The streams fail as `config`, and their rows stay loaded. When the access is given back, the next check finds a change, and the streams load again. The same is true for a browser that left no store: its first run is a change for each stream, also for `bookmarks` of a browser that writes no Bookmarks file.
 
-While the browser is closed, the History and Bookmarks streams are current as of the [last write](./CONTEXT.md) of the browser. While it runs, each stream is current as of the pass. `profiles` is current as of the pass in both cases. See [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
+While the browser is closed, the source answers `stopped` for the History and Bookmarks streams, with the browser as the app, at the [last write](./CONTEXT.md) of the browser. While the browser runs, it answers `live`. For `profiles` it answers `live` in both cases. A stream that was current as of a later time keeps that time. See [how current a stream is](../../../elt/README.md#how-current-a-stream-is) and [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
 
 ## Live checks
 

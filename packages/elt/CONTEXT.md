@@ -301,7 +301,7 @@ One derived dataset of a composite dataset. It has its own name, its own relatio
 _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row of a table rule)
 
 **Refresh**:
-The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed.
+The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed. A clear, and a drop of retired copies, also ask for one, which makes nothing: it only removes what the dataset made of the rows that went.
 _Avoid_: Rebuild, recompute, sync, update
 
 **Skip**:
@@ -313,7 +313,7 @@ What the refreshes of one derived dataset left, which readers see in `derived_st
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:
-A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed.
+A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed. A clear, and a drop of retired copies, reject with the same errors, but skip no dataset and try none again.
 _Avoid_: Crash, error (a rule failure is also an error)
 
 **Escalated failure**:

@@ -5,11 +5,11 @@ A host wants the data that elt copies in a SQL Server or Azure SQL database, wit
 ## Language
 
 **Schema**:
-One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
+One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the copies (`_elt_copies`), the checkpoints, the numbering and the sync history. A host names no schema.
 _Avoid_: Database (a database holds the two schemas), owner
 
 **Warehouse declaration**:
-The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object whose shape no stream decides: the two schemas, the numbering, the writers and reloads, the files, the sync history and `derived_status`. The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. The views of the sync history and the catalog in `marts` stay with `install()`, since a SQL Server declaration cannot describe them yet. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object whose shape no stream decides: the two schemas, the numbering, the writers, the copies (`_elt_copies`), the reloads, the files, the sync history and `derived_status`. The host applies it before the first pass; the destination only checks it. The checkpoint store makes its own two tables in `_warehouse` at its first operation. The views of the sync history and the catalog in `marts` stay with `install()`, since a SQL Server declaration cannot describe them yet. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
 _Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two SQL Server schemas)
 
 **Login**:
