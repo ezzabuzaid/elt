@@ -211,7 +211,7 @@ Do this setup one time in the Cloud Console. Google has no API that makes a Desk
 
 The host sets where the grants are. `googleSession` keeps them in `<directory>/google/`, and the Google app gives `${XDG_CONFIG_HOME:-~/.config}/elt`. Each grant is a JSON file that only the owner can read (`0600`). The session writes it to a temporary file and then renames it. Thus a crash keeps the previous grant. gcloud gives its own refresh token the same protection. The file is not encrypted. The file and directory names are SHA-256 hashes, not account ids. To use a different Google account, delete that directory. The next run then asks for consent.
 
-`failureType` gives `config` for a `401`, a `403` and a grant that Google revoked (`invalid_grant`). Only the user can repair these, and a watch does not try them again. Each other failure is `system`. A `SearchConsoleQuotaError` is `system` too.
+`failureType` gives `config` for a `401`, a `403` and a grant that Google revoked (`invalid_grant`). Only the user can repair these, and a watch does not try them again. A request that Google did not answer is `transient`: a run and a watch try it again. Each other failure is `system`. A `SearchConsoleQuotaError` is `system` too.
 
 ## Search analytics
 
