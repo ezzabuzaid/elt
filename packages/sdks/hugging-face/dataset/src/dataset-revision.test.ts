@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { RefusedCardError } from '@zukhruf/hugging-face';
+import {
+  type DataFilesProblem,
+  DatasetCard,
+  RefusedCardError,
+} from '@zukhruf/hugging-face';
 import { test } from '@zukhruf/parameterized-test';
 
 import {
@@ -47,6 +51,19 @@ const assertRefused = (
     assert.ok(error.message.includes(named), error.message);
     return true;
   });
+
+// The words of a problem of `@zukhruf/hugging-face` are its own, so a test takes
+// them from it for the same files.
+const packageMessage = (
+  config: string,
+  files: Readonly<Record<string, string>>,
+) => {
+  const problem = DatasetCard.parse('README.md', files['README.md'] ?? '')
+    .resolve(Object.keys(files))
+    .problems.find((each) => each.config === config);
+  assert.ok(problem);
+  return problem.message;
+};
 
 // Breaks when a file is lost, gets another split, or is there twice for one split.
 void test.each<
@@ -189,8 +206,7 @@ test('a refused config stops only a selection that has it', async () => {
     config: 'bad',
     split: 'train',
     pattern: 'gone.parquet',
-    message:
-      'The split "train" of the config "bad" names "gone.parquet", which matches no data file',
+    message: packageMessage('bad', twoConfigs),
   };
 
   const revision = await new DatasetFolder(folder.path).read();
@@ -238,7 +254,7 @@ void test.each(passedOver, ([path]) =>
       kind: 'unplaced-files',
       config: 'default',
       files: [path],
-      message: `The config "default" names no data_files, and the search of datasets leaves out ${path}`,
+      message: `the config "default" names no data_files, and the names of its files give no split to ${JSON.stringify(path)}`,
     } as const;
 
     const revision = await new DatasetFolder(folder.path).read();
@@ -305,7 +321,7 @@ test('a folder whose only Parquet file is in capitals is refused with its name',
           config: 'default',
           files: ['train.PARQUET'],
           message:
-            'The config "default" names no data_files, and the search of datasets leaves out train.PARQUET',
+            'the config "default" names no data_files, and the names of its files give no split to "train.PARQUET"',
         },
       ],
     },
@@ -332,7 +348,7 @@ test('a config with a data_dir and no data_files is refused for the Parquet file
     config: 'fr',
     files: ['fr/__old/train.parquet', 'fr/other.parquet'],
     message:
-      'The config "fr" names no data_files, and the search of datasets leaves out fr/__old/train.parquet, fr/other.parquet',
+      'the config "fr" names no data_files, and the names of its files give no split to "fr/__old/train.parquet", "fr/other.parquet"',
   } as const;
 
   const revision = await new DatasetFolder(folder.path).read();
@@ -355,11 +371,12 @@ test('a config with a data_dir and no data_files is refused for the Parquet file
 // Breaks when a file that the search of a hidden data_dir found is said to be left
 // out.
 test('a hidden data_dir is refused only for the file that its search leaves out', async () => {
-  await using folder = await written({
+  const files = {
     'README.md': card('  - config_name: old', '    data_dir: .old'),
     '.old/other.parquet': '',
     '.old/train.parquet': '',
-  });
+  };
+  await using folder = await written(files);
 
   const { configs, undeclared } = await new DatasetFolder(folder.path).read();
 
@@ -372,8 +389,7 @@ test('a hidden data_dir is refused only for the file that its search leaves out'
           kind: 'unplaced-files',
           config: 'old',
           files: ['.old/other.parquet'],
-          message:
-            'The config "old" names no data_files, and the search of datasets leaves out .old/other.parquet',
+          message: packageMessage('old', files),
         },
       ],
     },
@@ -400,10 +416,10 @@ test('a text file beside two splits of Parquet is undeclared and refuses nothing
 
 // Breaks when the text file takes the Parquet file with it.
 test('a dataset with no card is refused for the Parquet file and not for the text file that its names leave out', async () => {
+  const parquetFiles = { 'other.parquet': '', 'train.parquet': '' };
   await using folder = await written({
-    'other.parquet': '',
+    ...parquetFiles,
     'requirements.txt': '',
-    'train.parquet': '',
   });
   const revision = await new DatasetFolder(folder.path).read();
 
@@ -415,8 +431,7 @@ test('a dataset with no card is refused for the Parquet file and not for the tex
       kind: 'unplaced-files',
       config: 'default',
       files: ['other.parquet'],
-      message:
-        'The config "default" names no data_files, and the search of datasets leaves out other.parquet',
+      message: packageMessage('default', parquetFiles),
     },
     '"other.parquet"',
   );
@@ -622,7 +637,7 @@ test('a stray file beside the Parquet file of a card with no configs is undeclar
 // since a glob gives that folder.
 void test.each([['.en'], ['.e*']] as const, ([dataDir]) =>
   test(`a file that is left over below the data_dir ${dataDir} refuses its config, and not the one of the whole dataset`, async () => {
-    await using folder = await written({
+    const files = {
       'README.md': card(
         '  - config_name: all',
         '  - config_name: en',
@@ -631,7 +646,8 @@ void test.each([['.en'], ['.e*']] as const, ([dataDir]) =>
       '.en/other.parquet': '',
       '.en/train.parquet': '',
       'train.parquet': '',
-    });
+    };
+    await using folder = await written(files);
 
     const revision = await new DatasetFolder(folder.path).read();
 
@@ -646,8 +662,7 @@ void test.each([['.en'], ['.e*']] as const, ([dataDir]) =>
         kind: 'unplaced-files',
         config: 'en',
         files: ['.en/other.parquet'],
-        message:
-          'The config "en" names no data_files, and the search of datasets leaves out .en/other.parquet',
+        message: packageMessage('en', files),
       },
       '".en/other.parquet"',
     );
@@ -670,7 +685,7 @@ void test.each([['en'], ['e*']] as const, ([dataDir]) =>
       config: 'en',
       files: ['en/.h/a.parquet', 'en/test.PARQUET'],
       message:
-        'The config "en" names no data_files, and the search of datasets leaves out en/.h/a.parquet, en/test.PARQUET',
+        'the config "en" names no data_files, and the names of its files give no split to "en/.h/a.parquet", "en/test.PARQUET"',
     } as const;
     const revision = await new DatasetFolder(folder.path).read();
 
@@ -765,20 +780,33 @@ void test.each<[string, Readonly<Record<string, string>>]>(
     }),
 );
 
-// Breaks when the reason of a refusal is lost, or when its message does not name
-// the file or the pattern that somebody has to correct.
-void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
+// The facts of a problem of the package, without its words.
+type Facts<P = DataFilesProblem> = P extends unknown
+  ? Omit<P, 'message'>
+  : never;
+
+// Breaks when the reason of a refusal is lost, or when the error does not say which
+// of the two files somebody has to correct, or what to do.
+void test.each<[Facts, Readonly<Record<string, string>>]>(
   [
+    [
+      {
+        kind: 'unmatched-pattern',
+        config: 'a',
+        split: 'train',
+        pattern: 'gone.parquet',
+      },
+      {
+        'README.md': card('  - config_name: a', '    data_files: gone.parquet'),
+      },
+    ],
     [
       {
         kind: 'unsupported-pattern',
         config: 'a',
         split: 'train',
         pattern: '[!a].parquet',
-        message:
-          'The split "train" of the config "a" names the glob "[!a].parquet", which holds [^x], [!x], [[:class:]], a backslash or a ** inside a part, and is not supported',
       },
-      '[!a].parquet',
       {
         'README.md': card(
           '  - config_name: a',
@@ -788,39 +816,18 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
       },
     ],
     [
-      {
-        kind: 'unsupported-data-dir',
-        config: 'a',
-        dataDir: '[!a]',
-        message:
-          'The config "a" has the data_dir "[!a]", which holds [^x], [!x], [[:class:]], a backslash or a ** inside a part, and is not supported',
-      },
-      'the data_dir "[!a]"',
+      { kind: 'unsupported-data-dir', config: 'a', dataDir: '[!a]' },
       {
         'README.md': card('  - config_name: a', '    data_dir: "[!a]"'),
         'b/train.parquet': '',
       },
     ],
     [
-      {
-        kind: 'unplaced-files',
-        config: 'default',
-        files: ['other.parquet'],
-        message:
-          'The config "default" names no data_files, and the search of datasets leaves out other.parquet',
-      },
-      'other.parquet',
+      { kind: 'unplaced-files', config: 'default', files: ['other.parquet'] },
       { 'other.parquet': '', 'train.parquet': '' },
     ],
     [
-      {
-        kind: 'unsupported-files',
-        config: 'default',
-        files: ['log.eval'],
-        message:
-          'The config "default" names no data_files, and the search of datasets finds logs or agent tasks, which are no tables: log.eval',
-      },
-      'log.eval',
+      { kind: 'unsupported-files', config: 'default', files: ['log.eval'] },
       { 'log.eval': '' },
     ],
     [
@@ -829,22 +836,60 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
         config: 'default',
         file: 'data/my-split-00000-of-00001.parquet',
         split: 'my-split',
-        message:
-          'The config "default" names no data_files, and the name of data/my-split-00000-of-00001.parquet gives the split "my-split", which datasets does not take as the name of a split',
       },
-      'my-split-00000-of-00001.parquet',
       { 'data/my-split-00000-of-00001.parquet': '' },
     ],
-    [
-      {
-        kind: 'no-data-files',
-        config: 'default',
-        message:
-          'The config "default" names no data_files, and the search of datasets finds no data file',
-      },
-      'no data file',
-      { 'notes.md': '' },
-    ],
+    [{ kind: 'no-data-files', config: 'default' }, { 'notes.md': '' }],
+  ],
+  ([facts, files]) =>
+    test(`the ${facts.kind} of a config is the problem of the error, whose message is that of the package after the file with the configs`, async () => {
+      await using folder = await written(files);
+      const message = packageMessage(facts.config, files);
+      const revision = await new DatasetFolder(folder.path).read();
+
+      assertRefused(
+        () => revision.select(),
+        folder.path,
+        { ...facts, message },
+        ` is refused: README.md: ${message}. Leave the config out, or correct the dataset`,
+      );
+    }),
+);
+
+// Breaks when the error sends somebody to the README.md, whose configs do not count.
+test('the refusal of a config of a .huggingface.yaml names that file', async () => {
+  const files = {
+    'README.md': card('  - config_name: a', '    data_files: gone.parquet'),
+  };
+  await using folder = await written({
+    'README.md': card('  - config_name: a', '    data_files: b.parquet'),
+    '.huggingface.yaml':
+      'configs:\n  - config_name: a\n    data_files: gone.parquet\n',
+    'b.parquet': '',
+  });
+  const message = packageMessage('a', files);
+
+  const revision = await new DatasetFolder(folder.path).read();
+
+  assert.equal(revision.configsFile, '.huggingface.yaml');
+  assertRefused(
+    () => revision.select(),
+    folder.path,
+    {
+      kind: 'unmatched-pattern',
+      config: 'a',
+      split: 'train',
+      pattern: 'gone.parquet',
+      message,
+    },
+    ` is refused: .huggingface.yaml: ${message}. `,
+  );
+});
+
+// Breaks when the reason of a refusal is lost, or when its message does not name
+// the file that somebody has to correct.
+void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
+  [
     [
       {
         kind: 'missing-shard',

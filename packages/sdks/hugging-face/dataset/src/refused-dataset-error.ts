@@ -51,10 +51,11 @@ export class RefusedDatasetError extends Error {
   constructor(
     dataset: DatasetReference,
     problem: DatasetProblem,
+    reason: string,
     options?: ErrorOptions,
   ) {
     super(
-      `The dataset ${describeDataset(dataset)} is refused: ${describeProblem(problem)}`,
+      `The dataset ${describeDataset(dataset)} is refused: ${reason}`,
       options,
     );
     this.dataset = dataset;
@@ -71,38 +72,28 @@ function describeDataset(dataset: DatasetReference): string {
   }
 }
 
-function describeProblem(problem: DatasetProblem): string {
-  switch (problem.kind) {
-    case 'refused-card':
-      return `its author has to correct the card. ${problem.reason}`;
-    case 'unknown-config':
-      return `it has no config ${JSON.stringify(problem.config)}. Its configs are ${problem.configs.map((name) => JSON.stringify(name)).join(', ')}`;
-    default:
-      return `its config ${JSON.stringify(problem.config)} ${describeConfigProblem(problem)}. Leave the config out, or correct the dataset`;
-  }
+// `configsFile` is the file that has the configs, which the message of a problem of
+// `@zukhruf/hugging-face` leaves to its caller.
+export function describeRefusedConfig(
+  problem: ConfigProblem,
+  configsFile: string,
+): string {
+  return `${describeConfigProblem(problem, configsFile)}. Leave the config out, or correct the dataset`;
 }
 
-function describeConfigProblem(problem: ConfigProblem): string {
+function describeConfigProblem(
+  problem: ConfigProblem,
+  configsFile: string,
+): string {
+  const config = `its config ${JSON.stringify(problem.config)}`;
   switch (problem.kind) {
-    case 'unmatched-pattern':
-      return `has the path ${JSON.stringify(problem.pattern)} for the split ${JSON.stringify(problem.split)}, and no data file is there`;
-    case 'unsupported-pattern':
-      return `has the glob ${JSON.stringify(problem.pattern)} for the split ${JSON.stringify(problem.split)}, which readers do not agree on`;
-    case 'unsupported-data-dir':
-      return `has the data_dir ${JSON.stringify(problem.dataDir)}, which readers do not agree on`;
-    case 'unplaced-files':
-      return `has no data_files, and a search by the names that \`datasets\` knows gives no split to ${shownNames(problem.files)}`;
-    case 'unsupported-files':
-      return `is no table: it has ${shownNames(problem.files)}`;
-    case 'refused-split-name':
-      return `gets the split ${JSON.stringify(problem.split)} from the name of ${JSON.stringify(problem.file)}, and a split cannot have that name`;
-    case 'no-data-files':
-      return 'has no data file';
     case 'not-parquet':
-      return `has files that are no Parquet: ${shownNames(problem.files)}`;
+      return `${config} has files that are no Parquet: ${shownNames(problem.files)}`;
     case 'mixed-formats':
-      return `has no data_files, and \`datasets\` reads a split by its most common suffix, which is not \`.parquet\` in the split ${JSON.stringify(problem.split)} with ${shownNames(problem.files)}`;
+      return `${config} has no data_files, and \`datasets\` reads a split by its most common suffix, which is not \`.parquet\` in the split ${JSON.stringify(problem.split)} with ${shownNames(problem.files)}`;
     case 'missing-shard':
-      return `has ${JSON.stringify(problem.file)} in the split ${JSON.stringify(problem.split)}, and not the shards ${shownNames(problem.missing.map((number) => String(number).padStart(5, '0')))} of that set`;
+      return `${config} has ${JSON.stringify(problem.file)} in the split ${JSON.stringify(problem.split)}, and not the shards ${shownNames(problem.missing.map((number) => String(number).padStart(5, '0')))} of that set`;
+    default:
+      return `${configsFile}: ${problem.message}`;
   }
 }

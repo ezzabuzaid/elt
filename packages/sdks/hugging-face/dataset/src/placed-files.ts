@@ -8,6 +8,7 @@ import {
   withoutOtherFormats,
 } from './placed-config.ts';
 import { SearchArea, wholeDataset } from './search-area.ts';
+import { shownNames } from './shown-names.ts';
 
 // The files of each config by the rules of `@zukhruf/hugging-face`, for a caller
 // that reads only Parquet and deletes the rows of a file that is in no config. So
@@ -78,7 +79,9 @@ function refusedFor(
     kind: 'unplaced-files' as const,
     config: config.name,
     files: [file, ...files] as const,
-    message: `The config "${config.name}" names no data_files, and the search of datasets leaves out ${[file, ...files].join(', ')}`,
+    // Not a problem of the package, which has no word for a file that is passed
+    // over.
+    message: `the config ${JSON.stringify(config.name)} names no data_files, and the names of its files give no split to ${shownNames([file, ...files])}`,
   };
   const others =
     config.kind === 'resolved'

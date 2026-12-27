@@ -26,11 +26,11 @@ export class ConfigSelection {
     const names = configs.map(({ name }) => name);
     for (const config of wanted)
       if (!names.includes(config))
-        throw new RefusedDatasetError(dataset, {
-          kind: 'unknown-config',
-          config,
-          configs: names,
-        });
+        throw new RefusedDatasetError(
+          dataset,
+          { kind: 'unknown-config', config, configs: names },
+          `it has no config ${JSON.stringify(config)}. Its configs are ${names.map((name) => JSON.stringify(name)).join(', ')}`,
+        );
     return configs.filter(({ name }) => wanted.has(name));
   }
 }

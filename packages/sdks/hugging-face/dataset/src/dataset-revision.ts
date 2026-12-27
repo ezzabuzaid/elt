@@ -9,6 +9,7 @@ import { placeFiles } from './placed-files.ts';
 import {
   type ConfigProblem,
   RefusedDatasetError,
+  describeRefusedConfig,
 } from './refused-dataset-error.ts';
 import type { ResolvedConfig, RevisionConfig } from './revision-config.ts';
 import { ShardSets } from './shard-sets.ts';
@@ -26,6 +27,9 @@ export class DatasetRevision {
   readonly readme: string | undefined;
   // The text of .huggingface.yaml, whose keys replace those of the card.
   readonly standaloneYaml: string | undefined;
+  // The name of the one of the two files that has the configs. The message of a
+  // problem of `@zukhruf/hugging-face` does not name it.
+  readonly configsFile: string;
   // Every config, in the order of the card, also a refused one and one with files
   // that are not downloaded yet. A dataset whose card has none has the one
   // `default`.
@@ -51,13 +55,15 @@ export class DatasetRevision {
     this.standaloneYaml = standaloneYaml;
     // Of all the paths, also the missing ones: without them a split would lose
     // files while a download runs.
-    const { configs, undeclared } = placeFiles(this.#card(), listing.paths);
+    const card = this.#card();
+    const { configs, undeclared } = placeFiles(card, listing.paths);
     // The listing of a commit names every shard, also one that is not on the disk.
     // A folder that a program wrote has only the names of its files.
     const shards =
       listing instanceof WrittenListing
         ? new ShardSets(listing.paths)
         : undefined;
+    this.configsFile = card.configsFile;
     this.configs = configs.map((config) => this.#config(config, shards));
     this.undeclared = undeclared;
   }
@@ -70,8 +76,14 @@ export class DatasetRevision {
     selection: ConfigSelection = new ConfigSelection(),
   ): readonly ResolvedConfig[] {
     const configs = selection.of(this).map((config) => {
-      if (config.kind === 'refused')
-        throw new RefusedDatasetError(this.dataset, config.problems[0]);
+      if (config.kind === 'refused') {
+        const [problem] = config.problems;
+        throw new RefusedDatasetError(
+          this.dataset,
+          problem,
+          describeRefusedConfig(problem, this.configsFile),
+        );
+      }
       return config;
     });
     const paths = configs.flatMap(({ files }) => files.map(({ path }) => path));
@@ -90,6 +102,7 @@ export class DatasetRevision {
         throw new RefusedDatasetError(
           this.dataset,
           { kind: 'refused-card', reason: error.message },
+          `its author has to correct the card. ${error.message}`,
           { cause: error },
         );
       throw error;
@@ -118,14 +131,11 @@ export class DatasetRevision {
     const [file, ...otherFiles] = Array.from(splits, ([split, paths]) =>
       Array.from(new Set(paths), (path) => ({ path, partition: { split } })),
     ).flat();
-    if (file === undefined) {
-      const none = {
-        kind: 'no-data-files' as const,
-        config: name,
-        message: `The config "${name}" names no data_files, and the search of datasets finds no data file`,
-      };
-      return { kind: 'refused', name, problems: [none] };
-    }
+    // The package refuses such a config itself, as `no-data-files`.
+    if (file === undefined)
+      throw new Error(
+        `@zukhruf/hugging-face resolved the config ${JSON.stringify(name)} to no file`,
+      );
     return { kind: 'resolved', name, files: [file, ...otherFiles] };
   }
 
