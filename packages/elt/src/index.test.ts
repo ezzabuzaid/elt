@@ -5917,6 +5917,263 @@ test('a watch whose signal aborts while its sync history waits to install again 
   }
 });
 
+// A clock on which each wait of 5 s or more, as each wait for a retry is, takes
+// no real time: its timer fires at once and moves performance.now() by its
+// length, which goes into waits. Each shorter timer runs on globalThis and
+// does not move performance.now().
+function skippingClock() {
+  const waits: number[] = [];
+  let monotonic = 0;
+  const clock = {
+    Date: globalThis.Date,
+    performance: { now: () => monotonic },
+    setTimeout: (callback: () => void, ms: number) => {
+      if (ms < 5_000) return globalThis.setTimeout(callback, ms);
+      // The limit of a discovery, as in retryClock.
+      if (ms === 10 * 60_000)
+        return globalThis.setTimeout(callback, ms).unref();
+      waits.push(ms);
+      return globalThis.setTimeout(() => {
+        monotonic += ms;
+        callback();
+      }, 0);
+    },
+    clearTimeout: globalThis.clearTimeout,
+  };
+  return { clock, waits };
+}
+
+// Whether each wait is drawn from the second half of its delay: 10 s after the
+// first failure in a row, then 30, 90 and 270 s, and 5 minutes after each
+// further one.
+const onBackoff = (waits: readonly number[]) =>
+  waits.map((ms, index) => {
+    const delay = Math.min(10_000 * 3 ** index, 5 * 60_000);
+    return ms >= delay / 2 && ms <= delay;
+  });
+
+// The failure types of each copy of the next count passes of a watch.
+async function watchedTypes(
+  watch: AsyncGenerator<WatchEvent<NamedTarget>>,
+  count: number,
+  signal: AbortSignal,
+): Promise<(readonly FailureType[])[]> {
+  const types: (readonly FailureType[])[] = [];
+  while (types.length < count) {
+    // A watch that loads the stream no more holds the test until its limit.
+    const next = await untilAborted(watch.next(), signal);
+    assert.ok(!next.done, 'the watch ended');
+    if (next.value.kind !== 'pass') continue;
+    types.push(
+      ...next.value.outcomes.map(({ failures }) =>
+        failures.map(({ failureType }) => failureType),
+      ),
+    );
+  }
+  return types;
+}
+
+test('a watch whose warehouse is away for more than 5 tries keeps trying a stream that does not change, waits at most 5 minutes before each try, reads nothing of the source meanwhile, and loads it once the warehouse answers', async (t) => {
+  const { clock, waits } = skippingClock();
+  // A history in a warehouse that no pass can reach at its first tries.
+  class Away extends MemoryHistory {
+    tries = 0;
+
+    override failureType(): FailureType {
+      return 'transient';
+    }
+
+    override async begin(
+      connection: Connection<NamedTarget>,
+      copies: readonly DeclaredCopy<NamedTarget>[],
+    ): Promise<RecordedPass<NamedTarget>> {
+      this.tries += 1;
+      if (this.tries <= 8) throw new Error('write CONNECT_TIMEOUT');
+      return super.begin(connection, copies);
+    }
+  }
+  const history = new Away();
+  const source = new Watching();
+  const pipeline = new Pipeline({
+    clock,
+    history,
+    connections: [leftOnly('calendar', source)],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const watch = pipeline.watch({ signal: controller.signal });
+
+  try {
+    const types = await watchedTypes(watch, 9, t.signal);
+
+    assert.deepEqual(
+      {
+        types,
+        waits: onBackoff(waits),
+        opened: source.opened.length,
+        log: history.log,
+      },
+      {
+        types: [...Array.from({ length: 8 }, () => ['transient']), []],
+        waits: Array.from({ length: 8 }, () => true),
+        opened: 1,
+        log: ['begin calendar left:test', 'finish calendar succeeded'],
+      },
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+// A source of one gauge whose left stream fails at each read, for the reasons
+// that types names in turn, and for a system one from then on.
+class Failing extends ContextSource {
+  readonly gauge = new UpstreamGauge(() => 0);
+  readonly #types: readonly FailureType[];
+
+  constructor(types: readonly FailureType[]) {
+    super();
+    this.#types = types;
+  }
+
+  override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+    return [{ gauge: this.gauge, streams, interval: 5, timeout: 5 }];
+  }
+
+  override failureType(): FailureType {
+    return this.#types[this.opened.length - 1] ?? 'system';
+  }
+
+  protected override async *extract(): AsyncIterable<SourceMessage> {
+    yield record('left', 'left-1');
+    throw new Error('the left store failed');
+  }
+}
+
+const system: readonly FailureType[] = Array.from(
+  { length: 5 },
+  () => 'system',
+);
+
+void test.each(
+  [
+    ['5 times in a row for a system reason', system],
+    [
+      '4 times for a system reason, then for a transient one, which ends the row, then 5 times for a system reason',
+      [...system.slice(1), 'transient', ...system],
+    ],
+  ] as const,
+  ([reasons, types]) =>
+    test(`a watch loads a stream that does not change no more once its copy failed ${reasons}`, async (t) => {
+      const { clock, waits } = skippingClock();
+      const source = new Failing(types);
+      const pipeline = new Pipeline({
+        clock,
+        history: new MemoryHistory(),
+        connections: [leftOnly('notes', source)],
+        admission: new SemaphoreSlim(1),
+      });
+      const controller = new AbortController();
+      const watch = pipeline.watch({ signal: controller.signal });
+
+      try {
+        const passes = await watchedTypes(watch, types.length, t.signal);
+        // The watch sets the timer of a retry as soon as it goes on, and that
+        // timer fires at once, so a retry would come before these checks.
+        const next = watch.next();
+        const checks = source.gauge.reads.length;
+        await waitFor(() => assert.ok(source.gauge.reads.length > checks + 5), {
+          signal: t.signal,
+          interval: 1,
+        });
+        const opened = source.opened.length;
+        controller.abort();
+        const ended = await next;
+
+        assert.deepEqual(
+          { passes, opened, waits: onBackoff(waits), ended: ended.done },
+          {
+            passes: types.map((type) => [type]),
+            opened: types.length,
+            waits: types.slice(1).map(() => true),
+            ended: true,
+          },
+        );
+      } finally {
+        controller.abort();
+        await watch.return(undefined);
+      }
+    }),
+);
+
+test('a watch keeps trying a dataset whose store is away for more than 5 tries, with no pass meanwhile, and waits at most 5 minutes before each try', async (t) => {
+  const { clock, waits } = skippingClock();
+  const made = new Latch();
+  class Away extends DerivedDataset<NamedTarget> {
+    readonly name = 'away';
+    readonly into = new DrainingDestination();
+    readonly relations: readonly string[] = [];
+    passes = 0;
+    override async reads(): Promise<Reads<NamedTarget>> {
+      return { kind: 'known', datasets: [] };
+    }
+    override async skip(): Promise<void> {}
+    override failureType(): FailureType {
+      return 'transient';
+    }
+    override async refresh({
+      trigger,
+    }: {
+      readonly trigger: RefreshTrigger;
+    }): Promise<void> {
+      if (trigger.kind !== 'pass') return;
+      this.passes += 1;
+      if (this.passes <= 8) throw new Error('write CONNECT_TIMEOUT');
+      made.open();
+    }
+  }
+  const away = new Away();
+  const source = new Watching();
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [leftOnly('calendar', source)],
+    derived: [away],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const events = Array.fromAsync(
+    pipeline.watch({ signal: controller.signal }),
+    ({ kind }) => kind,
+  );
+
+  try {
+    // A watch that tries the dataset no more holds the test until its limit.
+    await untilAborted(made.wait(), t.signal);
+    controller.abort();
+    const kinds = await events;
+
+    assert.deepEqual(
+      {
+        kinds: kinds.toSorted(),
+        passes: away.passes,
+        waits: onBackoff(waits),
+        opened: source.opened.length,
+      },
+      {
+        kinds: ['pass', 'refresh'],
+        passes: 9,
+        waits: Array.from({ length: 8 }, () => true),
+        opened: 1,
+      },
+    );
+  } finally {
+    controller.abort();
+    await events;
+  }
+});
+
 test('a dataset whose retry came due while the refresh after the pass still ran is tried again at once when that refresh ends, with a wait of 0 and no TimeoutNegativeWarning', async () => {
   // The clock moves on by an hour while the dataset after the failed one
   // refreshes, as a long refresh or a Mac sleep moves it, so the retry is

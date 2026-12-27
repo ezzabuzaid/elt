@@ -81,16 +81,29 @@ const stopGraceMs = 1000;
 const discoveryLimitMs = 10 * 60_000;
 
 // When a watch loads a stream again, with no change, after its copy failed
-// for a system or a transient reason, and a run a copy or a dataset that
-// failed for a transient reason (ADR 0043), as Airbyte's platform retries a
-// failed sync attempt:
-// 10 s after the first failure and three times longer after each further one
-// in a row, at most 30 minutes, until 5 in a row failed; the source's next
-// change then starts over. Airbyte also stops at 10 failures in all, which
-// binds only once attempts that made progress break up a run of failures; a
-// watch does not count progress. As in Airbyte, a config failure is never
-// retried: only the user can fix it, and the source's next change loads it.
-// Each wait is drawn from the second half of that delay, the equal jitter of
+// for a system or a transient reason, and a run or a watch tries a copy or a
+// dataset again that failed for a transient one (ADR 0043): 10 s after the
+// first failure and three times longer after each further one in a row, the
+// delays of Airbyte's platform, and at most 5 minutes. As in Airbyte, a config
+// failure is never retried: only the user can fix it, and the source's next
+// change loads it.
+//
+// The cap is how long a watch can take to notice that a warehouse which was
+// away is back. It is the kubelet's for a container that keeps failing, which
+// also begins at 10 s, starts the whole unit again and never gives up. The
+// other tools that retry without an end wait less: gRPC at most 120 s to
+// connect again, Flink's exponential-delay restart strategy at most 1 minute,
+// and Debezium (errors.max.retries -1) 10 s each time. Airbyte's cap of 30
+// minutes is too long for a laptop that sleeps and changes networks.
+//
+// The limit of 5 failures in a row is Airbyte's for one job, whose schedule
+// starts the next job. It holds where something else tries again: in a run,
+// which a next run follows, and in a watch for a system failure, most often a
+// bug, which the source's next change tries again. A watch has no schedule,
+// so it tries a transient failure again for as long as it runs: with a limit,
+// a stream that does not change would never load after a long outage (#10113).
+//
+// Each wait is drawn from the second half of its delay, the equal jitter of
 // AWS's "Exponential Backoff and Jitter", so connections that failed
 // together, as at a lost link to the warehouse they share, do not all try
 // again at the same moment. A wait is drawn once for the streams that failed
@@ -99,12 +112,17 @@ const discoveryLimitMs = 10 * 60_000;
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/BackoffPolicy.kt#L32-L42
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/RetryManager.kt#L94-L98
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-workers/src/main/kotlin/io/airbyte/workers/temporal/scheduling/ConnectionManagerWorkflowImpl.kt#L534
+// https://github.com/kubernetes/kubernetes/blob/61f9bbb9be2fa28a57aa2db9de7ccd7319a734e1/pkg/kubelet/kubelet.go#L173-L181
+// https://github.com/kubernetes/kubernetes/blob/61f9bbb9be2fa28a57aa2db9de7ccd7319a734e1/staging/src/k8s.io/kubelet/config/v1beta1/types.go#L44-L45
+// https://github.com/grpc/grpc/blob/e460b7c8eacfbc42b2e66590c75aba57dd925d5a/doc/connection-backoff.md
+// https://github.com/apache/flink/blob/bd81ebebc6c121b496e44220bbd8a94420d12136/flink-core/src/main/java/org/apache/flink/configuration/RestartStrategyOptions.java#L241-L244
+// https://github.com/debezium/debezium/blob/304133eca35de843a6a0049cc9bb4f5f464519fc/debezium-connector-common/src/main/java/io/debezium/config/CommonConnectorConfig.java#L651-L656
 // https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
 const retryLimit = 5;
 const retryBackoff = new Backoff({
   initial: 10_000,
   multiplier: 3,
-  max: 30 * 60_000,
+  max: 5 * 60_000,
   jitter: { kind: 'equal' },
 });
 
@@ -467,6 +485,10 @@ export class Pipeline<Target extends DestinationTarget> {
   // refresh, and the refresh after the next pass tries it again (ADR 0031).
   // An escalated failure stops every connection, and the watch rejects with
   // it as itself once they stopped (ADR 0037).
+  //
+  // A copy or a dataset that failed for a transient reason is tried again for
+  // as long as the watch runs, and a copy that failed for a system reason
+  // until 5 such failures in a row (ADR 0043).
   async *watch({
     signal,
   }: {
@@ -507,7 +529,7 @@ export class Pipeline<Target extends DestinationTarget> {
       copies: this.#copies,
       clock: this.#clock,
       signal: watching,
-      retry: { limit: retryLimit, backoff: retryBackoff },
+      retry: { limit: Number.POSITIVE_INFINITY, backoff: retryBackoff },
       escalate: (failure) => {
         escalated = { failure };
         controller.abort();
@@ -668,13 +690,18 @@ export class Pipeline<Target extends DestinationTarget> {
     const loading = new Set<string>();
     const loaded = new Set<string>();
     // Each stream whose copy last failed for a system or a transient reason:
-    // how many times in a row, and the clock's performance.now() at which the
-    // watch loads it again. A retry time is a deadline, which a monotonic
-    // clock keeps: a wall clock set back or forward would move it.
+    // how many times in a row, how many of the last ones in a row for a system
+    // reason, and the clock's performance.now() at which the watch loads it
+    // again. A retry time is a deadline, which a monotonic clock keeps: a wall
+    // clock set back or forward would move it.
     // DerivedRefreshes keeps a copy (docs/copied-retry-deadlines.md).
     const retries = new Map<
       string,
-      { readonly failures: number; readonly at: number }
+      {
+        readonly failures: number;
+        readonly system: number;
+        readonly at: number;
+      }
     >();
     const changed = new Cond();
     // An abort wakes the loop below, whether or not the source heeds it.
@@ -888,26 +915,31 @@ export class Pipeline<Target extends DestinationTarget> {
           loading.delete(name);
           if (failures.length === 0) loaded.add(name);
           else loaded.delete(name);
-          // A success, a failure only the user can fix, or the last failure
-          // the limit allows ends the run of retries.
-          const inARow = (retries.get(name)?.failures ?? 0) + 1;
-          // A copy that a newer claim of its checkpoint fenced is not
-          // loaded again: two watches would fence each other in turn.
+          // The wait grows with each failure in a row, of either type. The
+          // limit counts the system ones in a row: a pass that failed for a
+          // transient reason, also beside a system one, ends their row, as
+          // only the next try shows whether the system one is still there.
+          const last = retries.get(name);
+          const inARow = (last?.failures ?? 0) + 1;
+          const failed = (type: FailureType) =>
+            failures.some(({ failureType }) => failureType === type);
+          const transient = failed('transient');
+          const system = transient ? 0 : (last?.system ?? 0) + 1;
+          // A success, a failure only the user can fix, or the last system
+          // failure the limit allows ends the run of retries. A copy that a
+          // newer claim of its checkpoint fenced is not loaded again: two
+          // watches would fence each other in turn.
           if (
-            failures.some(
-              ({ failureType }) =>
-                failureType === 'system' || failureType === 'transient',
-            ) &&
+            (transient || (failed('system') && system < retryLimit)) &&
             !failures.some(
               ({ error }) => error instanceof CheckpointFencedError,
-            ) &&
-            inARow < retryLimit
+            )
           ) {
             const at =
               retryAt.get(inARow) ??
               this.#clock.performance.now() + retryBackoff.duration(inARow - 1);
             retryAt.set(inARow, at);
-            retries.set(name, { failures: inARow, at });
+            retries.set(name, { failures: inARow, system, at });
           } else retries.delete(name);
         }
         yield pass;

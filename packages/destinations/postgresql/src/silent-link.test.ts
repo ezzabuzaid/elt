@@ -204,6 +204,128 @@ test('under a watch, a pass whose link goes silent mid-load fails as transient o
   }
 });
 
+// A clock on which each wait of 5 s or more, as each wait for a retry is, takes
+// no real time: its timer fires at once and moves performance.now() by its
+// length. Each shorter timer runs on globalThis and does not move it.
+function skippingClock() {
+  let monotonic = 0;
+  return {
+    Date: globalThis.Date,
+    performance: { now: () => monotonic },
+    setTimeout: (callback: () => void, ms: number) =>
+      ms < 5_000
+        ? globalThis.setTimeout(callback, ms)
+        : globalThis.setTimeout(() => {
+            monotonic += ms;
+            callback();
+          }, 0),
+    clearTimeout: globalThis.clearTimeout,
+  };
+}
+
+test('under a watch, a pass whose link goes silent mid-load, and stays silent for more than 5 tries, keeps running in the history until the first try over the restored link, which records it as failed and loads the change with no new one', async (t) => {
+  await using database = await silentDatabase();
+  let ids = ['n1'];
+  let reads = 0;
+  // Called after each row of a pass.
+  let midway = () => {};
+  const source = new IterableSource({
+    identity: 'notes',
+    streams: {
+      notes: {
+        description: 'The notes of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A note.',
+          properties: { id: { type: 'string', description: 'Note id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        async *snapshot() {
+          reads += 1;
+          for (const id of ids) {
+            yield { id };
+            midway();
+          }
+        },
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url: database.proxied });
+  const pipeline = new Pipeline({
+    clock: skippingClock(),
+    history: new PostgresSyncHistory({ url: database.proxied }),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source,
+        destination,
+        steps: [new Copy(source.streams.notes, destination.table('notes'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const attempts = async () => [
+    ...(await database.sql`
+      SELECT status, failure_type, completed_at IS NULL AS open
+      FROM _warehouse.sync_attempts ORDER BY id`),
+  ];
+  const controller = new AbortController();
+  const watching = pipeline.watch({
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  using silences = new DisposableStack();
+  try {
+    const first = await watching.next();
+    midway = () => {
+      midway = () => {};
+      silences.use(database.silence(() => {}));
+    };
+    ids = ['n1', 'n2'];
+    source.changed(source.streams.notes);
+    const lost = await watching.next();
+    const away = [];
+    for (let tries = 0; tries < 5; tries += 1)
+      away.push(outcomes(await watching.next()));
+    const during = { reads, attempts: await attempts() };
+    silences.dispose();
+    const loaded = await watching.next();
+
+    assert.deepEqual(outcomes(first), [['notes', 1, []]]);
+    assert.deepEqual(outcomes(lost), [
+      ['notes', 0, ['transient QUERY_TIMEOUT']],
+    ]);
+    assert.deepEqual(
+      away,
+      Array.from({ length: 5 }, () => [
+        ['notes', 0, ['transient CONNECT_TIMEOUT']],
+      ]),
+    );
+    assert.deepEqual(during, {
+      reads: 2,
+      attempts: [
+        { status: 'succeeded', failure_type: null, open: false },
+        { status: 'running', failure_type: null, open: true },
+      ],
+    });
+    assert.deepEqual(outcomes(loaded), [['notes', 2, []]]);
+    assert.deepEqual(await attempts(), [
+      { status: 'succeeded', failure_type: null, open: false },
+      { status: 'failed', failure_type: 'system', open: false },
+      { status: 'succeeded', failure_type: null, open: false },
+    ]);
+    assert.deepEqual(
+      [
+        ...(await database.sql`SELECT id FROM _warehouse.raw_notes ORDER BY id`),
+      ],
+      [{ id: 'n1' }, { id: 'n2' }],
+    );
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
+});
+
 const size = {
   size: { type: 'integer', description: 'The length of the name.' },
 } as const;

@@ -1,6 +1,6 @@
 # Code copied: the retry deadlines of a watch
 
-A watch loads a stream again after its copy failed, on a back-off, until 5 failures in a row (ADR 0011, ADR 0042). Since ADR 0043, `DerivedRefreshes` tries a derived dataset again after a transient failure on the same back-off. It keeps its own copy of the watch's bookkeeping of those retries, and does not share it with the watch yet.
+A watch loads a stream again after its copy failed, on a back-off (ADR 0011, ADR 0042): after a transient failure with no limit, and after a system one until 5 in a row (ADR 0043). Since ADR 0043, `DerivedRefreshes` tries a derived dataset again after a transient failure on the same back-off. It keeps its own copy of the watch's bookkeeping of those retries, and does not share it with the watch yet.
 
 The reason is the Rule of Three. It counts places, not files. The bookkeeping is in two places: the watch and `DerivedRefreshes`. When a third place needs it, one retry schedule replaces the copies. The count says when, never the shape: the schedule is designed from the leading tools and the copies are forced onto it. Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
 
@@ -15,19 +15,20 @@ Paths are in `packages/elt/src/core`. Line numbers are those of the commit that 
 | A map of each thing whose last try failed: how many times in a row, and the deadline on `clock.performance.now()` of its next try          | `retries`, :399-407   | `#failures`, `#retryAt`                        |
 | One deadline for the things that one try failed together, keyed by how many times in a row each failed (`retryAt`), so they retry together | :621-625              | `#refresh`, `retryAt`                          |
 | `inARow`, the failures in a row so far plus this one                                                                                       | :633                  | `#fail`, `inARow`                              |
-| The limit: a retry only while `inARow` is below 5; else the run of retries ends                                                            | :644                  | `#fail`                                        |
+| The limit: a retry only while the failures that it counts are below it; else the run of retries ends                                       | :644                  | `#fail`                                        |
 | The deadline: `retryAt.get(inARow) ?? now + backoff.duration(inARow - 1)`, then `retryAt.set(inARow, at)`                                  | :646-650              | `#fail`                                        |
 | A success, another type of failure or the limit deletes the entry                                                                          | :651                  | `#refresh`, `#fail`                            |
 | The next wait ends at the smallest deadline: `Math.min(...[...retries.values()].map(({ at }) => at))`                                      | :596                  | `#rest`: `Math.min(...this.#retryAt.values())` |
 | A deadline already past waits 0 ms, not a negative time: `Math.max(0, due - now)` (#9188)                                                  | :790                  | `#wait`                                        |
 
-The limit and the back-off are the same values: the watch reads the module constants `retryLimit` and `retryBackoff` of `pipeline.ts`, and the pipeline gives the same two to `DerivedRefreshes` as its `RetryPolicy`.
+The back-off is the same value: the watch reads the module constant `retryBackoff` of `pipeline.ts`, and the pipeline gives it to `DerivedRefreshes` in its `RetryPolicy`, with the limit of a run or of a watch.
 
 ## What differs, and why
 
 - **The key.** The watch keys an entry by the name of the stream, since a change signal names streams. `DerivedRefreshes` keys it by the declared dataset, since a composite is one dataset in the bulkhead (ADR 0034).
 - **The kind of the refresh.** `DerivedRefreshes` also keeps the kind of the refresh that failed (`commit` or `pass`), beside the error in `#failing`. The retry runs as that kind, so a pass refresh that failed tries its inputs again too. A copy has no such kind.
 - **Which failures retry.** The watch retries a copy after a `system` or a `transient` failure (ADR 0011), and never a copy that a newer claim of its checkpoint fenced. `DerivedRefreshes` retries a dataset only after a `transient` failure: a dataset that failed for another reason waits for the refresh after the next pass (ADR 0031). A dataset has no checkpoint, so nothing fences it.
+- **The limit.** The watch counts the `system` failures in a row of a copy against 5, apart from `inARow`, and gives a `transient` failure no limit. `DerivedRefreshes` retries only transient failures, so it counts `inARow` against the limit of its policy: 5 in a run and none in a watch.
 - **How the wait runs.** The watch waits in its own loop, with a timer of the clock that wakes a `Cond`, and checks every deadline when it wakes. `DerivedRefreshes` has no loop: after a refresh, it moves to a `Waiting` state and runs one `delay` to the smallest deadline, which a request, a dispose or the signal ends.
 - **A skip deletes the time and keeps the count.** A dataset whose retry is due while one that it reads is failed is skipped, and it refreshes when that one recovers (ADR 0061). Its run of failures ends only when it succeeds, so the count (`#failures`) and the time (`#retryAt`) are two maps here. A copy reads no other copy.
 

@@ -54,7 +54,8 @@ class Waiting {
 // When a pipeline tries a dataset again after it failed for a transient
 // reason: the pipeline's policy for its retries.
 type RetryPolicy = {
-  // The failures in a row after which the dataset waits for the next pass.
+  // The failures in a row after which the dataset waits for the next pass:
+  // infinite in a watch, which no next run follows.
   readonly limit: number;
   readonly backoff: Backoff;
 };
