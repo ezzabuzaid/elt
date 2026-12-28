@@ -1,25 +1,52 @@
 {
   "name": "@eltjs/elt-opentelemetry",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.12.0",
+  "description": "The OpenTelemetry instrumentation of elt's pipeline: the span of each pass, which is the active context of its pass, the committed records of each copy, and the records of a pass's start and end.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/opentelemetry"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/opentelemetry#readme",
+  "keywords": [
+    "elt",
+    "opentelemetry",
+    "tracing",
+    "observability",
+    "pipeline"
+  ],
   "type": "module",
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/elt-instrumentation.d.ts",
       "default": "./dist/elt-instrumentation.js"
     }
   },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/instrumentation": "0.300.0",
-    "@eltjs/elt": "*"
+    "@opentelemetry/instrumentation": "^0.303.0",
+    "@eltjs/elt": "^0.12.0"
   },
   "devDependencies": {
-    "@eltjs/elt-sqlite": "*",
+    "@eltjs/elt-sqlite": "^0.12.0",
     "@opentelemetry/context-async-hooks": "^3.2.0",
-    "@opentelemetry/sdk-logs": "3.0.0",
-    "@opentelemetry/sdk-metrics": "3.0.0",
-    "@opentelemetry/sdk-trace": "3.0.0",
+    "@opentelemetry/sdk-logs": "^3.2.0",
+    "@opentelemetry/sdk-metrics": "^3.2.0",
+    "@opentelemetry/sdk-trace": "^3.2.0",
     "@zukhruf/async": "^0.8.863",
     "@zukhruf/sqlite-open": "^0.8.863",
     "@zukhruf/testing": "^0.8.863"
