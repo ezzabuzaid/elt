@@ -1561,14 +1561,8 @@ await scope.run('mail', () => pipeline.run());
   - An answer that the history could not record gives no message, and the next recorded answer is the change.
   - The history records a check at most one time each minute, so an app that opens or closes shows after about a minute.
 - Each message has its `connection`. A host that runs several pipelines in one process tells its own passes by their async context: it runs each in an `AsyncLocalStorage`, because Node calls a subscriber in the async context of the publisher.
-- The pass runs in the stores that subscribers bind to `passChannels.start` (`passChannels.start.bindStore(store)`): the pipeline starts the pass with `runStores`. Thus a subscriber's `store.getStore()` gives the pass's `PassStarted` in every message that the pass publishes, as the crawls of the pass publish theirs.
+- The pass runs in the stores that subscribers bind to `passChannels.start` (`passChannels.start.bindStore(store)`): the pipeline starts the pass with `runStores`. Thus a subscriber's `store.getStore()` gives the pass's `PassStarted` in every message that the pass publishes, as the crawls of the pass publish theirs. An OpenTelemetry subscriber uses it to make a crawl's span a child of its pass's span.
 - The pipeline does not wait for a subscriber. A subscriber that throws does not stop the pass, but Node reports the error as an uncaught exception, so a subscriber catches its own errors.
-
-Each pass is also an OpenTelemetry span, `elt.pass`, of the tracer `@eltjs/elt` ([ADR 0066](./docs/adr/0066-the-pipeline-starts-the-span-of-each-pass-through-the-opentelemetry-api.md)). It is the active context from the `PassStarted` to the end of the pass, so a span that another instrumentation starts in the pass, such as that of a SQL client, is its child. The host registers an SDK with an async context manager, as `NodeSDK` does. Without an SDK nothing is recorded.
-
-- `elt.connection` is the name of the connection.
-- The span is an error when a copy did not load completely, when the pass ended with a `PassUnrecorded`, and when the connection gave no pass. The last is a span of no length, active while the `PassFailed` is published.
-- `elt.failure_type` is the `failureType` of the `PassUnrecorded` or the `PassFailed`. A `broken` end has none.
 
 ### Failure types
 
@@ -3285,7 +3279,6 @@ One use case each, with a full program that you can run:
 - [ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md): a source says whether the writer of an upstream is there, and the time of a stream never goes back.
 - [ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md): a host drops what a connection loaded with copies that it declares no longer (withdrawn).
 - [ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md): the pipeline records what each derived dataset is made from.
-- [ADR 0066](./docs/adr/0066-the-pipeline-starts-the-span-of-each-pass-through-the-opentelemetry-api.md): the pipeline starts the span of each pass through the OpenTelemetry API.
 
 ## Development
 

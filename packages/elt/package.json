@@ -38,7 +38,6 @@
     "access": "public"
   },
   "dependencies": {
-    "@opentelemetry/api": "^1.10.0",
     "@zukhruf/async": "^0.8.859",
     "@zukhruf/checkpoint": "^0.8.859",
     "@zukhruf/database": "^0.8.859",
@@ -49,8 +48,6 @@
     "canonicalize": "^5.1.0"
   },
   "devDependencies": {
-    "@opentelemetry/context-async-hooks": "3.2.0",
-    "@opentelemetry/sdk-trace": "3.2.0",
     "@zukhruf/parameterized-test": "^0.8.859",
     "@zukhruf/process": "^0.8.859",
     "@zukhruf/testing": "^0.8.859"

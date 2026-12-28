@@ -1,6 +1,6 @@
 # The pipeline starts the span of each pass through the OpenTelemetry API
 
-Status: Accepted 2026-12-28 (backlog #11643).
+Status: withdrawn 2026-12-28 (accepted the same day). Two of its grounds were false. A program did register the bridge: `apps/logful/src/main.ts` of context-compiler, which the search behind this record never read, as that repository had no checkout on the machine. And a subscriber can make its span the active context of its publisher's work, when the publisher is a tracing channel: the subscriber attaches on `start` and disposes on the synchronous `end`; the pass leaked only because it had a `start` and no synchronous `end` (probed on Node 26.15). The record also reversed, unseen, Ezz's ruling of 2026-11-02 that the core stays free of OpenTelemetry, which 18 of 21 leading libraries follow. So the span and the dependency left the core again, and the bridge came back with its dashboard. Backlog #11643 holds the design that replaces this record: a pass becomes a tracing channel (#11828), and the bridge attaches to it (#11829).
 
 Decision-makers: Ezz, on 2026-12-28, that the span of a pass comes from elt's core, and that the package `@eltjs/elt-opentelemetry` leaves elt in the same change. The rest follows from the evidence below.
 

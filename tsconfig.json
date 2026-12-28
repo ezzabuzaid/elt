@@ -252,6 +252,9 @@
       "path": "./packages/sdks/dia/desktop"
     },
     {
+      "path": "./packages/opentelemetry"
+    },
+    {
       "path": "./packages/sources/microsoft/sharepoint"
     },
     {
