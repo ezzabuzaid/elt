@@ -1,6 +1,6 @@
-# The dashboards of elt-opentelemetry, which compose mounts from
-# packages/opentelemetry/dashboards (docker-otel-lgtm README, "Add custom
-# dashboards").
+# The dashboards of web-opentelemetry, which compose mounts from
+# packages/sources/web/opentelemetry/dashboards (docker-otel-lgtm README, "Add
+# custom dashboards").
 apiVersion: 1
 
 providers:

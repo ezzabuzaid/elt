@@ -27,7 +27,6 @@ export class Instruments {
   readonly requestWait: Histogram;
   readonly handOffDuration: Histogram;
   readonly extractDuration: Histogram;
-  readonly committed: Counter;
   readonly blocks: Counter;
 
   // open gives the last request of each crawl that has not ended, whose
@@ -55,10 +54,6 @@ export class Instruments {
     this.extractDuration = meter.createHistogram('elt.web.extract.duration', {
       description: 'The time that reading and extracting each page took.',
       ...seconds,
-    });
-    this.committed = meter.createCounter('elt.copy.records.committed', {
-      description: 'The records that the destination committed, by copy.',
-      unit: '{record}',
     });
     this.blocks = meter.createCounter('elt.origin.blocks', {
       description: 'The times that an origin blocked the crawls of a read.',

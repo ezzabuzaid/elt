@@ -3,7 +3,7 @@
 // installs one SDK, as a host does, and each test reads the spans of its own
 // connections, which no other test names.
 //
-// Copied from elt-instrumentation.test.ts: withWarehouse, barrier and
+// Copied from web-instrumentation.test.ts of @eltjs/web-opentelemetry: withWarehouse, barrier and
 // parentOf. Mirror every fix in each copy and name the files in the commit
 // (agent-backlog #7146).
 import assert from 'node:assert/strict';

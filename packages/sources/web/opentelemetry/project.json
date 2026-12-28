@@ -1,0 +1,6 @@
+{
+  "name": "web-opentelemetry",
+  "sourceRoot": "packages/sources/web/opentelemetry/src",
+  "projectType": "library",
+  "tags": ["layer:island"]
+}

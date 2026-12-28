@@ -207,6 +207,9 @@
       "path": "./packages/sources/web/pages"
     },
     {
+      "path": "./packages/sources/web/opentelemetry"
+    },
+    {
       "path": "./packages/sources/opensooq/web"
     },
     {

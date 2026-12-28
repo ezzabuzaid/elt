@@ -2,9 +2,10 @@
 // it reads carry no attribute that tells one crawl from another, and the
 // tests of a file run at the same time (@zukhruf/nx ADR 0026).
 //
-// Copied from elt-instrumentation.test.ts: withWarehouse, install, site,
-// article, articles, connection and values; install keeps only the SDK's
-// metrics. Mirror every fix in each copy and name the files in the commit
+// Copied from web-instrumentation.test.ts: withWarehouse, site, article,
+// connection and sorted; from web-instrumentation-frontier-gauges.test.ts:
+// install.
+// Mirror every fix in each copy and name the files in the commit
 // (agent-backlog #7146).
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -14,9 +15,9 @@ import { test } from 'node:test';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import {
   AggregationTemporality,
+  DataPointType,
   InMemoryMetricExporter,
   MeterProvider,
-  type MetricData,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -32,12 +33,21 @@ import {
   SQLiteSyncHistory,
   warehouse,
 } from '@eltjs/elt-sqlite';
-import { ListingReader } from '@eltjs/sdk-web-crawler';
+import {
+  AlwaysRevisit,
+  CrawlHandedOff,
+  ListingReader,
+  crawlChannels,
+} from '@eltjs/sdk-web-crawler';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
+import {
+  PageExtracted,
+  pageChannels,
+} from '@eltjs/source-web-pages/page-channels';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 import { WebStream } from '@eltjs/source-web-pages/web-stream';
 
-import { EltInstrumentation } from './elt-instrumentation.ts';
+import { WebInstrumentation } from './web-instrumentation.ts';
 
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
@@ -58,7 +68,7 @@ function install() {
   });
   const meterProvider = new MeterProvider({ readers: [reader] });
   const unregister = registerInstrumentations({
-    instrumentations: [new EltInstrumentation(globalThis)],
+    instrumentations: [new WebInstrumentation(globalThis)],
     meterProvider,
   });
   return {
@@ -107,15 +117,6 @@ function article(path: string) {
   return `<html><body><article><h1>Report ${path}</h1><p>Read the findings of ${path} in the field.</p></article></body></html>`;
 }
 
-function articles(name = 'articles') {
-  return new WebStream({
-    name,
-    primaryKey: ['pageUrl'],
-    readers: [new ListingReader()],
-    extractor: new ArticleExtractor(),
-  });
-}
-
 // A connection that copies the named web streams of a source into a SQLite
 // file of its own, as logful copies its one web stream.
 function connection(
@@ -140,86 +141,118 @@ function connection(
   });
 }
 
-// Each metric's points as a dashboard reads them: attributes and value.
-function values(
-  metrics: readonly MetricData[],
-): [name: string, points: [attributes: unknown, value: unknown][]][] {
-  return metrics.map(({ descriptor, dataPoints }) => [
-    descriptor.name,
-    dataPoints.map(({ attributes, value }) => [attributes, value]),
-  ]);
+// Rows in one order, whatever order the SDK gave them in.
+function sorted<Row>(rows: readonly Row[]) {
+  return rows.toSorted((a, b) =>
+    JSON.stringify(a).localeCompare(JSON.stringify(b)),
+  );
 }
 
-test("the frontier's waiting and held URLs are gauged while a crawl runs, and none once it ended", async () => {
+test("the consumer's time with each entry and each page's extraction are measured", async () => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  let during: unknown[] = [];
-  const frontier = async () =>
-    values(await telemetry.metrics()).filter(([name]) =>
-      name.startsWith('elt.crawl.frontier.'),
-    );
-  // The feed's origin blocks the crawl at its own article, which the crawl
-  // then holds; the crawl goes on with the three articles that the feed lists
-  // on another origin, which reads the gauges while it holds the third. The
-  // origins take turns, and a request's message gives the frontier after it,
-  // so /two's message is the first after the block, in either order.
-  await using remote = await new HttpServer(
-    site([], async (path, response) => {
-      if (path === '/three') during = await frontier();
+  // The article changes between the two runs, so each pass extracts it.
+  let edition = 1;
+  await using upstream = await new HttpServer(
+    site(['/report'], (path, response) => {
       response
         .writeHead(200, { 'content-type': 'text/html' })
-        .end(article(path));
+        .end(article(`${path} edition ${edition}`));
     }),
   ).serve(new TcpEndpoint());
-  await using upstream = await new HttpServer(
-    site(
-      [
-        '/blocked',
-        `${remote.origin}/one`,
-        `${remote.origin}/two`,
-        `${remote.origin}/three`,
-      ],
-      (_path, response) => {
-        response.writeHead(429, { 'retry-after': '3600' }).end();
-      },
-    ),
-  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    streams: [
+      {
+        stream: new WebStream({
+          name: 'articles',
+          primaryKey: ['pageUrl'],
+          readers: [new ListingReader()],
+          revisit: new AlwaysRevisit(),
+          extractor: new ArticleExtractor(),
+        }),
+        inputs: [`${upstream.origin}/feed.xml`],
+      },
+    ],
+  });
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
-    connections: [
-      connection(
-        'web',
-        new WebSource({
-          cachePath: join(cache.path, 'web-http.sqlite'),
-          streams: [
-            { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-          ],
-        }),
-        ['articles'],
-        data.path,
-      ),
-    ],
+    connections: [connection('web', source, ['articles'], data.path)],
     admission: new SemaphoreSlim(1),
   });
 
-  await assert.rejects(pipeline.run(), /answered 429/);
+  const handedOff: CrawlHandedOff[] = [];
+  const extracted: PageExtracted[] = [];
+  const hear = (message: unknown) => {
+    if (message instanceof CrawlHandedOff) handedOff.push(message);
+    if (message instanceof PageExtracted) extracted.push(message);
+  };
+  crawlChannels.handOff.subscribe(hear);
+  pageChannels.extract.subscribe(hear);
 
-  const gauges = (page: number, held: number) => [
+  try {
+    await pipeline.run();
+    edition = 2;
+    await pipeline.run();
+  } finally {
+    crawlChannels.handOff.unsubscribe(hear);
+    pageChannels.extract.unsubscribe(hear);
+  }
+
+  const metrics = await telemetry.metrics();
+  const metric = (name: string) =>
+    metrics.find(({ descriptor }) => descriptor.name === name);
+  // How many, and their sum in seconds, as the SDK adds them up.
+  const total = (milliseconds: readonly number[]) => [
+    milliseconds.length,
+    milliseconds.reduce((sum, duration) => sum + duration / 1000, 0),
+  ];
+  const handOffs = metric('elt.crawl.handoff.duration');
+  assert.strictEqual(handOffs?.dataPointType, DataPointType.HISTOGRAM);
+  assert.equal(handOffs.descriptor.unit, 's');
+  // Each pass hands out the feed as progress and the article as a page.
+  assert.deepEqual(
+    sorted(
+      handOffs.dataPoints.map(({ attributes, value }) => [
+        attributes['elt.crawl.handoff.kind'],
+        value.count,
+        value.sum,
+      ]),
+    ),
+    sorted(
+      ['page', 'progress'].map((kind) => [
+        kind,
+        ...total(
+          handedOff
+            .filter((message) => message.kind === kind)
+            .map(({ duration }) => duration),
+        ),
+      ]),
+    ),
+  );
+  assert.equal(handedOff.length, 4);
+  // A page's extraction is its reading and its extracting.
+  const extractions = metric('elt.web.extract.duration');
+  assert.strictEqual(extractions?.dataPointType, DataPointType.HISTOGRAM);
+  assert.equal(extractions.descriptor.unit, 's');
+  assert.deepEqual(
+    extractions.dataPoints.map(({ attributes, value }) => [
+      attributes,
+      value.count,
+      value.sum,
+    ]),
     [
-      'elt.crawl.frontier.pending',
       [
-        [{ 'elt.crawl.lane': 'listing' }, 0],
-        [{ 'elt.crawl.lane': 'page' }, page],
-        [{ 'elt.crawl.lane': 'link' }, 0],
-        [{ 'elt.crawl.lane': 'backfill' }, 0],
+        { 'elt.stream': 'articles' },
+        ...total(
+          extracted.map(
+            ({ read, extracted }) => read + (extracted?.duration ?? 0),
+          ),
+        ),
       ],
     ],
-    ['elt.crawl.frontier.held', [[{}, held]]],
-  ];
-  // After /two's request, /three waited, and the blocked article was held.
-  assert.deepEqual(during, gauges(1, 1));
-  // The crawl ended with the blocked article held, which counts no more.
-  assert.deepEqual(await frontier(), gauges(0, 0));
+  );
+  assert.equal(extracted.length, 2);
 });

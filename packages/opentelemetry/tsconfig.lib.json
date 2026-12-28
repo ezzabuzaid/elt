@@ -9,12 +9,6 @@
   "exclude": ["src/**/*.test.ts"],
   "references": [
     {
-      "path": "../sources/web/pages/tsconfig.lib.json"
-    },
-    {
-      "path": "../sdks/web/crawler/tsconfig.lib.json"
-    },
-    {
       "path": "../elt/tsconfig.lib.json"
     },
     {
