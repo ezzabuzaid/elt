@@ -45,6 +45,7 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 
+import manifest from '../package.json' with { type: 'json' };
 import { EltInstrumentation } from './elt-instrumentation.ts';
 
 // The SDK that a host installs, with in-memory exporters in place of OTLP,
@@ -352,5 +353,25 @@ test("each copy's committed records are counted, a second pass adding only its o
       .filter(({ attributes }) => attributes['elt.connection'] === 'counted')
       .map(({ attributes, value }) => [attributes, value]),
     [[{ 'elt.connection': 'counted', 'elt.stream': 'rows' }, 2]],
+  );
+});
+
+test("a pass's span names the package and its version as its instrumentation scope", async () => {
+  await using telemetry = install();
+  await using data = await new Sqlite().database();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [connection('scoped', new Rows(async () => {}), data.path)],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await pipeline.run();
+
+  assert.deepEqual(
+    named(telemetry.spans(of('scoped')), 'elt.pass').map(
+      ({ instrumentationScope: { name, version } }) => ({ name, version }),
+    ),
+    [{ name: manifest.name, version: manifest.version }],
   );
 });

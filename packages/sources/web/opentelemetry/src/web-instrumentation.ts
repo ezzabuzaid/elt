@@ -26,6 +26,7 @@ import {
   PageExtracted,
   pageChannels,
 } from '@eltjs/source-web-pages/page-channels';
+import manifest from '@eltjs/web-opentelemetry/package.json' with { type: 'json' };
 
 import { Instruments } from './instruments.ts';
 
@@ -58,7 +59,7 @@ export class WebInstrumentation extends InstrumentationBase {
     clock: { readonly Date: { now(): number } },
     config: InstrumentationConfig = {},
   ) {
-    super('@eltjs/web-opentelemetry', '0.0.1', config);
+    super(manifest.name, manifest.version, config);
     this.#clock = clock;
   }
 

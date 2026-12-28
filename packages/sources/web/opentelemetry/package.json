@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/web-instrumentation.d.ts",
       "default": "./dist/web-instrumentation.js"

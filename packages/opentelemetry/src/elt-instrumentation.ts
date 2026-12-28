@@ -24,6 +24,7 @@ import {
   errorMessage,
   passChannels,
 } from '@eltjs/elt';
+import manifest from '@eltjs/elt-opentelemetry/package.json' with { type: 'json' };
 
 const channels = [
   passChannels.start,
@@ -62,7 +63,7 @@ export class EltInstrumentation extends InstrumentationBase {
     clock: { readonly Date: { now(): number } },
     config: InstrumentationConfig = {},
   ) {
-    super('@eltjs/elt-opentelemetry', '0.0.1', config);
+    super(manifest.name, manifest.version, config);
     this.#clock = clock;
   }
 

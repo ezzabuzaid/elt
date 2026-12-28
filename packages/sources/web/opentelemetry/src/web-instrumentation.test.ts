@@ -59,6 +59,7 @@ import {
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 import { WebStream } from '@eltjs/source-web-pages/web-stream';
 
+import manifest from '../package.json' with { type: 'json' };
 import { WebInstrumentation } from './web-instrumentation.ts';
 
 // The destination, with the warehouse declaration applied to its file, as a
@@ -947,5 +948,32 @@ test("a request that the origin's record served is internal, waited for nothing,
       .filter(of(upstream.origin))
       .map(({ value }) => value.count),
     [2],
+  );
+});
+
+test("a crawl's span names the package and its version as its instrumentation scope", async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  await using upstream = await new HttpServer(site(['/report'])).serve(
+    new TcpEndpoint(),
+  );
+  await using data = await new Sqlite().database();
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [connection('web', source, ['articles'], data.path)],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await pipeline.run();
+
+  assert.deepEqual(
+    named(telemetry.spans(crawling(upstream.origin)), 'elt.crawl').map(
+      ({ instrumentationScope: { name, version } }) => ({ name, version }),
+    ),
+    [{ name: manifest.name, version: manifest.version }],
   );
 });
