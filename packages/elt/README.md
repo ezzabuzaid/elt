@@ -3279,6 +3279,7 @@ One use case each, with a full program that you can run:
 - [ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md): a source says whether the writer of an upstream is there, and the time of a stream never goes back.
 - [ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md): a host drops what a connection loaded with copies that it declares no longer (withdrawn).
 - [ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md): the pipeline records what each derived dataset is made from.
+- [ADR 0066](./docs/adr/0066-the-pipeline-starts-the-span-of-each-pass-through-the-opentelemetry-api.md): the pipeline starts the span of each pass through the OpenTelemetry API (withdrawn).
 
 ## Development
 
