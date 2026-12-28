@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import {
   Backoff,
   Cond,
@@ -64,6 +65,8 @@ import type { Stream } from './stream.ts';
 import type { Target as DestinationTarget } from './target.ts';
 import type { Upstream } from './upstream.ts';
 import type { LoadFailure } from './writer.ts';
+
+const tracer = trace.getTracer('@eltjs/elt');
 
 // How long a stopping watch waits for a source to finish stopping, such as
 // ending a helper process, before it leaves the source behind: a source that
@@ -1151,38 +1154,69 @@ export class Pipeline<Target extends DestinationTarget> {
     // start is published once the history answered, so a subscriber that
     // reads the history then finds the attempt, and exactly one end follows
     // it on every path (ADR 0056).
-    return await passChannels.start.runStores(
-      new PassStarted(connection),
-      async () => {
-        let ended: Ended<Target>;
+    return await tracer.startActiveSpan(
+      'elt.pass',
+      { attributes: { 'elt.connection': connection.name } },
+      async (span) => {
         try {
-          ended =
-            'error' in begun
-              ? this.#unread(connection, declared, begun.error)
-              : await this.#read(
-                  connection,
-                  begun.record,
-                  asked,
-                  unread,
-                  signal,
-                  committed,
-                  snapshots,
+          return await passChannels.start.runStores(
+            new PassStarted(connection),
+            async () => {
+              let ended: Ended<Target>;
+              try {
+                ended =
+                  'error' in begun
+                    ? this.#unread(connection, declared, begun.error)
+                    : await this.#read(
+                        connection,
+                        begun.record,
+                        asked,
+                        unread,
+                        signal,
+                        committed,
+                        snapshots,
+                      );
+              } catch (error) {
+                span.setStatus({
+                  code: SpanStatusCode.ERROR,
+                  message: errorMessage(error),
+                });
+                passChannels.unrecorded.publish(
+                  new PassUnrecorded(connection, { kind: 'broken', error }),
                 );
-        } catch (error) {
-          passChannels.unrecorded.publish(
-            new PassUnrecorded(connection, { kind: 'broken', error }),
+                throw error;
+              }
+              if ('upstreams' in ended) {
+                const failed = ended.heard.outcomes.flatMap(
+                  ({ copy, failures }) =>
+                    failures.length > 0 ? [copy.id ?? copy.from.name] : [],
+                );
+                if (failed.length > 0)
+                  span.setStatus({
+                    code: SpanStatusCode.ERROR,
+                    message: `${failed.join(', ')} did not load completely`,
+                  });
+                passChannels.finish.publish(ended.heard);
+                this.#recorded(connection, ended.upstreams);
+              } else {
+                const { end } = ended.heard;
+                if (end.kind !== 'broken')
+                  span.setAttribute('elt.failure_type', end.failureType);
+                span.setStatus({
+                  code: SpanStatusCode.ERROR,
+                  message: errorMessage(end.error),
+                });
+                passChannels.unrecorded.publish(ended.heard);
+              }
+              // Its outcomes, which the end holds, show the copies that it
+              // stopped as cancelled.
+              if (ended.escalated !== undefined) throw ended.escalated;
+              return ended.result;
+            },
           );
-          throw error;
+        } finally {
+          span.end();
         }
-        const { heard, result, escalated } = ended;
-        if ('upstreams' in ended) {
-          passChannels.finish.publish(heard);
-          this.#recorded(connection, ended.upstreams);
-        } else passChannels.unrecorded.publish(heard);
-        // Its outcomes, which the end holds, show the copies that it stopped as
-        // cancelled.
-        if (escalated !== undefined) throw escalated;
-        return result;
       },
     );
   }
@@ -1415,8 +1449,26 @@ export class Pipeline<Target extends DestinationTarget> {
       );
       await record.fail(error, failureType, this.#now());
     }
-    passChannels.failure.publish(
-      new PassFailed(connection, error, failureType),
+    const at = this.#now();
+    tracer.startActiveSpan(
+      'elt.pass',
+      {
+        startTime: at,
+        attributes: {
+          'elt.connection': connection.name,
+          'elt.failure_type': failureType,
+        },
+      },
+      (span) => {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: errorMessage(error),
+        });
+        passChannels.failure.publish(
+          new PassFailed(connection, error, failureType),
+        );
+        span.end(at);
+      },
     );
   }
 
