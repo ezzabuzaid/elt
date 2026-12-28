@@ -154,6 +154,7 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
     { name: '_elt_stream_upstreams', kind: 'table', drift: 'missing' },
     { name: '_elt_connection_streams', kind: 'table', drift: 'missing' },
     { name: '_elt_derived_status', kind: 'table', drift: 'missing' },
+    { name: '_elt_derived_lineage', kind: 'table', drift: 'missing' },
     { name: 'sync_attempts', kind: 'view', drift: 'missing' },
     { name: 'extraction_coverage', kind: 'view', drift: 'missing' },
     { name: 'sync_status', kind: 'view', drift: 'missing' },

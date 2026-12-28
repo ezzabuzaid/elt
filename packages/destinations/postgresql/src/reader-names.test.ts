@@ -418,6 +418,7 @@ void test.each(
     'stream_status',
     'extraction_coverage',
     'derived_status',
+    'derived_lineage',
   ],
   (name) =>
     test(`the reader name ${name}, a relation the sync history publishes in marts, is refused`, () => {

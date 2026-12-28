@@ -348,7 +348,7 @@ export class Pipeline<Target extends DestinationTarget> {
     const failing: DerivedDatasetError[] = [];
     const earlier: DerivedDataset<Target>[] = [];
     for await (const { members, circle } of this.#graph.order(undefined))
-      for (const { member } of members) {
+      for await (const { member } of members) {
         try {
           await member.refresh({
             copies: this.#copies,

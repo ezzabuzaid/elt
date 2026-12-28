@@ -19,9 +19,11 @@ import {
 } from './postgres-destination.ts';
 import { failureType } from './postgres-failure-type.ts';
 import { identifiers } from './postgres-identifiers.ts';
+import { recordedRelations } from './postgres-lineage.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
 import { OwnedSession, PostgresSession, Stopping } from './postgres-session.ts';
 import { recordSkipped } from './postgres-skipped.ts';
+import { syncHistoryViews } from './postgres-sync-history-schema.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
   type PostgresView,
@@ -103,17 +105,21 @@ export class View extends DerivedDataset<PostgresTable> {
   }): Promise<Reads<PostgresTable>> {
     if (unreached.has(this.into.url)) return { kind: 'unknown' };
     const here = among.filter(({ into }) => sameDatabase(into, this.into));
-    let relations: string[] | undefined;
+    let read: Awaited<ReturnType<typeof readRelations>>;
     try {
       await using session = new PostgresSession(this.into.url, 'elt-derived');
       // The signal ends the wait for the connection too.
-      relations = await session.sql
-        .begin((transaction) =>
+      read = await session.sql
+        .begin(async (transaction) =>
           readRelations(
             transaction,
             {
               query: this.#view.query,
-              made: here.flatMap(({ relations }) => relations),
+              made: [
+                ...here.flatMap(({ relations }) => relations),
+                ...syncHistoryViews.map(({ name }) => `${marts}.${name}`),
+              ],
+              recorded: await recordedRelations(transaction, signal),
             },
             signal,
           ),
@@ -130,13 +136,17 @@ export class View extends DerivedDataset<PostgresTable> {
       if (failureType(error) === 'transient') unreached.add(this.into.url);
       return { kind: 'unknown' };
     }
-    if (relations === undefined) return { kind: 'unknown' };
-    return knownReads({
-      inputs: [{ into: this.into, relations }],
-      among,
-      sameStore: sameDatabase,
-      key: (name) => identifiers.key(name),
-    });
+    if (read === undefined) return { kind: 'unknown' };
+    return {
+      ...knownReads({
+        into: this.into,
+        inputs: [{ into: this.into, relations: read.relations }],
+        among,
+        sameStore: sameDatabase,
+        key: (name) => identifiers.key(name),
+      }),
+      names: read.names,
+    };
   }
 
   override async skip({
@@ -155,6 +165,10 @@ export class View extends DerivedDataset<PostgresTable> {
       clock,
       signal,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return this.#view.query;
   }
 
   override failureType(error: unknown): FailureType {

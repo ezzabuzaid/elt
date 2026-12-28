@@ -1,3 +1,4 @@
+import { type DerivedLineage, withAllBelow } from '../core/derived-lineage.ts';
 import type { DerivedCounts } from '../core/derived-status.ts';
 
 // Only a refresh that failed has an error.
@@ -91,6 +92,53 @@ export function recordedDerivedStatuses(
   return {
     complete: datasets.length > 0 && datasets.every(({ complete }) => complete),
     datasets,
+  };
+}
+
+// What the refreshes of some datasets left, and of all that they read, at any
+// depth. missing: each name asked for, and each dataset below one, of which the
+// store has no status or no relation. complete: nothing is missing, and each
+// dataset is complete and has a fingerprint.
+export type TracedDerivedStatuses = {
+  readonly complete: boolean;
+  readonly datasets: readonly (DerivedDatasetStatus & DerivedLineage)[];
+  readonly missing: readonly string[];
+};
+
+// The statuses of the datasets of names and of all that they read, in the order
+// of the rows. rows holds each dataset that derived_status or derived_lineage
+// knows; status is null when derived_status does not. key is that of the
+// LineageStore.
+export function tracedDerivedStatuses(
+  rows: readonly {
+    readonly dataset: string;
+    readonly status: DerivedStatusRow | null;
+    readonly lineage: DerivedLineage;
+  }[],
+  names: readonly string[],
+  key: (name: string) => string,
+): TracedDerivedStatuses {
+  const lineages = new Map(
+    rows.map(({ dataset, lineage }) => [key(dataset), lineage]),
+  );
+  const traced = withAllBelow(lineages, names, key);
+  const missing = new Set(names.filter((name) => !traced.has(key(name))));
+  const datasets: (DerivedDatasetStatus & DerivedLineage)[] = [];
+  for (const { dataset, status, lineage } of rows) {
+    if (!traced.has(key(dataset))) continue;
+    const recorded = status === null ? null : recordedDerivedStatus(status);
+    if (recorded === null) missing.add(dataset);
+    else datasets.push({ ...recorded, ...lineage });
+  }
+  return {
+    complete:
+      datasets.length > 0 &&
+      missing.size === 0 &&
+      datasets.every(
+        ({ complete, fingerprint }) => complete && fingerprint !== null,
+      ),
+    datasets,
+    missing: [...missing],
   };
 }
 

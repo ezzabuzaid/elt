@@ -23,6 +23,7 @@ import { SQLiteColumns } from './sqlite-columns.ts';
 import { SQLiteDeduplicatingWriter } from './sqlite-deduplicating-writer.ts';
 import { failureType } from './sqlite-failure-type.ts';
 import { SQLiteFiles } from './sqlite-files.ts';
+import { SQLiteLineage } from './sqlite-lineage.ts';
 import { SQLiteLoad, readNumbering, sqliteFile } from './sqlite-loads.ts';
 import { SQLiteOverwriteWriter } from './sqlite-overwrite-writer.ts';
 import { SQLiteTable } from './sqlite-table.ts';
@@ -98,6 +99,12 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
 
   override failureType(error: unknown): FailureType {
     return failureType(error);
+  }
+
+  // Where the pipeline records what the derived datasets of the file are made
+  // from (ADR 0065 of @eltjs/elt).
+  lineage(): SQLiteLineage {
+    return new SQLiteLineage(this.path);
   }
 
   // The positions of the file after a position, ascending, or all of them;

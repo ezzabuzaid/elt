@@ -329,7 +329,7 @@ test('a refresh whose stored position it cannot decode resets it and reads its i
     [
       ...(await sql`SELECT version FROM _warehouse.zukhruf_checkpoints WHERE position LIKE '{"fingerprint"%'`),
     ],
-    [{ version: 2 }],
+    [{ version: 3 }],
   );
 });
 

@@ -8,36 +8,46 @@ import {
 import type { DerivedDataset, Reads } from './derived-dataset.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
-// A member of a declared dataset, and the datasets that it told of so far, also
-// of the same composite.
+// A member of a declared dataset, and its answer, which can name members of the
+// same composite.
 type MemberReads<Target extends DestinationTarget> = {
   readonly member: DerivedDataset<Target>;
-  readonly reads: readonly DerivedDataset<Target>[];
+  readonly reads: Reads<Target>;
 };
 
 // What a declared dataset reads: the declared datasets that it told of so far,
-// also by member, and whether it told of all. Of a composite, a member can tell
-// while another one cannot yet.
+// and whether it told of all. Of a composite, a member can tell while another
+// one cannot yet.
 type NodeReads<Target extends DestinationTarget> = {
   readonly datasets: ReadonlySet<DeclaredDataset<Target>>;
-  readonly members: readonly MemberReads<Target>[];
   readonly complete: boolean;
 };
 
-// A dataset that an order gives, with its members in refresh order. circle names
-// the datasets that read each other when the order gives it while it waits for
-// one of them.
-type Given<Target extends DestinationTarget> = {
+// The next declared dataset of an order. circle names the datasets that read
+// each other when the order gives it while it waits for one of them.
+type Next<Target extends DestinationTarget> = {
   readonly dataset: DeclaredDataset<Target>;
-  readonly members: readonly MemberReads<Target>[];
   readonly circle: readonly string[] | undefined;
 };
 
-// What one order did so far: the datasets that it gave and the caller then
-// refreshed, and the last answer of each dataset that could not tell all, with
-// how many had refreshed when it gave it, and whether it was asked twice.
+// A dataset that an order gives. members gives its members in refresh order,
+// and the caller refreshes each one before it asks for the next, since a member
+// can read what the one before it made. It ends when the signal of the order
+// stops it.
+type Given<Target extends DestinationTarget> = Next<Target> & {
+  readonly members: AsyncIterable<MemberReads<Target>>;
+};
+
+// Which answers to ask for again when a refresh can have changed them: missing
+// ones, unknown ones too, or the one of a dataset whose turn it is.
+type Again = 'missing' | 'unknown' | 'turn';
+
+// What one order did so far: the datasets, each member of a composite by itself,
+// that it gave and the caller then refreshed, and the last answer of each
+// dataset that could not tell all, with how many had refreshed when it gave it,
+// and whether it was asked twice.
 type Progress<Target extends DestinationTarget> = {
-  readonly refreshed: DeclaredDataset<Target>[];
+  readonly refreshed: DerivedDataset<Target>[];
   readonly answers: Map<
     DerivedDataset<Target>,
     {
@@ -86,8 +96,28 @@ export class DerivedGraph<Target extends DestinationTarget> {
         const next = await this.#next(left, progress, signal);
         if (next === undefined || signal?.aborted === true) return;
         left.delete(next.dataset);
-        yield next;
-        progress.refreshed.push(next.dataset);
+        yield {
+          ...next,
+          members: this.#members(next.dataset, progress, signal),
+        };
+      }
+    } catch (error) {
+      if (signal?.aborted !== true) throw error;
+    }
+  }
+
+  async *#members(
+    dataset: DeclaredDataset<Target>,
+    progress: Progress<Target>,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<MemberReads<Target>, void, undefined> {
+    try {
+      for (const member of declaredMembers(dataset)) {
+        yield {
+          member,
+          reads: await this.#answer(member, progress, 'turn', signal),
+        };
+        progress.refreshed.push(member);
       }
     } catch (error) {
       if (signal?.aborted !== true) throw error;
@@ -103,25 +133,25 @@ export class DerivedGraph<Target extends DestinationTarget> {
     left: ReadonlySet<DeclaredDataset<Target>>,
     progress: Progress<Target>,
     signal: AbortSignal | undefined,
-  ): Promise<Given<Target> | undefined> {
+  ): Promise<Next<Target> | undefined> {
     const answers = new Map<DeclaredDataset<Target>, NodeReads<Target>>();
     for (const again of ['missing', 'unknown'] as const)
       for (const dataset of left) {
         const reads = await this.#reads(dataset, progress, again, signal);
         if (reads.complete && reads.datasets.isDisjointFrom(left))
-          return { dataset, members: reads.members, circle: undefined };
+          return { dataset, circle: undefined };
         answers.set(dataset, reads);
       }
     // In the order of the list.
     const [first] = answers;
     if (first === undefined) return undefined;
-    const [dataset, { members }] = first;
+    const [dataset] = first;
     const waiting = new Map(
       [...answers]
         .map(([reader, { datasets }]) => [reader, datasets] as const)
         .filter(([, datasets]) => !datasets.isDisjointFrom(left)),
     );
-    return { dataset, members, circle: circle(dataset, waiting) };
+    return { dataset, circle: circle(dataset, waiting) };
   }
 
   // What a member of a composite reads of the composite is no input of it:
@@ -129,16 +159,14 @@ export class DerivedGraph<Target extends DestinationTarget> {
   async #reads(
     dataset: DeclaredDataset<Target>,
     progress: Progress<Target>,
-    again: 'missing' | 'unknown',
+    again: Again,
     signal: AbortSignal | undefined,
   ): Promise<NodeReads<Target>> {
     const datasets = new Set<DeclaredDataset<Target>>();
-    const members: MemberReads<Target>[] = [];
     let complete = true;
     for (const member of declaredMembers(dataset)) {
       const reads = await this.#answer(member, progress, again, signal);
       if (reads.kind !== 'known') complete = false;
-      members.push({ member, reads: told(reads) });
       for (const read of told(reads)) {
         const node = this.#nodes.get(read);
         if (
@@ -148,19 +176,19 @@ export class DerivedGraph<Target extends DestinationTarget> {
           datasets.add(node);
       }
     }
-    return { datasets, members, complete };
+    return { datasets, complete };
   }
 
   // The answer that dataset gave, or a new one when it gave none or when a
   // refresh since then can have changed it: for missing the one of its maker,
-  // for unknown any. An unknown one is asked again once in an order, so the
-  // questions grow with the datasets and not with their square. The turn of the
-  // event loop before each question lets a stop in, since a store such as
-  // SQLite answers in the turn that asks it.
+  // for unknown any. An unknown one is asked again once in an order, and once
+  // more at its turn, so the questions grow with the datasets and not with
+  // their square. The turn of the event loop before each question lets a stop
+  // in, since a store such as SQLite answers in the turn that asks it.
   async #answer(
     dataset: DerivedDataset<Target>,
     progress: Progress<Target>,
-    again: 'missing' | 'unknown',
+    again: Again,
     signal: AbortSignal | undefined,
   ): Promise<Reads<Target>> {
     const known = this.#known.get(dataset);
@@ -171,10 +199,9 @@ export class DerivedGraph<Target extends DestinationTarget> {
       const since = refreshed.slice(given.after);
       const changed =
         given.reads.kind === 'missing'
-          ? told(given.reads).some((maker) =>
-              since.some((done) => done === this.#nodes.get(maker)),
-            )
-          : again === 'unknown' && since.length > 0 && !given.twice;
+          ? told(given.reads).some((maker) => since.includes(maker))
+          : since.length > 0 &&
+            (again === 'turn' || (again === 'unknown' && !given.twice));
       if (!changed) return given.reads;
     }
     await setImmediate();
@@ -195,7 +222,7 @@ export class DerivedGraph<Target extends DestinationTarget> {
 }
 
 // The datasets that an answer tells of.
-function told<Target extends DestinationTarget>(
+export function told<Target extends DestinationTarget>(
   reads: Reads<Target>,
 ): readonly DerivedDataset<Target>[] {
   switch (reads.kind) {

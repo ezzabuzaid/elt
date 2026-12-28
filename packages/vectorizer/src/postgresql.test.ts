@@ -54,6 +54,7 @@ import {
   View,
   warehouse as declaration,
   postgresSession,
+  readDerivedStatus,
 } from '@eltjs/elt-postgresql';
 
 import { type ChunkingOptions, Vectorizer } from './postgresql.ts';
@@ -398,6 +399,7 @@ test('once a vectorizer was made, each of its members tells what it reads, and a
   assert.deepEqual([...new Set(reads.map(({ kind }) => kind))], ['known']);
   assert.deepEqual(await over.reads({ among }), {
     kind: 'known',
+    names: ['marts.docs_passages'],
     datasets: vectorizer.members.filter(({ name }) => name === 'docs_passages'),
   });
   const refreshed = await rowsOf(
@@ -1391,5 +1393,36 @@ test('a clear of the copy leaves its text in no table of the vectorizer and call
   assert.deepEqual(
     { left: await holding(), embedded: model.embedded },
     { left: [], embedded: [] },
+  );
+});
+
+test('readDerivedStatus with of names what each member of a vectorizer reads', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const { pipeline } = tasksPipeline({
+    url,
+    rows: () => [task('a', 'red car')],
+  });
+
+  await pipeline.run();
+
+  const { complete, datasets } = await readDerivedStatus(url, {
+    of: ['marts.docs_passages', 'marts.docs_passage_vectors'],
+  });
+  assert.equal(complete, true);
+  assert.deepEqual(
+    Object.fromEntries(datasets.map(({ dataset, reads }) => [dataset, reads])),
+    {
+      '_warehouse.raw_docs_keywords': ['marts.docs_chunks'],
+      'marts.docs_chunks': ['marts.rows'],
+      'marts.docs_embeddings': ['marts.docs_passage_texts'],
+      'marts.docs_passage_texts': ['marts.docs_chunks'],
+      'marts.docs_passage_vectors': ['marts.docs_embeddings'],
+      'marts.docs_passages': [
+        '_warehouse.raw_docs_keywords',
+        '_warehouse.raw_rows',
+        'marts.docs_chunks',
+      ],
+    },
   );
 });

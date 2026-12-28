@@ -21,6 +21,7 @@ import { PostgresColumns } from './postgres-columns.ts';
 import { PostgresDeduplicatingWriter } from './postgres-deduplicating-writer.ts';
 import { failureType } from './postgres-failure-type.ts';
 import { PostgresFiles } from './postgres-files.ts';
+import { PostgresLineage } from './postgres-lineage.ts';
 import { PostgresLoad } from './postgres-load.ts';
 import { postgresDatabase, readNumbering } from './postgres-numbering.ts';
 import { PostgresOverwriteWriter } from './postgres-overwrite-writer.ts';
@@ -126,6 +127,12 @@ export class PostgresDestination extends Destination<
 
   override failureType(error: unknown): FailureType {
     return failureType(error);
+  }
+
+  // Where the pipeline records what the derived datasets of the database are
+  // made from (ADR 0065 of @eltjs/elt).
+  lineage(): PostgresLineage {
+    return new PostgresLineage(this.#url);
   }
 
   // The positions of the database after a position, ascending, or all of

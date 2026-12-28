@@ -479,10 +479,20 @@ test(
     });
 
     assert.deepEqual(during, { kind: 'unknown' });
-    assert.deepEqual(await joined.reads({ among: [base] }), {
-      kind: 'known',
-      datasets: [base],
-    });
+    const after = await joined.reads({ among: [base] });
+    assert.deepEqual(
+      after.kind === 'known' && { ...after, names: after.names?.toSorted() },
+      {
+        kind: 'known',
+        datasets: [base],
+        names: [
+          '_warehouse._elt_history_4df6839324e431fcb95617738fb4ba0d8e792452',
+          '_warehouse.raw_notes',
+          'marts.base',
+          'marts.notes',
+        ],
+      },
+    );
   },
 );
 
@@ -507,6 +517,7 @@ test(
 
     assert.deepEqual(await reader.reads({ among: [base, low, reader] }), {
       kind: 'known',
+      names: ['marts.over_it', 'marts.of_host', 'marts.low'],
       datasets: [low],
     });
   },
@@ -514,18 +525,28 @@ test(
 
 void test.each(
   [
-    ['an inline function that reads it', 'SELECT id, text FROM listed()'],
-    ['a function of statements that reads it', 'SELECT id, text FROM filled()'],
+    [
+      'an inline function that reads it',
+      'SELECT id, text FROM listed()',
+      ['marts.listed', 'marts.base'],
+    ],
+    [
+      'a function of statements that reads it',
+      'SELECT id, text FROM filled()',
+      ['marts.filled', 'marts.base'],
+    ],
     [
       'a function that calls a function that reads it',
       "SELECT 'n1' AS id, marts.latest() AS text",
+      ['marts.latest', 'marts.filled', 'marts.base'],
     ],
     [
       'a function that reads it, below a view that the pipeline does not declare',
       'SELECT id, text FROM of_host',
+      ['marts.of_host', 'marts.listed', 'marts.base'],
     ],
   ] as const,
-  ([through, sql]) =>
+  ([through, sql, names]) =>
     test(
       `a view reads a dataset through ${through}`,
       { skip: emulation },
@@ -544,6 +565,7 @@ void test.each(
 
         assert.deepEqual(await view('reader', sql).reads({ among: [base] }), {
           kind: 'known',
+          names,
           datasets: [base],
         });
       },
@@ -626,6 +648,7 @@ test(
     assert.deepEqual(before, { kind: 'unknown' });
     assert.deepEqual(await reader.reads({ among: [base] }), {
       kind: 'known',
+      names: ['marts.base'],
       datasets: [base],
     });
   },
@@ -654,7 +677,7 @@ test(
 
     assert.deepEqual(
       await loader.view('reader', 'SELECT id, text FROM base').reads({ among }),
-      { kind: 'known', datasets: among },
+      { kind: 'known', names: ['marts.base'], datasets: among },
     );
     assert.deepEqual(
       await loader

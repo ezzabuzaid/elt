@@ -52,6 +52,10 @@ export const descriptions = '"_elt_descriptions"';
 // One row for each derived dataset of the file: what its refreshes left,
 // which readers see through the view derived_status.
 export const derivedStatus = '"_elt_derived_status"';
+// One row for each derived dataset of the file: what it was made from, which
+// readDerivedStatus gives. SQLite takes two names that differ in ASCII case for
+// one relation, so they have one row.
+export const derivedLineage = '"_elt_derived_lineage"';
 
 export const attempts = '"_elt_sync_attempts"';
 export const coverage = '"_elt_extraction_coverage"';
@@ -126,7 +130,8 @@ export const syncHistoryViews: readonly SQLiteView[] = Object.values(
 ).map((relation) => ({ ...relation, query: queries[relation.name] }));
 
 // The whole history as this version reads it: its tables, the
-// derived_status that its view shows, and its views. A file whose history
+// derived_status that its view shows, the lineage of the derived datasets, and
+// its views. A file whose history
 // another version made has no history this version can read until the host
 // applies the warehouse again.
 export const syncHistory = new SqliteDeclaration(
@@ -175,6 +180,12 @@ export const syncHistory = new SqliteDeclaration(
     "rule" TEXT, "skipped_by" TEXT,
     CHECK (("state" = 'skipped') = ("skipped_by" IS NOT NULL))
   ) STRICT`,
+    `CREATE TABLE ${derivedLineage} (
+    "dataset" TEXT PRIMARY KEY COLLATE NOCASE,
+    "relations" TEXT NOT NULL CHECK (json_type("relations") = 'array'),
+    "reads" TEXT CHECK (json_type("reads") = 'array'), "fingerprint" TEXT,
+    CHECK ("reads" IS NOT NULL OR "fingerprint" IS NULL)
+  ) STRICT`,
     ...syncHistoryViews.map(viewDefinition),
   ],
   { name: '@eltjs/elt-sqlite/sync-history' },
@@ -213,7 +224,7 @@ export const catalog = new SqliteDeclaration(
  * The objects of a destination's file whose shape no stream decides: the
  * numbering of the commits, the tables of the writers, of the reloads, of the
  * shapes, of the files and of the histories, the catalog, and the sync history
- * with derived_status and its views. The checkpoint store of @zukhruf/checkpoint
+ * with derived_status, the lineage of the derived datasets, and its views. The checkpoint store of @zukhruf/checkpoint
  * makes its own tables in the file at its first operation. The host applies
  * it to the file before the first load and again after each upgrade, with
  * rows: 'keep' to keep the history: `warehouse.apply(open(path), { rows:

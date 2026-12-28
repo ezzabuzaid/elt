@@ -9,9 +9,10 @@ import {
   DerivedDatasetError,
   type MakingTrigger,
 } from './derived-dataset.ts';
-import type { DerivedGraph } from './derived-graph.ts';
+import { type DerivedGraph, told } from './derived-graph.ts';
 import { warnUnrecorded } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
+import { LineageRecorder } from './lineage-recorder.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
 // No refresh runs, and no dataset waits for a retry.
@@ -86,6 +87,7 @@ export class DerivedRefreshes<
   readonly #copies: readonly ConnectionCopy<Target>[];
   readonly #clock: PipelineClock;
   readonly #signal: AbortSignal | undefined;
+  readonly #lineage: LineageRecorder<Target>;
   readonly #retry: RetryPolicy;
   readonly #escalate: (failure: unknown) => void;
   #state: Idle | Running | Queued | Waiting | Escalated = new Idle();
@@ -152,6 +154,10 @@ export class DerivedRefreshes<
     this.#copies = copies;
     this.#clock = clock;
     this.#signal = signal;
+    this.#lineage = new LineageRecorder({
+      datasets: graph.datasets.flatMap(declaredMembers),
+      signal,
+    });
     this.#retry = retry;
     this.#escalate = escalate;
   }
@@ -235,7 +241,7 @@ export class DerivedRefreshes<
       const turn = this.#turn(dataset, kind);
       // The failed member, which skips the members after it.
       let failed: DerivedDataset<Target> | undefined;
-      for (const { member, reads } of members) {
+      for await (const { member, reads } of members) {
         const before = [...earlier];
         earlier.push(member);
         // It stays failed until it is tried again, whatever fails above it.
@@ -243,7 +249,7 @@ export class DerivedRefreshes<
           failed = member;
           continue;
         }
-        const by = this.#cause(reads, before) ?? failed?.name;
+        const by = this.#cause(told(reads), before) ?? failed?.name;
         if (by !== undefined) {
           await this.#skip(dataset, member, by, turn ?? kind);
           if (this.#signal?.aborted === true) return;
@@ -257,13 +263,15 @@ export class DerivedRefreshes<
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
         try {
-          await member.refresh({
-            copies: this.#copies,
-            clock: this.#clock,
-            earlier: before,
-            signal: this.#signal,
-            trigger: { kind: as, tried },
-          });
+          await this.#lineage.refresh(member, reads, () =>
+            member.refresh({
+              copies: this.#copies,
+              clock: this.#clock,
+              earlier: before,
+              signal: this.#signal,
+              trigger: { kind: as, tried },
+            }),
+          );
         } catch (error) {
           // A stop is not the dataset's failure.
           if (this.#signal?.aborted === true) return;
@@ -281,12 +289,15 @@ export class DerivedRefreshes<
         // The passes it followed ended, and their memory with them.
         if (as === 'pass') this.#tried.delete(member);
       }
+      if (this.#signal?.aborted === true) return;
       if (failed !== undefined || turn === undefined) continue;
       this.#failing.delete(dataset);
       this.#retryAt.delete(dataset);
       // A dataset with a skipped member did not succeed, so its run of failures
       // goes on.
-      if (members.every(({ member }) => !this.#skipped.has(member)))
+      if (
+        declaredMembers(dataset).every((member) => !this.#skipped.has(member))
+      )
         this.#failures.delete(dataset);
     }
   }

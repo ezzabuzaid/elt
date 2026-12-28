@@ -1,4 +1,8 @@
-import { type FailureType, syncHistoryRelations } from '@eltjs/elt';
+import {
+  type FailureType,
+  derivedLineageRelation,
+  syncHistoryRelations,
+} from '@eltjs/elt';
 
 import { literal } from './identifier.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
@@ -53,7 +57,11 @@ const joinEnded = (id: string, status: string) => `LEFT JOIN LATERAL (
         END
       ) ended ON true`;
 
-const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
+const relations = {
+  ...syncHistoryRelations,
+  derived_lineage: derivedLineageRelation,
+};
+const queries: Readonly<Record<keyof typeof relations, string>> = {
   sync_attempts: `SELECT id AS attempt_id, connector, source, started_at, completed_at, status, error, failure_type FROM ${attempts}`,
   extraction_coverage: `SELECT c.attempt_id, a.connector, a.source, a.started_at,
       CASE WHEN ended.error IS NULL THEN a.completed_at ELSE a.started_at END AS completed_at,
@@ -121,6 +129,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       LEFT JOIN ${streamUpstreams} u ON u.connector = latest.connector AND u.stream = latest.stream
       ORDER BY latest.connector, latest.stream`,
   derived_status: `SELECT dataset, kind, state, as_of, refreshed_at, refreshing_since, error, skipped_by, inputs, computed, empty, failed, pending, rule FROM ${warehouse}.derived_status ORDER BY dataset`,
+  derived_lineage: `SELECT dataset, relations, reads, fingerprint FROM ${warehouse}.derived_lineage`,
 };
 
 // What the descriptions of the views that join ended add to elt's own.
@@ -137,7 +146,7 @@ const endedViews: ReadonlySet<keyof typeof queries> = new Set([
 // fails each of its views: the scalar subquery is a one-time filter, which
 // Postgres evaluates before it reads a row.
 export const syncHistoryViews: readonly PostgresView[] = Object.values(
-  syncHistoryRelations,
+  relations,
 ).map((relation) => ({
   ...relation,
   description: endedViews.has(relation.name)

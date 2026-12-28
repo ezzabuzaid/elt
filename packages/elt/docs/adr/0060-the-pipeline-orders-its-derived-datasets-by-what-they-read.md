@@ -1,6 +1,6 @@
 # The pipeline orders its derived datasets by what they read
 
-Status: Accepted 2026-12-26 (backlog #9248, step 2). Extended the same day with Postgres (step 2b) and SQL Server (step 2c).
+Status: Accepted 2026-12-26 (backlog #9248, step 2). Extended the same day with Postgres (step 2b) and SQL Server (step 2c). Extended 2026-12-28 by [ADR 0065](./0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md): a `known` answer also names the other relations that the dataset reads, and a dataset that could not tell is asked again at its turn.
 
 Decision-makers: Ezz approved the design on 2026-12-26, in three steps. This is the second one, with SQLite as the first store that tells what a view reads.
 

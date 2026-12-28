@@ -132,6 +132,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     readonly among: readonly DerivedDataset<SQLiteTable>[];
   }): Promise<Reads<SQLiteTable>> {
     return knownReads({
+      into: this.into,
       inputs: [{ into: this.into, relations: [this.#parts] }],
       among,
       sameStore: sameFile,
@@ -152,6 +153,10 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       by,
       clock,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return JSON.stringify(this.#objects.map(({ statement }) => statement));
   }
 
   override failureType(error: unknown): FailureType {

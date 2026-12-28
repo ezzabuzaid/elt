@@ -405,10 +405,20 @@ test('a question about a view gives way to a load that holds one of the tables o
   });
 
   assert.deepEqual(during, { kind: 'unknown' });
-  assert.deepEqual(await joined.reads({ among: [base] }), {
-    kind: 'known',
-    datasets: [base],
-  });
+  const after = await joined.reads({ among: [base] });
+  assert.deepEqual(
+    after.kind === 'known' && { ...after, names: after.names?.toSorted() },
+    {
+      kind: 'known',
+      datasets: [base],
+      names: [
+        '_warehouse._elt_history_d9a7cfda343559e339d445ddf86263953f29be60',
+        '_warehouse.raw_notes',
+        'marts.base',
+        'marts.notes',
+      ],
+    },
+  );
   assert.deepEqual(
     await rows(
       url,
@@ -434,6 +444,7 @@ test('a view that the host made and the pipeline does not declare counts as the 
 
   assert.deepEqual(await reader.reads({ among: [base, low, reader] }), {
     kind: 'known',
+    names: ['marts.over_it', 'marts.of_host', 'marts.low'],
     datasets: [low],
   });
 });
@@ -470,7 +481,9 @@ void test.each(
 
       assert.deepEqual(
         await view('reader', sql).reads({ among: [base] }),
-        kind === 'known' ? { kind, datasets: [base] } : { kind },
+        kind === 'known'
+          ? { kind, names: ['marts.base'], datasets: [base] }
+          : { kind },
       );
     }),
 );

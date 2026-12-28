@@ -49,7 +49,8 @@ export abstract class TableRule<
   abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
 
   // As for a Rule: a value that changes whenever identity could change for
-  // some input; it only tells a refresh whether it may skip. A table rule
+  // some input, or read gives another key or input of the same row; it only
+  // tells a refresh whether it may skip. A table rule
   // whose identity does not depend on its input is a UniformTableRule.
   abstract fingerprint(): Promise<string>;
 

@@ -3,6 +3,7 @@ import type { Engine } from '@zukhruf/checkpoint';
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import type { ConfiguredCopy, ConnectionCopy } from './configured-copy.ts';
+import type { LineageStore } from './derived-lineage.ts';
 import type { Destinations } from './destination.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
@@ -100,7 +101,11 @@ export class DerivedDatasetsError extends AggregateError {
 }
 
 // The derived datasets that a dataset reads, as its store can tell now:
-// - known: all of them.
+// - known: all of them, and in names each relation that it reads itself in the
+//   store that it writes, also a table that a copy loads. A dataset that the
+//   store recorded stands for itself there, and what is below it is not named,
+//   also when among does not have it. names is null when it reads a derived
+//   dataset of another store, of which a name says nothing in its own store.
 // - missing: a relation that it reads is not there yet, which maker makes, or
 //   no dataset that the store knows of when maker is undefined.
 // - unknown: the store gives no hint, such as while a column that it reads is
@@ -109,6 +114,7 @@ export type Reads<Target extends DestinationTarget> =
   | {
       readonly kind: 'known';
       readonly datasets: readonly DerivedDataset<Target>[];
+      readonly names: readonly string[] | null;
     }
   | {
       readonly kind: 'missing';
@@ -118,38 +124,57 @@ export type Reads<Target extends DestinationTarget> =
 
 // The answer of a dataset that knows its inputs, each some relations in the
 // store that into writes, as a View is one: the datasets of among that make
-// one of them. sameStore tells whether a dataset writes the store of an input,
+// one of them, and the names of all. The outer into is the dataset's own. tables
+// names what copies load, which counts as no input, since
+// a dataset can have the name of a table of another store.
+// sameStore tells whether a dataset writes the store of an input,
 // and key gives the form that two names share when the store takes them for
 // one, as Identifiers.key does.
-export function knownReads<Target extends DestinationTarget, Into>({
+export function knownReads<
+  Target extends DestinationTarget,
+  Into extends Destinations<Target>[Engine],
+>({
+  into: own,
   inputs,
+  tables = [],
   among,
   sameStore,
   key,
 }: {
+  readonly into: Into;
   readonly inputs: readonly {
     readonly into: Into;
     readonly relations: readonly string[];
   }[];
+  readonly tables?: readonly string[];
   readonly among: readonly DerivedDataset<Target>[];
   readonly sameStore: (
     destination: Destinations<Target>[Engine],
     into: Into,
   ) => boolean;
   readonly key: (name: string) => string;
-}): Reads<Target> {
+}): Extract<Reads<Target>, { readonly kind: 'known' }> {
+  const datasets = among.filter((dataset) => {
+    const made = new Set(dataset.relations.map((name) => key(name)));
+    return inputs.some(
+      ({ into, relations }) =>
+        sameStore(dataset.into, into) &&
+        relations.some((name) => made.has(key(name))),
+    );
+  });
   return {
     kind: 'known',
-    datasets: among.filter((dataset) => {
-      const made = new Set(dataset.relations.map((name) => key(name)));
-      return inputs.some(
-        ({ into, relations }) =>
-          sameStore(dataset.into, into) &&
-          relations.some((name) => made.has(key(name))),
-      );
-    }),
+    datasets,
+    names: inputs.every(({ into }) => sameStore(own, into))
+      ? [...inputs.flatMap(({ relations }) => relations), ...tables]
+      : null,
   };
 }
+
+// A destination that derived datasets can write: its store keeps what each one
+// is made from.
+export type DerivedDestination<Target extends DestinationTarget> =
+  Destinations<Target>[Engine] & { lineage(): LineageStore };
 
 // Data a pipeline keeps in step with what its copies load, and can always
 // rebuild from it (Kleppmann's derived data; Estuary's derivations), such as a
@@ -163,12 +188,18 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
   // Each relation that a refresh makes for readers and for the datasets that
   // read it, as its store names it, with its schema where the store has
   // schemas; a View that reads one waits while it is not there. Empty for a
-  // dataset that makes none.
+  // dataset that makes none. The first one is the name of the dataset in
+  // derived_status and derived_lineage.
   abstract readonly relations: readonly string[];
 
   // The destination that a refresh writes, whose store holds the relations: a
   // relation is a name in a store, so two datasets can each make a notes.
-  abstract readonly into: Destinations<Target>[Engine];
+  abstract readonly into: DerivedDestination<Target>;
+
+  // What decides the rows of the dataset beside the rows that it reads, such as
+  // the SQL of a view: text that is the same only while the same inputs give the
+  // same rows. computedDefinition gives it for a dataset that a rule makes.
+  abstract definition(): Promise<string>;
 
   // Refuses, without I/O, a declaration that the pipeline's copies cannot
   // feed. copies holds each copy that the pipeline declares, and configured

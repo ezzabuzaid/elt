@@ -1,4 +1,8 @@
-import { readerCatalog, syncHistoryRelations } from '@eltjs/elt';
+import {
+  derivedLineageRelation,
+  readerCatalog,
+  syncHistoryRelations,
+} from '@eltjs/elt';
 
 import { columnType } from './sql-server-fit.ts';
 import { rawTableOf } from './sql-server-identifiers.ts';
@@ -9,6 +13,7 @@ import {
   attempts,
   connectionStreams,
   coverage,
+  derivedLineage,
   derivedStatus,
   shapesTable,
   streamUpstreams,
@@ -23,7 +28,11 @@ const lastSuccess = (connector: string) => `OUTER APPLY (
   WHERE [connector] = ${connector} AND [status] = N'succeeded'
   ORDER BY [completed_at] DESC, [id] DESC) AS success`;
 
-const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
+const relations = {
+  ...syncHistoryRelations,
+  derived_lineage: derivedLineageRelation,
+};
+const queries: Readonly<Record<keyof typeof relations, string>> = {
   sync_attempts: `SELECT [id] AS [attempt_id], [connector], [source], [started_at], [completed_at], [status], [error], [failure_type] FROM ${attempts}`,
   extraction_coverage: `SELECT c.[attempt_id], a.[connector], a.[source], a.[started_at], a.[completed_at],
     c.[stream], c.[target_table],
@@ -63,6 +72,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       ORDER BY s.[completed_at] DESC, s.[id] DESC) AS success
     WHERE c.[latest] = 1`,
   derived_status: `SELECT [dataset], [kind], [state], [as_of], [refreshed_at], [refreshing_since], [error], [skipped_by], [inputs], [computed], [empty], [failed], [pending], [rule] FROM ${derivedStatus}`,
+  derived_lineage: `SELECT [dataset], [relations], [reads], [fingerprint] FROM ${derivedLineage}`,
 };
 
 // How readers see the sync history: what each pass declared and loaded.
@@ -71,7 +81,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
 // error, so the condition converts the reason to int, which fails with
 // error 245 and the reason in its message, also over no rows.
 export const syncHistoryViews: readonly SqlServerView[] = Object.values(
-  syncHistoryRelations,
+  relations,
 ).map((relation) => ({
   ...relation,
   query: `SELECT * FROM (${queries[relation.name]}) AS [history] WHERE 1 = IIF(${position} = ${now}, 1, CAST(N'The sync history cannot be read as of a position: it keeps no row versions' AS int))`,

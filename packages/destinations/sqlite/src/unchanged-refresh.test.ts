@@ -15,6 +15,8 @@ import {
   Rule,
   type RuleResult,
   type RuleValues,
+  UnidentifiedInput,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -38,6 +40,9 @@ class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override readonly batch = 100;
   override readonly concurrency = 1;
   override readonly reads = ['ref'] as const;
+  // Whether the rule can identify an input, as while the disk of a file is there.
+  identified = true;
+  computed = 0;
   readonly failing = new Set<string>();
   version = 'refs-1';
   rows: string[][] = [];
@@ -52,7 +57,9 @@ class Refs extends Rule<string, typeof written, readonly ['ref']> {
 
   override async identity() {
     this.identities += 1;
-    return this.version;
+    return this.identified
+      ? this.version
+      : new UnidentifiedInput({ identity: 'the rule itself' });
   }
 
   override async fingerprint() {
@@ -62,6 +69,7 @@ class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override async compute(
     inputs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<typeof written>>[]> {
+    this.computed += inputs.length;
     return inputs.map((input) =>
       this.failing.has(input)
         ? { error: `the rule refused ${input}` }
@@ -164,7 +172,17 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
     using database = open(destination.path);
     database.exec(sql);
   };
-  return { host, rule, pipeline, refresh, read, change };
+  return {
+    host,
+    rule,
+    pipeline,
+    refresh,
+    read,
+    change,
+    connections,
+    destination,
+    items,
+  };
 }
 
 const outputs = 'SELECT ref, rule, text FROM ref_text ORDER BY ref';
@@ -367,4 +385,87 @@ test('a table of the dataset dropped by hand makes the next refresh compare its 
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
     { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
   ]);
+});
+
+test('the first refresh after an upgrade from an elt whose position did not keep the columns of the rule reads its inputs once, and makes no output again, also of an input that the rule cannot identify now', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  const refs = refsImport(scratch.path, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  refs.change(
+    `UPDATE zukhruf_checkpoints SET version = 2, position = json_remove(position, '$.reads') WHERE position LIKE '%"fingerprint"%'`,
+  );
+  refs.rule.identified = false;
+  refs.rule.identities = 0;
+
+  await refs.pipeline.run();
+  const first = { asked: refs.rule.identities, computed: refs.rule.computed };
+  await refs.pipeline.run();
+
+  assert.deepEqual(first, { asked: 2, computed: 2 });
+  assert.deepEqual(
+    { asked: refs.rule.identities, computed: refs.rule.computed },
+    first,
+  );
+});
+
+test('a rule that reads another column makes the next refresh make each output again, with no input changed and the version of the rule the same', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  class Texts extends UniformRule<string, typeof written, readonly string[]> {
+    override readonly key = { name: 'id', description: 'The item.' };
+    override readonly output = written;
+    override readonly batch = 100;
+    override readonly concurrency = 1;
+    override readonly reads: readonly string[];
+    readonly #column: string;
+
+    constructor(column: string) {
+      super();
+      this.#column = column;
+      this.reads = ['id', column];
+    }
+
+    override read(row: LoadedRow<string>) {
+      return { key: String(row.id), input: String(row[this.#column]) };
+    }
+
+    override async madeBy() {
+      return 'texts-1';
+    }
+
+    override async compute(inputs: readonly string[]) {
+      return inputs.map((text) => ({ value: { text } }));
+    }
+  }
+  const { host, connections, destination, items, read } = refsImport(
+    scratch.path,
+    { notes: false },
+  );
+  host.items = [{ id: '1', ref: 'a' }];
+  const texts = async (column: string) => {
+    await new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections,
+      derived: [
+        new ComputedDataset({
+          into: destination,
+          name: 'texts',
+          description: 'A text of each item.',
+          from: [items],
+          compute: new Texts(column),
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    }).run();
+    return read('SELECT id, text FROM texts');
+  };
+
+  assert.deepEqual(
+    [await texts('ref'), await texts('id')],
+    [[{ id: '1', text: 'a' }], [{ id: '1', text: '1' }]],
+  );
 });

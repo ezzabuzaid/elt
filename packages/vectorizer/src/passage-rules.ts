@@ -84,6 +84,7 @@ export class PassageChunks extends UniformTableRule<
   readonly #source: (row: LoadedRow<string>) => string | null;
   readonly #fields: readonly string[];
   readonly #maxIdLength: number | undefined;
+  readonly #reading: string;
 
   constructor({
     key,
@@ -106,6 +107,7 @@ export class PassageChunks extends UniformTableRule<
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
+    this.#reading = JSON.stringify([key, fields, maxIdLength ?? null]);
     Object.freeze(this);
   }
 
@@ -117,6 +119,10 @@ export class PassageChunks extends UniformTableRule<
 
   override madeBy(): Promise<string> {
     return this.#chunking.madeBy();
+  }
+
+  override async fingerprint(): Promise<string> {
+    return `${await this.madeBy()} ${this.#reading}`;
   }
 
   override async compute(
@@ -173,6 +179,7 @@ export class OnePart extends UniformTableRule<
   readonly #source: (row: LoadedRow<string>) => string | null;
   readonly #fields: readonly string[];
   readonly #maxIdLength: number | undefined;
+  readonly #reading: string;
 
   constructor({
     key,
@@ -188,6 +195,7 @@ export class OnePart extends UniformTableRule<
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
+    this.#reading = JSON.stringify([key, fields, maxIdLength ?? null]);
     Object.freeze(this);
   }
 
@@ -200,6 +208,10 @@ export class OnePart extends UniformTableRule<
   // The code makes every passage, so its version names them (elt ADR 0005).
   override async madeBy(): Promise<string> {
     return `${manifest.name}@${manifest.version} none`;
+  }
+
+  override async fingerprint(): Promise<string> {
+    return `${await this.madeBy()} ${this.#reading}`;
   }
 
   override async compute(

@@ -69,19 +69,22 @@ type InputPosition = {
 
 // Where the last refresh of a computed dataset that ended current read its
 // inputs, as a Snowflake stream keeps the offset of its consumer and SQL
-// Server change tracking a version: the rule's fingerprint, each input in the
-// order of from, and the identity of each relation of the dataset by name.
+// Server change tracking a version: the rule's fingerprint and reads, each input
+// in the order of from, and the identity of each relation of the dataset by name.
+// reads is null in a position of version 2, which did not keep it: the next
+// refresh reads every input once, and still knows that the rule is the same.
 type ComputedPosition = {
   readonly fingerprint: string;
+  readonly reads: readonly string[] | null;
   readonly inputs: readonly InputPosition[];
   readonly outputs: Readonly<Record<string, string>>;
 };
 
 const computedPosition: Format<ComputedPosition> = {
-  version: 2,
+  version: 3,
   encode: (position) => position,
   decode(version, json) {
-    if (version !== 2)
+    if (version !== 2 && version !== 3)
       throw new TypeError(
         `A computed position of version ${version} is unknown`,
       );
@@ -90,10 +93,12 @@ const computedPosition: Format<ComputedPosition> = {
       typeof json.fingerprint === 'string' &&
       Array.isArray(json.inputs) &&
       json.inputs.every(isInput) &&
-      isIdentities(json.outputs)
+      isIdentities(json.outputs) &&
+      (version === 2 || isNames(json.reads))
     )
       return {
         fingerprint: json.fingerprint,
+        reads: isNames(json.reads) ? json.reads : null,
         inputs: json.inputs,
         outputs: json.outputs,
       };
@@ -110,6 +115,10 @@ function isInput(json: Json): json is InputPosition {
     typeof json.epoch === 'string' &&
     typeof json.mark === 'number'
   );
+}
+
+function isNames(json: Json | undefined): json is readonly string[] {
+  return Array.isArray(json) && json.every((name) => typeof name === 'string');
 }
 
 function isIdentities(json: Json | undefined): json is Record<string, string> {
@@ -129,8 +138,8 @@ export type IdentifiedRule = {
 
 // Ends the refresh current at once, with no counts and no rule, so the stored
 // ones stay, when the position of the last refresh that ended current is still
-// where the inputs are: the rule's fingerprint, each input's identity and
-// epoch and each relation of the dataset are the same, no mark is before its
+// where the inputs are: the rule's fingerprint and reads, each input's identity
+// and epoch and each relation of the dataset are the same, no mark is before its
 // min_valid, no input committed or replaced a row after its mark, and it is
 // no refresh after the passes with a failed row to try again (ADR 0046).
 // Otherwise compare reads every input, told the rule's fingerprint of now and
@@ -147,7 +156,10 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     signal,
   }: {
     readonly log: ChangeLog<Input, E>;
-    readonly rule: { fingerprint(): Promise<string> };
+    readonly rule: {
+      readonly reads: readonly string[];
+      fingerprint(): Promise<string>;
+    };
     readonly status: DerivedStatus;
     readonly trigger: MakingTrigger;
     readonly signal: AbortSignal | undefined;
@@ -171,6 +183,7 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     position === undefined ||
     inputs === null ||
     position.fingerprint !== fingerprint ||
+    !isDeepStrictEqual(position.reads, rule.reads) ||
     !isDeepStrictEqual(position.outputs, outputs)
       ? null
       : still(position.inputs, inputs);
@@ -186,7 +199,12 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
   const written = await log.outputs();
   if (written === null) return;
   try {
-    await claimed.commit({ fingerprint, inputs: marked, outputs: written });
+    await claimed.commit({
+      fingerprint,
+      reads: rule.reads,
+      inputs: marked,
+      outputs: written,
+    });
   } catch (error) {
     // A later refresh claimed the position, and keeps its own.
     if (!(error instanceof CheckpointFencedError)) throw error;

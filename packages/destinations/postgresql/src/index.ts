@@ -10,7 +10,9 @@ export { type Hnsw, type PostgresIndex, hnsw } from './postgres-indexes.ts';
 export { PostgresSetupError } from './postgres-setup-error.ts';
 export type {
   DerivedDatasetStatus,
+  DerivedLineage,
   DerivedStatuses,
+  TracedDerivedStatuses,
   PassState,
   PassStatus,
   StreamPassStatus,

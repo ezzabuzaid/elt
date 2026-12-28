@@ -46,6 +46,7 @@ import {
   type FailureType,
   FileRead,
   FileStorage,
+  type LineageStore,
   type Load,
   LocalFiles,
   type Partition,
@@ -973,6 +974,11 @@ class DrainingDestination extends Destination<NamedTarget, 'sqlite'> {
       store: this.store.store,
       [Symbol.asyncDispose]: async () => {},
     };
+  }
+
+  // The datasets of these tests make no relation, so none has a lineage.
+  lineage(): LineageStore {
+    throw new Error('unexpected lineage');
   }
 
   override failureType(): FailureType {
@@ -4201,8 +4207,11 @@ test('under a watch, a dataset that fails while the watch waits for a change is 
     readonly name = 'refused';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -4274,8 +4283,11 @@ test('a stop that ends a refresh is no dataset failure: a watch yields none and 
     readonly name = 'reading';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -4346,6 +4358,9 @@ void test.each(
         readonly into = new DrainingDestination();
         readonly relations: readonly string[] = [];
         readonly started = new Latch();
+        override async definition(): Promise<string> {
+          return this.name;
+        }
         override async reads({
           signal,
         }: {
@@ -4393,6 +4408,9 @@ test('an error that a dataset throws while it tells what it reads rejects the ru
     readonly name = 'broken';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
       throw broken;
     }
@@ -4432,6 +4450,9 @@ class Told extends DerivedDataset<NamedTarget> {
     this.#refreshed = refreshed;
     this.#reads = reads;
   }
+  override async definition(): Promise<string> {
+    return this.name;
+  }
   override async reads(): Promise<Reads<NamedTarget>> {
     return this.#reads();
   }
@@ -4449,21 +4470,24 @@ test('a dataset that cannot tell what it reads is asked again once no other one 
   let asked = 0;
   const base = new Told('base', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: [],
   }));
   const middle = new Told('middle', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: [base],
   }));
   const top = new Told('top', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: [middle],
   }));
   // As a view over a column that the refresh of middle makes.
   const last = new Told('last', refreshed, () => {
     asked += 1;
     return refreshed.includes('middle')
-      ? { kind: 'known', datasets: [top] }
+      ? { kind: 'known', names: [], datasets: [top] }
       : { kind: 'unknown' };
   });
 
@@ -4494,10 +4518,12 @@ test('datasets that never can tell what they read are asked again once each, aft
   );
   const ready = new Told('ready', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: [],
   }));
   const last = new Told('last', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: never,
   }));
 
@@ -4515,8 +4541,9 @@ test('datasets that never can tell what they read are asked again once each, aft
     ...never.map(({ name }) => name),
     'last',
   ]);
-  // Twice in each refresh: at its start, and before its own refresh.
-  assert.equal(questions, refreshes * 10);
+  // In each refresh: at its start, once nothing else is ready, and, but for the
+  // first one, which no refresh follows then, at its own turn.
+  assert.equal(questions, refreshes * 14);
 });
 
 // Numbers below a bound, the same ones for the same seed: a linear congruential
@@ -4571,6 +4598,7 @@ async function refreshesAfterReads(
         return maker === undefined
           ? {
               kind: 'known',
+              names: [],
               datasets: [...real, ...(wrongly.get(name) ?? [])],
             }
           : { kind: 'missing', maker };
@@ -4649,7 +4677,7 @@ void test.each(
         Array.from({ length: 40 }, (_, index) =>
           told(`never-${index}`, () => ({ kind: 'unknown' })),
         ),
-      [79, 79],
+      [117, 117],
     ],
     // The 20 readers are asked only in the first order.
     [
@@ -4661,11 +4689,12 @@ void test.each(
             never,
             told(`reader-${index}`, () => ({
               kind: 'known',
+              names: [],
               datasets: [never],
             })),
           ];
         }).flat(),
-      [59, 39],
+      [77, 57],
     ],
     [
       'of which one cannot tell and the others read each the next one',
@@ -4674,7 +4703,11 @@ void test.each(
         for (let index = 0; index < 39; index += 1) {
           const datasets = chain.slice(0, 1);
           chain.unshift(
-            told(`link-${index}`, () => ({ kind: 'known', datasets })),
+            told(`link-${index}`, () => ({
+              kind: 'known',
+              names: [],
+              datasets,
+            })),
           );
         }
         return [told('never', () => ({ kind: 'unknown' })), ...chain];
@@ -4744,9 +4777,12 @@ class Noted extends DerivedDataset<NamedTarget> {
       const datasets = reads();
       return datasets === undefined
         ? { kind: 'unknown' }
-        : { kind: 'known', datasets };
+        : { kind: 'known', names: [], datasets };
     };
     this.#outcomes = [...outcomes];
+  }
+  override async definition(): Promise<string> {
+    return this.name;
   }
   override async reads(): Promise<Reads<NamedTarget>> {
     return this.#reads();
@@ -5264,8 +5300,11 @@ test('a refresh for a commit passes over a dataset that failed, and skips the on
     readonly name = 'refused';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -5283,6 +5322,7 @@ test('a refresh for a commit passes over a dataset that failed, and skips the on
   });
   const beside = new Told('beside', refreshed, () => ({
     kind: 'known',
+    names: [],
     datasets: [],
   }));
   // Two commits, each held until the refresh that it asked for reached the
@@ -5348,8 +5388,11 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
     readonly name = 'refused';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -5368,8 +5411,11 @@ test('under a watch, a dataset that keeps failing is tried again by the refresh 
     readonly name = 'after';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -5446,8 +5492,11 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
     readonly name = 'refused';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -5462,8 +5511,11 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
     readonly name = 'after';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -5515,8 +5567,11 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
     readonly name = 'misclassifying';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -6115,8 +6170,11 @@ test('a watch keeps trying a dataset whose store is away for more than 5 tries, 
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
     passes = 0;
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -6195,8 +6253,11 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     readonly name = 'dropped';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -6218,8 +6279,11 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     readonly name = 'long';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {
@@ -6270,8 +6334,11 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
     readonly name = 'held';
     readonly into = new DrainingDestination();
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<NamedTarget>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {

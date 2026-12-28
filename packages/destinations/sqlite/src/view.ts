@@ -7,12 +7,16 @@ import {
   type PipelineClock,
   type Reads,
   type RefreshTrigger,
+  knownReads,
   refreshView,
+  syncHistoryRelations,
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { type SQLiteDestination, sameFile } from './sqlite-destination.ts';
+import { identifiers } from './sqlite-identifiers.ts';
+import { recordedRelations } from './sqlite-lineage.ts';
 import { directReads, standIn } from './sqlite-reads.ts';
 import { recordSkipped } from './sqlite-skipped.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -71,6 +75,8 @@ export class View extends DerivedDataset<SQLiteTable> {
   // SQLite tells which relations the SQL names, with a stand-in for each one
   // that a dataset of among makes in this file. A View declares its columns,
   // so it need not be there; each other relation has its columns in the file.
+  // The names need one more question, with a stand-in for each dataset that the
+  // file recorded too, so they do not depend on what the pipeline declares.
   override async reads({
     among,
   }: {
@@ -97,15 +103,34 @@ export class View extends DerivedDataset<SQLiteTable> {
               ? Object.keys(dataset.#view.columns)
               : stored.all(name).map((row) => String(row.name)),
           );
-      const read = new Set(
+      const recorded = recordedRelations(database).filter(
+        (name) => !makers.has(name.toLowerCase()),
+      );
+      const ends = new Set([
+        ...makers.keys(),
+        ...Object.keys(syncHistoryRelations),
+      ]);
+      const readUpToEnds = () =>
         directReads(database, {
           query: this.#view.query,
-          made: (name) => makers.has(name.toLowerCase()),
-        }).map((name) => makers.get(name.toLowerCase())),
-      );
+          made: (name) => ends.has(name.toLowerCase()),
+        });
+      const relations = readUpToEnds();
+      for (const name of recorded) {
+        standIn(database, name, () =>
+          stored.all(name).map((row) => String(row.name)),
+        );
+        ends.add(name.toLowerCase());
+      }
       return {
-        kind: 'known',
-        datasets: here.filter((dataset) => read.has(dataset)),
+        ...knownReads({
+          into: this.into,
+          inputs: [{ into: this.into, relations }],
+          among: here,
+          sameStore: sameFile,
+          key: (name) => identifiers.key(name),
+        }),
+        names: readUpToEnds(),
       };
     } catch (error) {
       const relation = missingRelation(error);
@@ -139,6 +164,10 @@ export class View extends DerivedDataset<SQLiteTable> {
       by,
       clock,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return this.#view.query;
   }
 
   override failureType(error: unknown): FailureType {

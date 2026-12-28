@@ -109,7 +109,10 @@ export abstract class Rule<
   abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
 
   // A value that changes whenever identity could change for some input, such
-  // as after a new parser, model or prompt, made from what identity reads. A
+  // as after a new parser, model or prompt, made from what identity reads, and
+  // whenever read gives another key or input of the same row, such as after
+  // another column of reads became the key: a refresh that finds it and reads
+  // the same reads no row again, and the outputs keep their lineage (ADR 0065). A
   // rule whose identity does not depend on its input is a UniformRule. It
   // only tells a refresh whether it may skip: each output is still made again
   // by the identity of its own input, so a new speech model remakes only the

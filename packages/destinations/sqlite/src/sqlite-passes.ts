@@ -3,17 +3,22 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { UnavailableError, open } from '@zukhruf/sqlite-open';
 
 import {
+  type DerivedStatusRow,
   type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
+  type TracedDerivedStatuses,
   combinedPass,
   recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
+  storedLineage,
+  tracedDerivedStatuses,
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
-import { syncHistory } from './sqlite-warehouse.ts';
+import { identifiers } from './sqlite-identifiers.ts';
+import { derivedLineage, syncHistory } from './sqlite-warehouse.ts';
 
 // The latest pass of a SQLite destination file and each stream's latest
 // outcome, with the errors of its failures in that attempt, one on each line,
@@ -76,35 +81,65 @@ export function readPassStatus(path: string): {
 
 // What the refreshes of each derived dataset of a SQLite destination file left,
 // by the name of the dataset; not complete, with no datasets, when
-// readPassStatus reads no pass.
-export function readDerivedStatus(path: string): DerivedStatuses {
+// readPassStatus reads no pass. With of, only the datasets that it names and all
+// that they read, at any depth, each with what it was made from.
+export function readDerivedStatus(path: string): DerivedStatuses;
+export function readDerivedStatus(
+  path: string,
+  options: { readonly of: readonly string[] },
+): TracedDerivedStatuses;
+export function readDerivedStatus(
+  path: string,
+  options?: { readonly of: readonly string[] },
+): DerivedStatuses | TracedDerivedStatuses {
   using data = reader(path);
-  if (data === null || syncHistory.drift(data).drift !== 'fits')
-    return recordedDerivedStatuses([]);
-  return recordedDerivedStatuses(
-    data
-      .prepare(
-        `SELECT d.*, EXISTS (SELECT 1 FROM sqlite_schema r
-          WHERE r.type IN ('table', 'view') AND lower(r.name) = lower(d.dataset)) AS relation_exists
-        FROM derived_status d ORDER BY d.dataset`,
-      )
-      .all()
-      .map((row) => ({
-        dataset: row.dataset,
-        kind: row.kind,
-        state: row.state,
-        asOf: text(row.as_of),
-        error: row.error,
-        skippedBy: row.skipped_by,
-        inputs: row.inputs,
-        computed: row.computed,
-        empty: row.empty,
-        failed: row.failed,
-        pending: row.pending,
-        rule: row.rule,
-        relationExists: row.relation_exists === 1,
-      })),
-  );
+  const query = options === undefined ? statusesAlone : statusesWithLineage;
+  const rows =
+    data === null || syncHistory.drift(data).drift !== 'fits'
+      ? []
+      : data.prepare(query).all();
+  return options === undefined
+    ? recordedDerivedStatuses(rows.map(derivedStatusRow))
+    : tracedDerivedStatuses(
+        rows.map((row) => ({
+          dataset: String(row.dataset),
+          status: row.kind === null ? null : derivedStatusRow(row),
+          lineage: storedLineage(row.reads, row.fingerprint),
+        })),
+        options.of,
+        (name) => identifiers.key(name),
+      );
+}
+
+const statusColumns = `d.kind, d.state, d.as_of, d.error, d.skipped_by, d.inputs, d.computed, d.empty, d.failed, d.pending, d.rule,
+  EXISTS (SELECT 1 FROM sqlite_schema r
+    WHERE r.type IN ('table', 'view') AND lower(r.name) = lower(d.dataset)) AS relation_exists`;
+const statusesAlone = `SELECT d.dataset, ${statusColumns} FROM derived_status d ORDER BY d.dataset`;
+// derived_status keeps the row of a name that a dataset had before it was
+// declared in another case, which the lineage does not.
+const statusesWithLineage = `SELECT coalesce(l."dataset", d.dataset) AS dataset, l."reads", l."fingerprint", ${statusColumns}
+  FROM derived_status d FULL JOIN ${derivedLineage} l ON l."dataset" = d.dataset COLLATE BINARY
+  WHERE l."dataset" IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${derivedLineage} k WHERE k."dataset" = d.dataset)
+  ORDER BY coalesce(l."dataset", d.dataset) COLLATE BINARY`;
+
+function derivedStatusRow(
+  row: Readonly<Record<string, SQLOutputValue>>,
+): DerivedStatusRow {
+  return {
+    dataset: row.dataset,
+    kind: row.kind,
+    state: row.state,
+    asOf: text(row.as_of),
+    error: row.error,
+    skippedBy: row.skipped_by,
+    inputs: row.inputs,
+    computed: row.computed,
+    empty: row.empty,
+    failed: row.failed,
+    pending: row.pending,
+    rule: row.rule,
+    relationExists: row.relation_exists === 1,
+  };
 }
 
 // A reader of the file, or null while no file is at the path.

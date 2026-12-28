@@ -105,6 +105,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     readonly among: readonly DerivedDataset<PostgresTable>[];
   }): Promise<Reads<PostgresTable>> {
     return knownReads({
+      into: this.into,
       inputs: [{ into: this.into, relations: [this.#partsTable] }],
       among,
       sameStore: sameDatabase,
@@ -128,6 +129,10 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       clock,
       signal,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return this.#declared;
   }
 
   override failureType(error: unknown): FailureType {

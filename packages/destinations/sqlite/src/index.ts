@@ -16,6 +16,8 @@ export {
 export type {
   DerivedDatasetStatus,
   DerivedStatuses,
+  DerivedLineage,
+  TracedDerivedStatuses,
   PassState,
   PassStatus,
   StreamPassStatus,

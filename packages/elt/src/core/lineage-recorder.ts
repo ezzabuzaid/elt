@@ -1,0 +1,175 @@
+import { isDeepStrictEqual } from 'node:util';
+
+import type { DerivedDataset, Reads } from './derived-dataset.ts';
+import {
+  type DerivedLineage,
+  type LineageRow,
+  type RecordedLineage,
+  lineageFingerprint,
+  notKnown,
+  withAllBelow,
+} from './derived-lineage.ts';
+import type { Target as DestinationTarget } from './target.ts';
+
+// Records what each derived dataset is made from, around its refresh (ADR
+// 0065).
+export class LineageRecorder<Target extends DestinationTarget> {
+  readonly #datasets: readonly DerivedDataset<Target>[];
+  readonly #signal: AbortSignal | undefined;
+
+  constructor({
+    datasets,
+    signal,
+  }: {
+    datasets: readonly DerivedDataset<Target>[];
+    signal: AbortSignal | undefined;
+  }) {
+    this.#datasets = datasets;
+    this.#signal = signal;
+  }
+
+  // Runs refresh, which refreshes dataset. When dataset is made from something
+  // else than its row says, the row and those of the datasets above it are not
+  // known from before the refresh until each one ended, so a process that stops
+  // in between leaves no row that is wrong. Each change regards the rows of its
+  // own transaction, since another pipeline can write them during a round.
+  async refresh(
+    dataset: DerivedDataset<Target>,
+    answer: Reads<Target>,
+    refresh: () => Promise<void>,
+  ): Promise<void> {
+    const [name] = dataset.relations;
+    if (name === undefined) {
+      await refresh();
+      return;
+    }
+    const store = dataset.into.lineage();
+    const key = (relation: string) => store.key(relation);
+    const recorded = { dataset: name, relations: dataset.relations };
+    const names = answer.kind === 'known' ? answer.names : null;
+    const [read, defined] = await Promise.allSettled([
+      store.read(this.#signal),
+      names === null ? null : dataset.definition(),
+    ]);
+    if (read.status === 'rejected') throw read.reason;
+    // The refresh meets the error of a definition too, and records it.
+    const definition = defined.status === 'fulfilled' ? defined.value : null;
+    const declared = this.#datasets
+      .filter(({ into }) => into === dataset.into)
+      .flatMap(({ relations }) =>
+        relations.slice(0, 1).map((first) => ({ dataset: first, relations })),
+      );
+    const made = (now: readonly LineageRow[]): RecordedLineage => ({
+      ...recorded,
+      ...(names === null
+        ? notKnown
+        : lineage({ name, names, definition, declared, rows: now, key })),
+    });
+    const before = made(read.value);
+    if (read.value.some((row) => isDeepStrictEqual(row, before))) {
+      await refresh();
+      return;
+    }
+    await store.change(
+      (now) => [{ ...recorded, ...notKnown }, ...outdated(recorded, now, key)],
+      this.#signal,
+    );
+    await refresh();
+    if (this.#signal?.aborted === true) return;
+    await store.change((now) => {
+      const after = made(now);
+      // A dataset below that changed during the refresh: nothing tells which of
+      // its rows the refresh read.
+      return [
+        after.reads === null || after.fingerprint === before.fingerprint
+          ? after
+          : { ...after, fingerprint: null },
+      ];
+    }, this.#signal);
+  }
+}
+
+const byKey = (
+  rows: readonly LineageRow[],
+  key: (name: string) => string,
+): ReadonlyMap<string, LineageRow> =>
+  new Map(rows.map((row) => [key(row.dataset), row]));
+
+// The rows of the other datasets that read the one that made makes, at any
+// depth, with no fingerprint: also of one that read its relation while that was
+// a table of the host.
+function outdated(
+  made: { readonly dataset: string; readonly relations: readonly string[] },
+  rows: readonly LineageRow[],
+  key: (name: string) => string,
+): RecordedLineage[] {
+  const own = new Set(made.relations.map(key));
+  const known = new Map<string, DerivedLineage>([
+    ...byKey(rows, key),
+    ...own.values().map((relation) => [relation, notKnown] as const),
+  ]);
+  return rows.flatMap((row) =>
+    row.reads === null ||
+    key(row.dataset) === key(made.dataset) ||
+    withAllBelow(known, row.reads, key).isDisjointFrom(own)
+      ? []
+      : [{ ...row, fingerprint: null }],
+  );
+}
+
+// What the dataset called name is made from, as rows have what is below it. Its
+// fingerprint is null while one below it is, while the dataset reads itself
+// through others, and while a name can be a relation of a dataset of which the
+// store cannot tell what it makes.
+function lineage({
+  name,
+  names,
+  definition,
+  declared,
+  rows,
+  key,
+}: {
+  readonly name: string;
+  readonly names: readonly string[];
+  readonly definition: string | null;
+  readonly declared: readonly Pick<RecordedLineage, 'dataset' | 'relations'>[];
+  readonly rows: readonly LineageRow[];
+  readonly key: (name: string) => string;
+}): DerivedLineage {
+  const makers = new Map(
+    [...rows, ...declared].flatMap(({ dataset, relations }) =>
+      [dataset, ...(relations ?? [])].map(
+        (relation) => [key(relation), dataset] as const,
+      ),
+    ),
+  );
+  const below = new Map(
+    names
+      .map((relation) => makers.get(key(relation)) ?? relation)
+      .map((read) => [key(read), read] as const)
+      .toSorted(([one], [other]) => (one < other ? -1 : 1)),
+  );
+  const reads = [...below.values()];
+  const known = byKey(rows, key);
+  const told = new Set(declared.map(({ dataset }) => key(dataset)));
+  const hidden = rows.some(
+    ({ dataset, relations }) => relations === null && !told.has(key(dataset)),
+  );
+  const hashed = below
+    .keys()
+    .map((read) =>
+      makers.has(read)
+        ? { name: read, fingerprint: known.get(read)?.fingerprint ?? null }
+        : { name: read },
+    )
+    .toArray();
+  return {
+    reads,
+    fingerprint:
+      definition === null ||
+      withAllBelow(known, reads, key).has(key(name)) ||
+      (hidden && hashed.some((read) => !('fingerprint' in read)))
+        ? null
+        : lineageFingerprint(definition, hashed),
+  };
+}
