@@ -51,6 +51,7 @@ export {
   type DerivedLineage,
   type LineageRow,
   LineageStore,
+  type OpenLineage,
   type RecordedLineage,
   lineageRow,
   storedLineage,

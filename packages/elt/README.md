@@ -2868,13 +2868,19 @@ type LineageRow =
     };
 // The derived_lineage of one store, which a destination package implements.
 abstract class LineageStore {
-  abstract read(signal: AbortSignal | undefined): Promise<LineageRow[]>;
+  // Rejects with SchemaDriftError while the store does not hold the warehouse declaration.
+  abstract open(signal: AbortSignal | undefined): Promise<OpenLineage>;
+  abstract key(name: string): string;
+}
+// The refreshes that follow each other share one, and the pipeline disposes it.
+interface OpenLineage extends AsyncDisposable {
+  // The rows as the store has them now.
+  read(signal: AbortSignal | undefined): Promise<LineageRow[]>;
   // In one transaction, which no other change can enter.
-  abstract change(
+  change(
     next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
     signal: AbortSignal | undefined,
   ): Promise<void>;
-  abstract key(name: string): string;
 }
 function lineageRow(
   // With dataset, kind, relations, reads and fingerprint.

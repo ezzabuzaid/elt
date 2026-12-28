@@ -89,13 +89,17 @@ const closeLimit = 5;
 export class PostgresSession implements AsyncDisposable {
   readonly sql: postgres.Sql;
 
-  // cancelTimeout: the seconds that a canceled statement waits for its answer
-  // before its connection closes: cancel_timeout of postgres.js, which is 5
-  // unless set.
+  // Of postgres.js, in seconds: cancel_timeout is how long a canceled statement
+  // waits for its answer before its connection closes, 5 unless set, and
+  // idle_timeout how long the connection stays open with no statement, with no
+  // end unless set.
   constructor(
     url: string,
     applicationName: string,
-    options?: { readonly cancelTimeout: number },
+    options?: {
+      readonly cancel_timeout?: number;
+      readonly idle_timeout?: number;
+    },
   ) {
     this.sql = postgres(url, {
       max: 1,
@@ -103,9 +107,7 @@ export class PostgresSession implements AsyncDisposable {
       // which silently drops a session's TEMP stages and session locks.
       max_lifetime: null,
       query_timeout: statementLimit(url),
-      ...(options === undefined
-        ? {}
-        : { cancel_timeout: options.cancelTimeout }),
+      ...options,
       onnotice: () => {},
       connection: { application_name: applicationName },
     });

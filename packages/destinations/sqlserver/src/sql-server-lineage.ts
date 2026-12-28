@@ -8,6 +8,7 @@ import {
 import {
   type LineageRow,
   LineageStore,
+  type OpenLineage,
   type RecordedLineage,
   lineageRow,
 } from '@eltjs/elt';
@@ -76,7 +77,7 @@ export async function recordedRelations(
   }
 }
 
-// The derived_lineage of a database, on a data source of its own for each call.
+// The derived_lineage of a database.
 export class SqlServerLineage extends LineageStore {
   readonly #connect: () => MssqlDataSource;
 
@@ -86,18 +87,38 @@ export class SqlServerLineage extends LineageStore {
     Object.freeze(this);
   }
 
-  override async read(signal: AbortSignal | undefined): Promise<LineageRow[]> {
-    await using dataSource = this.#connect();
+  override async open(): Promise<OpenLineage> {
+    await using opening = new AsyncDisposableStack();
+    const dataSource = opening.use(this.#connect());
     await warehouse.check(dataSource);
-    return await lineageRows(tables, dataSource, signal);
+    return new OpenSqlServerLineage(dataSource, opening.move());
   }
 
-  override async change(
+  override key(name: string): string {
+    return identifiers.key(name);
+  }
+}
+
+// On one data source, whose pool logs in again when its connection ended while
+// a dataset refreshed.
+class OpenSqlServerLineage implements OpenLineage {
+  readonly #dataSource: MssqlDataSource;
+  readonly #opened: AsyncDisposable;
+
+  constructor(dataSource: MssqlDataSource, opened: AsyncDisposable) {
+    this.#dataSource = dataSource;
+    this.#opened = opened;
+  }
+
+  async read(signal: AbortSignal | undefined): Promise<LineageRow[]> {
+    return await lineageRows(tables, this.#dataSource, signal);
+  }
+
+  async change(
     next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    await using dataSource = this.#connect();
-    await dataSource.transaction(async (transaction) => {
+    await this.#dataSource.transaction(async (transaction) => {
       await takeLock(transaction, derivedLineage);
       await transaction.query(
         `DELETE l FROM ${derivedLineage} AS l JOIN OPENJSON(@rows) WITH ([dataset] nvarchar(300)) AS r ON r.[dataset] = l.[dataset];
@@ -114,7 +135,7 @@ export class SqlServerLineage extends LineageStore {
     });
   }
 
-  override key(name: string): string {
-    return identifiers.key(name);
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.#opened[Symbol.asyncDispose]();
   }
 }

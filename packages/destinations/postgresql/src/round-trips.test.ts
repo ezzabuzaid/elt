@@ -29,6 +29,7 @@ import {
   ComputedDataset,
   PostgresDestination,
   PostgresSyncHistory,
+  View,
 } from './index.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
@@ -122,6 +123,15 @@ class Wire implements AsyncDisposable {
   runs(): string[][] {
     return this.#connections.map((sent) =>
       sent.flatMap((message) => (message.type === 'B' ? [message.text] : [])),
+    );
+  }
+
+  // The texts of all that each connection ran, with each simple Query.
+  statements(): string[][] {
+    return this.#connections.map((sent) =>
+      sent.flatMap((message) =>
+        message.type === 'B' || message.type === 'Q' ? [message.text] : [],
+      ),
     );
   }
 
@@ -288,7 +298,12 @@ class Notes extends Source {
 
 // A run of one incremental copy of the notes, whose destination connects
 // through the wire; the sync history connects to the server directly.
-async function loadThrough(wire: Wire, direct: string, ids: string[]) {
+async function loadThrough(
+  wire: Wire,
+  direct: string,
+  ids: string[],
+  derived: readonly View[] = [],
+) {
   const destination = new PostgresDestination({ url: wire.url });
   await new Pipeline({
     clock: globalThis,
@@ -307,6 +322,7 @@ async function loadThrough(wire: Wire, direct: string, ids: string[]) {
         ],
       }),
     ],
+    derived,
     admission: new SemaphoreSlim(1),
   }).run();
 }
@@ -530,6 +546,48 @@ class RefLengths extends UniformRule<string, typeof lengths, readonly ['ref']> {
     }));
   }
 }
+
+test('a dataset more in a run in which nothing changed costs three sessions, one for each of its two refreshes and one for its question, and one statement for each refresh in a session that the lineage of the datasets shares', async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  const into = new PostgresDestination({ url: wire.url });
+  const views = ['one', 'two', 'three', 'four'].map(
+    (name) =>
+      new View({
+        into,
+        name,
+        description: 'Some notes.',
+        columns: { id: 'Note id.' },
+        sql: 'SELECT id FROM marts.notes',
+      }),
+  );
+  const run = async (derived: readonly View[]) => {
+    const before = wire.statements().length;
+    await loadThrough(wire, database.connectionString, ['a'], derived);
+    const sessions = wire.statements().slice(before);
+    // A question of a view reads the lineage once too, in a session of its own.
+    const lineage = sessions.flatMap((texts) => {
+      const reads = texts.filter((text) => text.includes('FULL JOIN')).length;
+      return reads > 1 ? [{ reads, beside: texts.length - reads }] : [];
+    });
+    return {
+      others: sessions.length - lineage.length,
+      reads: lineage.reduce((sum, { reads }) => sum + reads, 0),
+      beside: [...new Set(lineage.map(({ beside }) => beside))],
+    };
+  };
+  await run(views);
+
+  const two = await run(views.slice(0, 2));
+  const four = await run(views);
+
+  assert.equal(two.reads, 2 * 2);
+  assert.deepEqual(four, {
+    others: two.others + 2 * 3,
+    reads: 2 * 4,
+    beside: two.beside,
+  });
+});
 
 test('a refresh selects only the columns that the rule reads from each input, and none from an input that has none of them', async () => {
   await using database = await databases.database();

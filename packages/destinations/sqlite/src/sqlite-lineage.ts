@@ -1,11 +1,13 @@
+import { type BigIntStats, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { open } from '@zukhruf/sqlite-open';
+import { UnavailableError, open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
   type LineageRow,
   LineageStore,
+  type OpenLineage,
   type RecordedLineage,
   lineageRow,
 } from '@eltjs/elt';
@@ -47,7 +49,7 @@ export function recordedRelations(database: DatabaseSync): string[] {
   );
 }
 
-// The derived_lineage of a file, on a connection of its own for each call.
+// The derived_lineage of a file.
 export class SQLiteLineage extends LineageStore {
   readonly #path: string;
 
@@ -57,16 +59,71 @@ export class SQLiteLineage extends LineageStore {
     Object.freeze(this);
   }
 
-  override async read(): Promise<LineageRow[]> {
-    using database = open(this.#path, { timeout: busyTimeout });
-    warehouse.check(database);
-    return lineageRows(database);
+  override async open(): Promise<OpenLineage> {
+    return new OpenSQLiteLineage(this.#path);
   }
 
-  override async change(
+  override key(name: string): string {
+    return identifiers.key(name);
+  }
+}
+
+interface OpenFile {
+  readonly database: DatabaseSync;
+  readonly file: BigIntStats | undefined;
+}
+
+// As bigint, since an inode can be more than a number holds exactly.
+function fileAt(path: string): BigIntStats | undefined {
+  try {
+    return statSync(path, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    throw UnavailableError.from(path, error) ?? error;
+  }
+}
+
+function openChecked(path: string): OpenFile {
+  // Before the open, so a file that comes to the path between the two is
+  // opened again, and never taken for the one that is open.
+  const file = fileAt(path);
+  using opening = new DisposableStack();
+  const database = opening.use(open(path, { timeout: busyTimeout }));
+  warehouse.check(database);
+  opening.move();
+  return { database, file };
+}
+
+// On one connection, which holds no lock between two calls.
+class OpenSQLiteLineage implements OpenLineage {
+  readonly #path: string;
+  #open: OpenFile;
+
+  constructor(path: string) {
+    this.#path = path;
+    this.#open = openChecked(path);
+  }
+
+  // The connection to the file that is at the path now. SQLite goes on with a
+  // file that another process deleted, and its own test for that
+  // (SQLITE_FCNTL_HAS_MOVED) is not in node:sqlite.
+  #current(): DatabaseSync {
+    const { database, file } = this.#open;
+    const now = fileAt(this.#path);
+    if (now !== undefined && now.dev === file?.dev && now.ino === file.ino)
+      return database;
+    this.#open = openChecked(this.#path);
+    database.close();
+    return this.#open.database;
+  }
+
+  async read(): Promise<LineageRow[]> {
+    return lineageRows(this.#current());
+  }
+
+  async change(
     next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
   ): Promise<void> {
-    using database = open(this.#path, { timeout: busyTimeout });
+    const database = this.#current();
     transaction(
       database,
       () => {
@@ -87,7 +144,7 @@ export class SQLiteLineage extends LineageStore {
     );
   }
 
-  override key(name: string): string {
-    return identifiers.key(name);
+  async [Symbol.asyncDispose](): Promise<void> {
+    this.#open.database.close();
   }
 }

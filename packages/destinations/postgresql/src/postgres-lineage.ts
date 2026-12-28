@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import {
   type LineageRow,
   LineageStore,
+  type OpenLineage,
   type RecordedLineage,
   lineageRow,
 } from '@eltjs/elt';
@@ -56,7 +57,7 @@ export async function recordedRelations(
   }
 }
 
-// The derived_lineage of a database, in a session of its own for each call.
+// The derived_lineage of a database.
 export class PostgresLineage extends LineageStore {
   readonly #url: string;
 
@@ -66,18 +67,46 @@ export class PostgresLineage extends LineageStore {
     Object.freeze(this);
   }
 
-  override async read(signal: AbortSignal | undefined): Promise<LineageRow[]> {
-    await using session = new PostgresSession(this.#url, 'elt-derived');
-    await warehouse.check(postgresSession(session.sql), { signal });
-    return await lineageRows(new Stopping(session.sql, signal));
+  override async open(signal: AbortSignal | undefined): Promise<OpenLineage> {
+    await using opening = new AsyncDisposableStack();
+    const { sql } = new PostgresSession(this.#url, 'elt-derived', {
+      idle_timeout: idleLimit,
+    });
+    // Each call ended by then, so the close waits for nothing: over a silent
+    // link a wait would add to what the session of a stopped refresh takes.
+    opening.defer(() => sql.end({ timeout: 0 }));
+    await warehouse.check(postgresSession(sql), { signal });
+    return new OpenPostgresLineage(sql, opening.move());
   }
 
-  override async change(
+  override key(name: string): string {
+    return identifiers.key(name);
+  }
+}
+
+// The seconds that the session stays open while a dataset refreshes. The next
+// call opens it again, so a network that drops a session which was idle for
+// minutes does not fail that call.
+const idleLimit = 60;
+
+class OpenPostgresLineage implements OpenLineage {
+  readonly #sql: postgres.Sql;
+  readonly #opened: AsyncDisposable;
+
+  constructor(sql: postgres.Sql, opened: AsyncDisposable) {
+    this.#sql = sql;
+    this.#opened = opened;
+  }
+
+  async read(signal: AbortSignal | undefined): Promise<LineageRow[]> {
+    return await lineageRows(new Stopping(this.#sql, signal));
+  }
+
+  async change(
     next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    await using session = new PostgresSession(this.#url, 'elt-derived');
-    await session.sql.begin(async (transaction) => {
+    await this.#sql.begin(async (transaction) => {
       const sql = new Stopping(transaction, signal);
       await sql.unsafe(
         `LOCK TABLE ${derivedLineage} IN SHARE ROW EXCLUSIVE MODE`,
@@ -92,7 +121,7 @@ export class PostgresLineage extends LineageStore {
     });
   }
 
-  override key(name: string): string {
-    return identifiers.key(name);
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.#opened[Symbol.asyncDispose]();
   }
 }

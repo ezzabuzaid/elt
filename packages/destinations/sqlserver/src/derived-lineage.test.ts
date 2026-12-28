@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { connect, createServer } from 'node:net';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -273,6 +275,52 @@ test(
 
     shout.version = 'shout-2';
     await assert.rejects(run(derived), /the lineage was written/);
+  },
+);
+
+test(
+  'a dataset more in a run in which nothing changed costs three data sources: one for each of its two refreshes and one for its question',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    let sessions = 0;
+    await using proxy = createServer((client) => {
+      sessions += 1;
+      const upstream = connect(login.port ?? 1433, login.server);
+      client.pipe(upstream).pipe(client);
+      client.on('error', () => {
+        upstream.destroy();
+      });
+      upstream.on('error', () => {
+        client.destroy();
+      });
+    }).listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address === null || typeof address === 'string')
+      throw new Error('The proxy has no port');
+    const { view, run } = notes({
+      ...login,
+      server: address.address,
+      port: address.port,
+    });
+    const views = ['one', 'two', 'three', 'four'].map((name) =>
+      view(name, 'SELECT id FROM marts.notes'),
+    );
+    await run(views);
+
+    sessions = 0;
+    await run(views.slice(0, 2));
+    const two = sessions;
+    sessions = 0;
+    await run(views);
+
+    // mssql logs in twice for each data source: once to try the login, and once
+    // for its pool. Two rounds that follow each other at once share the data
+    // source of the lineage, so one run can have one more than the other.
+    const more = (sessions - two) / 2;
+    assert.ok(Math.abs(more - 2 * 3) <= 1, `${more} data sources more`);
   },
 );
 

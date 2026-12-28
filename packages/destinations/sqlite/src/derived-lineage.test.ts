@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
+import { TestClock } from '@zukhruf/testing/clock';
 
 import {
   CompositeDataset,
@@ -31,6 +33,7 @@ import {
   View,
   readDerivedStatus,
 } from './index.ts';
+import { SQLiteLineage } from './sqlite-lineage.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -291,6 +294,154 @@ test('a run in which no dataset is made from anything else writes no lineage', a
   shout.version = 'shout-2';
   await assert.rejects(run(derived), /the lineage was written/);
 });
+
+test('a run in which nothing changed opens the lineage of its file at most once for each of its two rounds, and not for each of its four datasets', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, run } = notes(scratch.path);
+  let opened = 0;
+  class Counted extends SQLiteLineage {
+    override async open() {
+      opened += 1;
+      return await super.open();
+    }
+  }
+  const into = new (class extends SQLiteDestination {
+    override lineage(): Counted {
+      return new Counted(path);
+    }
+  })({ path });
+  const views = ['one', 'two', 'three', 'four'].map(
+    (name) =>
+      new View({
+        into,
+        name,
+        description: 'Some notes.',
+        columns: { id: 'Note id.' },
+        sql: 'SELECT id FROM notes',
+      }),
+  );
+  await run(views);
+
+  opened = 0;
+  await run(views);
+
+  assert.ok(opened >= 1, 'opened no lineage');
+  assert.ok(opened <= 2, `opened ${opened} times`);
+});
+
+test('a file that another pipeline deletes and makes again in a call of the rule of the dataset below gives the dataset above it the fingerprint of the rule that made its rows, or none', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  class Said extends Shout {
+    override async compute(inputs: readonly string[]) {
+      return inputs.map((id) => ({ value: { loud: `${this.version} ${id}` } }));
+    }
+  }
+  const said = (version: string) => Object.assign(new Said(), { version });
+  const recorded = (path: string) => {
+    using database = open(path);
+    const row = database.prepare('SELECT loud FROM said').get();
+    return {
+      rule: String(row?.loud).split(' ')[0],
+      fingerprint: traced(path, 'said').fingerprints.said,
+    };
+  };
+  let swaps = 0;
+
+  for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+    const folder = join(scratch.path, String(at));
+    await mkdir(folder);
+    const { path, table, computed, run } = notes(folder);
+    const made: ReturnType<typeof recorded>[] = [];
+    let asked = 0;
+    class Swapping extends Shout {
+      override async madeBy() {
+        asked += 1;
+        if (made.length === 1 && asked === at) {
+          for (const suffix of ['', '-wal', '-shm'])
+            await rm(`${path}${suffix}`, { force: true });
+          const other = notes(folder);
+          await other.run([
+            other.computed('shouted', other.table, new Shout()),
+            other.computed('said', other.table, said('said-2')),
+          ]);
+          made.push(recorded(path));
+          swaps += 1;
+        }
+        return this.version;
+      }
+    }
+    const derived = [
+      computed('shouted', table, new Swapping()),
+      computed('said', table, said('said-1')),
+    ];
+    await run(derived);
+    made.push(recorded(path));
+
+    asked = 0;
+    await run(derived);
+    calls = asked;
+
+    const { rule, fingerprint } = recorded(path);
+    assert.ok(
+      fingerprint === null ||
+        made.some(
+          (one) => one.rule === rule && one.fingerprint === fingerprint,
+        ),
+      `swapped at call ${at}: the rows of ${String(rule)} have ${String(fingerprint)}`,
+    );
+  }
+
+  assert.ok(swaps >= 1, 'the file was never made again');
+});
+
+void test.each(['open', 'read'] as const, (refused) =>
+  test(`a run whose store refuses to ${refused} the lineage ends after each call of a rule that it started`, async (t) => {
+    await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+    const { path, table, computed, run } = notes(scratch.path);
+    const refusal = Promise.withResolvers();
+    const refuse = async () => {
+      refusal.resolve(undefined);
+      throw new Error('the store is away');
+    };
+    class Refusing extends SQLiteLineage {
+      override async open() {
+        if (refused === 'open') return await refuse();
+        const lineage = await super.open();
+        return {
+          read: refuse,
+          change: refuse,
+          [Symbol.asyncDispose]: () => lineage[Symbol.asyncDispose](),
+        };
+      }
+    }
+    const into = new (class extends SQLiteDestination {
+      override lineage(): Refusing {
+        return new Refusing(path);
+      }
+    })({ path });
+    const answer = Promise.withResolvers<string>();
+    class Slow extends Shout {
+      override async madeBy() {
+        return await answer.promise;
+      }
+    }
+    await using clock = new TestClock(t, 0);
+    let ended = false;
+
+    const running = run([computed('shouted', table, new Slow(), into)]).finally(
+      () => {
+        ended = true;
+      },
+    );
+    const rejected = assert.rejects(running, /the store is away/);
+    await refusal.promise;
+    await clock.tick(0);
+
+    assert.equal(ended, false);
+    answer.resolve('shout-1');
+    await rejected;
+  }),
+);
 
 test('a dataset that cannot tell what it reads has null for its reads and its fingerprint, and each one above it a null fingerprint, so neither is complete, and the pipeline refreshes both', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-lineage-');

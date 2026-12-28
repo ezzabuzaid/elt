@@ -31,19 +31,28 @@ export type LineageRow = RecordedLineage | FormerDataset;
 // The derived_lineage of one store, which the pipeline writes and no kind of
 // dataset does.
 export abstract class LineageStore {
-  // One row for each dataset that derived_lineage or derived_status knows.
-  abstract read(signal: AbortSignal | undefined): Promise<LineageRow[]>;
-
-  // Replaces the rows that next gives of the rows that the store has now, in one
-  // transaction that no other change of them can enter.
-  abstract change(
-    next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
-    signal: AbortSignal | undefined,
-  ): Promise<void>;
+  // Rejects with SchemaDriftError while the store does not hold the warehouse
+  // declaration. A read does not check it again (ADR 0065).
+  abstract open(signal: AbortSignal | undefined): Promise<OpenLineage>;
 
   // The form that two names share when the store takes them for one, as
   // Identifiers.key gives it.
   abstract key(name: string): string;
+}
+
+// The derived_lineage of a store that is open for the refreshes that follow each
+// other.
+export interface OpenLineage extends AsyncDisposable {
+  // One row for each dataset that derived_lineage or derived_status knows, as
+  // the store has them now.
+  read(signal: AbortSignal | undefined): Promise<LineageRow[]>;
+
+  // Replaces the rows that next gives of the rows that the store has now, in one
+  // transaction that no other change of them can enter.
+  change(
+    next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
+    signal: AbortSignal | undefined,
+  ): Promise<void>;
 }
 
 // The row of a dataset that a store read from derived_lineage, joined with the

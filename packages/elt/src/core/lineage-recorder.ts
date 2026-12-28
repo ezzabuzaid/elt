@@ -4,6 +4,7 @@ import type { DerivedDataset, Reads } from './derived-dataset.ts';
 import {
   type DerivedLineage,
   type LineageRow,
+  type OpenLineage,
   type RecordedLineage,
   lineageFingerprint,
   notKnown,
@@ -12,8 +13,16 @@ import {
 import type { Target as DestinationTarget } from './target.ts';
 
 // Records what each derived dataset is made from, around its refresh (ADR
-// 0065).
-export class LineageRecorder<Target extends DestinationTarget> {
+// 0065). It keeps each store open until it is disposed, and never the rows of
+// one, since another pipeline can write them between two refreshes.
+export class LineageRecorder<
+  Target extends DestinationTarget,
+> implements AsyncDisposable {
+  readonly #openByTarget = new Map<
+    DerivedDataset<Target>['into'],
+    OpenLineage
+  >();
+  readonly #opened = new AsyncDisposableStack();
   readonly #datasets: readonly DerivedDataset<Target>[];
   readonly #signal: AbortSignal | undefined;
 
@@ -43,15 +52,27 @@ export class LineageRecorder<Target extends DestinationTarget> {
       await refresh();
       return;
     }
+    const names = answer.kind === 'known' ? answer.names : null;
     const store = dataset.into.lineage();
     const key = (relation: string) => store.key(relation);
     const recorded = { dataset: name, relations: dataset.relations };
-    const names = answer.kind === 'known' ? answer.names : null;
-    const [read, defined] = await Promise.allSettled([
-      store.read(this.#signal),
+    const defining = Promise.allSettled([
       names === null ? null : dataset.definition(),
     ]);
-    if (read.status === 'rejected') throw read.reason;
+    let open = this.#openByTarget.get(dataset.into);
+    let rows: LineageRow[];
+    try {
+      if (open === undefined) {
+        open = this.#opened.use(await store.open(this.#signal));
+        this.#openByTarget.set(dataset.into, open);
+      }
+      rows = await open.read(this.#signal);
+    } catch (error) {
+      // A host can dispose what its rule uses as soon as the run ends.
+      await defining;
+      throw error;
+    }
+    const [defined] = await defining;
     // The refresh meets the error of a definition too, and records it.
     const definition = defined.status === 'fulfilled' ? defined.value : null;
     const declared = this.#datasets
@@ -65,18 +86,18 @@ export class LineageRecorder<Target extends DestinationTarget> {
         ? notKnown
         : lineage({ name, names, definition, declared, rows: now, key })),
     });
-    const before = made(read.value);
-    if (read.value.some((row) => isDeepStrictEqual(row, before))) {
+    const before = made(rows);
+    if (rows.some((row) => isDeepStrictEqual(row, before))) {
       await refresh();
       return;
     }
-    await store.change(
+    await open.change(
       (now) => [{ ...recorded, ...notKnown }, ...outdated(recorded, now, key)],
       this.#signal,
     );
     await refresh();
     if (this.#signal?.aborted === true) return;
-    await store.change((now) => {
+    await open.change((now) => {
       const after = made(now);
       // A dataset below that changed during the refresh: nothing tells which of
       // its rows the refresh read.
@@ -86,6 +107,10 @@ export class LineageRecorder<Target extends DestinationTarget> {
           : { ...after, fingerprint: null },
       ];
     }, this.#signal);
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.#opened.disposeAsync();
   }
 }
 

@@ -36,7 +36,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     signal: AbortSignal,
   ): Promise<PostgresSession> {
     const session = new PostgresSession(this.#url, 'elt-files', {
-      cancelTimeout: 1,
+      cancel_timeout: 1,
     });
     using _closed = addAbortListener(
       signal,

@@ -87,7 +87,6 @@ export class DerivedRefreshes<
   readonly #copies: readonly ConnectionCopy<Target>[];
   readonly #clock: PipelineClock;
   readonly #signal: AbortSignal | undefined;
-  readonly #lineage: LineageRecorder<Target>;
   readonly #retry: RetryPolicy;
   readonly #escalate: (failure: unknown) => void;
   #state: Idle | Running | Queued | Waiting | Escalated = new Idle();
@@ -154,10 +153,6 @@ export class DerivedRefreshes<
     this.#copies = copies;
     this.#clock = clock;
     this.#signal = signal;
-    this.#lineage = new LineageRecorder({
-      datasets: graph.datasets.flatMap(declaredMembers),
-      signal,
-    });
     this.#retry = retry;
     this.#escalate = escalate;
   }
@@ -227,7 +222,7 @@ export class DerivedRefreshes<
   }
 
   // Every dataset in the order of the graph, each after the ones it reads.
-  async #refresh(kind: Kind): Promise<void> {
+  async #refresh(kind: Kind, lineage: LineageRecorder<Target>): Promise<void> {
     // Every dataset that the order gave before, refreshed or not, with the
     // members of each composite in their place.
     const earlier: DerivedDataset<Target>[] = [];
@@ -263,7 +258,7 @@ export class DerivedRefreshes<
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
         try {
-          await this.#lineage.refresh(member, reads, () =>
+          await lineage.refresh(member, reads, () =>
             member.refresh({
               copies: this.#copies,
               clock: this.#clock,
@@ -419,11 +414,22 @@ export class DerivedRefreshes<
   // the first retry that is due, if any.
   async #run(done: Latch, first: Kind): Promise<void> {
     try {
-      for (let kind = first; ;) {
-        await this.#refresh(kind);
-        if (!(this.#state instanceof Queued) || this.#signal?.aborted) break;
-        kind = this.#state.kind;
-        this.#state = new Running(done);
+      // A copy can ask for one more while the lineage closes too.
+      for (
+        let kind: Kind | undefined = first;
+        kind !== undefined;
+        kind = this.#takeQueued()
+      ) {
+        await using lineage = new LineageRecorder({
+          datasets: this.#graph.datasets.flatMap(declaredMembers),
+          signal: this.#signal,
+        });
+        for (
+          let next: Kind | undefined = kind;
+          next !== undefined;
+          next = this.#takeQueued()
+        )
+          await this.#refresh(next, lineage);
       }
     } catch (error) {
       // In one step, so a caller that sees no refresh run has been told.
@@ -434,6 +440,15 @@ export class DerivedRefreshes<
       this.#changed.broadcast();
       done.open();
     }
+  }
+
+  // The kind of the refresh that a copy asked for, which runs from now on.
+  #takeQueued(): Kind | undefined {
+    if (!(this.#state instanceof Queued) || this.#signal?.aborted)
+      return undefined;
+    const { done, kind } = this.#state;
+    this.#state = new Running(done);
+    return kind;
   }
 
   // Waits for the first retry that is due, or is idle when none is, or when
