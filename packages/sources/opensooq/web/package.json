@@ -28,10 +28,10 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@types/jsdom": "28.0.3",
-    "@zukhruf/fs": "^0.8.859",
-    "@zukhruf/net": "^0.8.859",
-    "@zukhruf/process": "^0.8.859",
-    "@zukhruf/sqlite-open": "^0.8.859",
-    "@zukhruf/testing": "^0.8.859"
+    "@zukhruf/fs": "^0.8.861",
+    "@zukhruf/net": "^0.8.861",
+    "@zukhruf/process": "^0.8.861",
+    "@zukhruf/sqlite-open": "^0.8.861",
+    "@zukhruf/testing": "^0.8.861"
   }
 }
