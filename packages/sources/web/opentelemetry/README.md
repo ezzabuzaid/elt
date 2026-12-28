@@ -97,14 +97,6 @@ On 2026-11-02, context-compiler's logful crawled `https://www.anthropic.com/news
 | OpenTelemetry Go contrib | `instrumentation/<import path>/otel<name>`, such as `otelhttp`  |
 | OpenTelemetry .NET       | `OpenTelemetry.Instrumentation.<Library>`, such as `.SqlClient` |
 
-## Who uses what
-
-| Host                             | `EltInstrumentation` | `WebInstrumentation` |
-| -------------------------------- | -------------------- | -------------------- |
-| logful (context-compiler)        | yes                  | yes                  |
-| startup-credits (planned, #3618) | yes                  | yes                  |
-| the semantic-layer server        | yes                  | no                   |
-
 ## Documentation
 
 - [ADR 0001](./docs/adr/0001-the-web-crawl-has-its-own-instrumentation-and-the-pass-keeps-its-own.md): the web crawl has its own instrumentation, and the pass keeps its own.
