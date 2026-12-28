@@ -36,13 +36,13 @@
   },
   "dependencies": {
     "@eltjs/codec-parquet": "^0.12.0",
-    "@zukhruf/async": "^0.8.865",
-    "@zukhruf/fs": "^0.8.865",
+    "@zukhruf/async": "^0.8.871",
+    "@zukhruf/fs": "^0.8.871",
     "brace-expansion": "^5.1.6"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.865",
-    "@zukhruf/testing": "^0.8.865",
+    "@zukhruf/parameterized-test": "^0.8.871",
+    "@zukhruf/testing": "^0.8.871",
     "hyparquet-writer": "^0.18.12"
   }
 }
