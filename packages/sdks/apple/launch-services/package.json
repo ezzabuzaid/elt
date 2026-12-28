@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@zukhruf/process": "^0.8.863",
-    "@zukhruf/single-flight": "^0.8.863"
+    "@zukhruf/process": "^0.8.864",
+    "@zukhruf/single-flight": "^0.8.864"
   }
 }
