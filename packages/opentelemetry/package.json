@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
+    "@opentelemetry/context-async-hooks": "^3.2.0",
     "@opentelemetry/sdk-logs": "3.0.0",
     "@opentelemetry/sdk-metrics": "3.0.0",
     "@opentelemetry/sdk-trace": "3.0.0",

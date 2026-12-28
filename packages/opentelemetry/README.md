@@ -39,7 +39,7 @@ await pipeline.run();
 
 ## Traces
 
-Each span is a child of the span above it, also when two passes or two crawls run at the same time.
+Each span is a child of the span above it, also when two passes or two crawls run at the same time. The span of a pass is also the active context of its pass, so a span that another instrumentation of the host starts in the pass, such as a SQL client's, is its child. That needs a context manager with `attach`, such as the one of `NodeSDK`; with another one the API warns once, and such spans stay roots.
 
 | Span                | From → to                         | Attributes                                                                                                                                                                                                            |
 | ------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

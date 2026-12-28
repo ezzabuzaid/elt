@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
   type Attributes,
+  type ContextManagementToken,
   SeverityNumber,
   type Span,
   SpanKind,
@@ -67,7 +68,10 @@ export class EltInstrumentation extends InstrumentationBase {
   declare private instruments: Instruments;
   declare private pass: AsyncLocalStorage<PassStarted>;
   declare private listener: (message: unknown) => void;
-  readonly #passes = new Map<PassStarted, Span>();
+  readonly #passes = new Map<
+    PassStarted,
+    { readonly span: Span; readonly attached: ContextManagementToken }
+  >();
   readonly #crawls = new Map<Crawl, Span>();
   // The last request of each open crawl: its frontier now.
   readonly #frontiers = new Map<Crawl, CrawlRequested>();
@@ -114,8 +118,10 @@ export class EltInstrumentation extends InstrumentationBase {
     passChannels.start.unbindStore(this.pass);
     for (const channel of channels) channel.unsubscribe(this.listener);
     // What is open now never hears its end.
-    for (const span of [...this.#crawls.values(), ...this.#passes.values()])
-      span.end();
+    for (const span of this.#crawls.values()) span.end();
+    // No dispose of an open pass's token here: it would restore the context of
+    // disable()'s caller, not of the pass.
+    for (const { span } of this.#passes.values()) span.end();
     this.#crawls.clear();
     this.#frontiers.clear();
     this.#passes.clear();
@@ -142,7 +148,8 @@ export class EltInstrumentation extends InstrumentationBase {
       { attributes },
       context.active(),
     );
-    this.#passes.set(message, span);
+    const attached = context.attach(trace.setSpan(context.active(), span));
+    this.#passes.set(message, { span, attached });
     this.#log(
       'INFO',
       `Connection ${message.connection.name} began a pass`,
@@ -167,8 +174,10 @@ export class EltInstrumentation extends InstrumentationBase {
   #passFinished(message: PassFinished) {
     const started = this.pass.getStore();
     if (started === undefined) return;
-    const span = this.#passes.get(started);
+    const pass = this.#passes.get(started);
     this.#passes.delete(started);
+    pass?.attached.dispose();
+    const span = pass?.span;
     this.#log(
       'INFO',
       `Connection ${message.connection.name} ended its pass`,
@@ -191,8 +200,10 @@ export class EltInstrumentation extends InstrumentationBase {
   #passUnrecorded({ connection, end }: PassUnrecorded) {
     const started = this.pass.getStore();
     if (started === undefined) return;
-    const span = this.#passes.get(started);
+    const pass = this.#passes.get(started);
     this.#passes.delete(started);
+    pass?.attached.dispose();
+    const span = pass?.span;
     const attributes = {
       'elt.connection': connection.name,
       ...(end.kind === 'broken' ? {} : { 'elt.failure_type': end.failureType }),
@@ -407,7 +418,7 @@ export class EltInstrumentation extends InstrumentationBase {
   // The span of the pass whose work runs now.
   #pass() {
     const started = this.pass.getStore();
-    return started === undefined ? undefined : this.#passes.get(started);
+    return started === undefined ? undefined : this.#passes.get(started)?.span;
   }
 
   #crawlEnded(message: CrawlEnded) {
