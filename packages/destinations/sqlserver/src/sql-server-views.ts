@@ -90,7 +90,9 @@ async function stored(
 
 // The relations that a query reads as a view of marts, schema-qualified: those
 // that it names, and those below a view or a function that none of made is,
-// since no dataset stands for it. Undefined when SQL Server cannot tell all of
+// since no dataset stands for it. names has those that it names, and those below
+// a view or a function that neither made nor recorded is, as a dataset that the
+// database recorded stands for itself. Undefined when SQL Server cannot tell all of
 // them: the query reads another database, a synonym, an object whose text the
 // login cannot see, or a table that reads more than its rows, by a computed
 // column or a security policy. So it is when a bare name finds a table of dbo
@@ -103,16 +105,27 @@ async function stored(
 // outside any transaction.
 export async function readRelations(
   queryable: SqlServerQueryable,
-  { query, made }: { query: string; made: readonly string[] },
+  {
+    query,
+    made,
+    recorded,
+  }: {
+    query: string;
+    made: readonly string[];
+    recorded: readonly string[];
+  },
   signal: AbortSignal | undefined,
-): Promise<string[] | undefined> {
+): Promise<
+  | { readonly relations: readonly string[]; readonly names: readonly string[] }
+  | undefined
+> {
   const candidate = inMarts(`_elt_candidate_${randomUUID()}`);
   const read = await waitingAtMost(0, queryable).query(
     `BEGIN TRANSACTION;
      EXEC sys.sp_executesql @create;
-     DECLARE @read TABLE ([id] int, [name] nvarchar(257), [kind] varchar(4), [round] int);
+     DECLARE @read TABLE ([id] int, [name] nvarchar(257), [kind] varchar(4), [round] int, [direct] bit);
      DECLARE @round int = 0;
-     INSERT @read VALUES (OBJECT_ID(@candidate), N'', 'code', @round);
+     INSERT @read VALUES (OBJECT_ID(@candidate), N'', 'code', @round, 1);
      WHILE @@ROWCOUNT > 0
      BEGIN
        SET @round += 1;
@@ -124,27 +137,33 @@ export async function readRelations(
            AND NOT EXISTS (SELECT 1 FROM sys.computed_columns AS c WHERE c.[object_id] = o.[object_id] AND COLUMNPROPERTY(c.[object_id], c.[name], 'UserDataAccess') = 1)
            AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS s WHERE s.[target_object_id] = o.[object_id]) THEN 'end'
          WHEN o.[type] IN ('V', 'IF', 'TF', 'FN') AND OBJECT_DEFINITION(o.[object_id]) IS NOT NULL THEN 'code'
-       END, @round
+       END, @round, n.[direct]
        FROM @read AS r
        CROSS APPLY sys.dm_sql_referenced_entities(QUOTENAME(OBJECT_SCHEMA_NAME(r.[id])) + N'.' + QUOTENAME(OBJECT_NAME(r.[id])), N'OBJECT') AS d
        LEFT JOIN sys.objects AS o ON o.[object_id] = d.[referenced_id] AND d.[referenced_class] = 1
          AND (d.[referenced_database_name] IS NULL OR d.[referenced_database_name] = DB_NAME())
-       OUTER APPLY (SELECT SCHEMA_NAME(o.[schema_id]) + N'.' + o.[name] AS [name]) AS n
+       OUTER APPLY (SELECT SCHEMA_NAME(o.[schema_id]) + N'.' + o.[name] AS [name],
+         IIF(r.[direct] = 1 AND r.[name] NOT IN (SELECT [value] COLLATE DATABASE_DEFAULT FROM OPENJSON(@recorded)), 1, 0) AS [direct]) AS n
        WHERE r.[round] = @round - 1 AND r.[kind] = 'code' AND d.[referenced_minor_id] = 0
-         AND NOT EXISTS (SELECT 1 FROM @read AS s WHERE s.[id] = o.[object_id]);
+         AND NOT EXISTS (SELECT 1 FROM @read AS s WHERE s.[id] = o.[object_id] AND s.[direct] = n.[direct]);
      END;
      ROLLBACK;
-     SELECT [name], [kind] FROM @read WHERE [round] > 0;`,
+     SELECT [name], [kind], [direct] FROM @read WHERE [round] > 0;`,
     {
       create: `CREATE VIEW ${candidate} AS ${query}`,
       candidate,
       made: JSON.stringify(made),
+      recorded: JSON.stringify(recorded),
     },
     { signal },
   );
-  return read.some(({ kind }) => kind === null)
-    ? undefined
-    : read.map(({ name }) => String(name));
+  if (read.some(({ kind }) => kind === null)) return undefined;
+  return {
+    relations: read.map(({ name }) => String(name)),
+    names: read
+      .filter(({ direct }) => direct === true)
+      .map(({ name }) => String(name)),
+  };
 }
 
 // Removes the view marts.<name> and each view over it, deepest first, in a

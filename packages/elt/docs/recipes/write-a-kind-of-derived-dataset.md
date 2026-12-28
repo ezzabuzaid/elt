@@ -8,13 +8,14 @@
 
 1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the tables that it reads, and `into`, the destination whose file holds its table. Give in `relations` each relation that the refresh makes, as SQLite names it: a `View` that reads one refreshes after the dataset, and waits while the relation is not there.
 2. In `validate({ copies, configured })`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes. `copies` holds every declared copy. Use `configured` only for a check that needs the schema of a stream.
-3. In `reads({ among })`, give the derived datasets that this one reads, so that the pipeline refreshes them first. `knownReads` finds them by the file and the names of the relations that the dataset reads. `sameFile` of elt-sqlite tells whether two destinations write one file.
-4. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.into.failureType(error)`.
-5. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
-6. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-7. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
-8. In `skip({ by, clock })`, write that a dataset that this one reads failed, with `recordSkipped` of elt-sqlite. The pipeline calls it in place of `refresh`, and the dataset keeps its rows.
-9. Declare the dataset in `derived` of the `Pipeline`.
+3. In `reads({ among })`, give the derived datasets that this one reads, so that the pipeline refreshes them first. `knownReads` finds them by the file and the names of the relations that the dataset reads. `sameFile` of elt-sqlite tells whether two destinations write one file. It also names each relation that the dataset reads itself, here the table of the copy.
+4. In `definition()`, give what decides the rows beside what the dataset reads, as text. The pipeline hashes it into the [fingerprint](../../README.md#derived-datasets-of-a-destination) of the dataset. `word_counts` counts words with code, so it gives a version, which you change when the code gives other rows for the same notes.
+5. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.into.failureType(error)`.
+6. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
+7. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
+8. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
+9. In `skip({ by, clock })`, write that a dataset that this one reads failed, with `recordSkipped` of elt-sqlite. The pipeline calls it in place of `refresh`, and the dataset keeps its rows.
+10. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
 
@@ -46,6 +47,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  readDerivedStatus,
   recordSkipped,
   sameFile,
   warehouse,
@@ -96,11 +98,16 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
     readonly among: readonly DerivedDataset<SQLiteTable>[];
   }): Promise<Reads<SQLiteTable>> {
     return knownReads({
+      into: this.into,
       inputs: [{ into: this.into, relations: [this.#from.name] }],
       among,
       sameStore: sameFile,
       key: (name) => name.toLowerCase(),
     });
+  }
+
+  override async definition() {
+    return 'words of letters, lower case, 1';
   }
 
   override async skip({
@@ -273,6 +280,11 @@ try {
       )
       .get();
     console.log(label, words, { ...status });
+    const { complete, datasets } = readDerivedStatus(sqlite.path, {
+      of: ['word_counts'],
+    });
+    for (const { dataset, reads } of datasets)
+      console.log(dataset, 'reads', reads, 'complete', complete);
   };
 
   await pipeline.run();
@@ -318,6 +330,7 @@ first [
   computed: 9,
   error: null
 }
+word_counts reads [ 'notes' ] complete true
 second [ { word: 'bread', notes: 2 }, { word: 'cheese', notes: 1 } ] {
   dataset: 'word_counts',
   kind: 'computed',
@@ -326,6 +339,7 @@ second [ { word: 'bread', notes: 2 }, { word: 'cheese', notes: 1 } ] {
   computed: 8,
   error: null
 }
+word_counts reads [ 'notes' ] complete true
 refused TypeError: Word counts notes has the name of a table that a copy makes
 ```
 
@@ -336,6 +350,7 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 - **The output is not one row for each key.** `refresh` gets no inputs and no keys from the pipeline. It reads all of the notes, and it decides which rows its own table has. The second run shows this: the note with `bank` is gone, so `bank` leaves the output and `the` is in one note only; `cheese` comes from the changed note.
 - **The dataset writes its own row of `derived_status`.** `SQLiteDerivedStatus` writes the row, with the kind `'computed'`, and readers see it in the view `derived_status`. `inputs` and `computed` are the counts that the refresh gives: 3 notes and 9 words, then 2 notes and 8 words.
 - **The pipeline owns the order.** It asks each dataset what it reads, and refreshes a dataset after the ones that it reads ([ADR 0060](../adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). `word_counts` reads the table of a copy only, so it follows no other dataset.
+- **The pipeline records what the dataset is made from.** It takes the answer of `reads` and the text of `definition()`, and writes them for `word_counts` in `_elt_derived_lineage`. `readDerivedStatus` with `of` gives them, so a host learns that `word_counts` reads `notes` ([ADR 0065](../adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md)).
 - **`validate` refuses before the pipeline reads.** The third pipeline rejects with the `TypeError` of `validate`, and no copy runs.
 
 ## Things to know

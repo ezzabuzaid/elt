@@ -4,17 +4,22 @@ import {
 } from '@zukhruf/sql/sqlserver';
 
 import {
+  type DerivedStatusRow,
   type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
+  type TracedDerivedStatuses,
   combinedPass,
   recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
+  storedLineage,
+  tracedDerivedStatuses,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { SqlServerLogin } from './sql-server-connection.ts';
+import { identifiers } from './sql-server-identifiers.ts';
 import { inMarts } from './sql-server-schemas.ts';
 
 // The latest pass of each connection and each stream's latest outcome, as
@@ -90,49 +95,85 @@ export async function readPassStatus(login: SqlServerLogin): Promise<{
 
 // The collation of the name of a relation can differ from the one of the
 // database, which the dataset column has.
-const derived = `SELECT d.[dataset], d.[kind], d.[state], d.[as_of], d.[error], d.[skipped_by], d.[inputs], d.[computed], d.[empty], d.[failed], d.[pending], d.[rule],
+const statusColumns = `d.[kind], d.[state], d.[as_of], d.[error], d.[skipped_by], d.[inputs], d.[computed], d.[empty], d.[failed], d.[pending], d.[rule],
     IIF(EXISTS (SELECT 1 FROM sys.objects AS r
-      WHERE CONCAT(SCHEMA_NAME(r.[schema_id]), N'.', r.[name]) COLLATE DATABASE_DEFAULT = d.[dataset]), 1, 0) AS [relation_exists]
+      WHERE CONCAT(SCHEMA_NAME(r.[schema_id]), N'.', r.[name]) COLLATE DATABASE_DEFAULT = d.[dataset]), 1, 0) AS [relation_exists]`;
+const statusesAlone = `SELECT d.[dataset], ${statusColumns}
   FROM ${inMarts('derived_status')} AS d
   ORDER BY d.[dataset] COLLATE Latin1_General_100_BIN2`;
+const statusesWithLineage = `SELECT COALESCE(d.[dataset], l.[dataset]) AS [dataset], l.[reads], l.[fingerprint], ${statusColumns}
+  FROM ${inMarts('derived_status')} AS d FULL JOIN ${inMarts('derived_lineage')} AS l ON l.[dataset] = d.[dataset]
+  ORDER BY COALESCE(d.[dataset], l.[dataset]) COLLATE Latin1_General_100_BIN2`;
 
 // What the refreshes of each derived dataset of a database left, by the name
 // of the dataset, which has its schema, such as marts.lengths; not complete,
 // with no datasets, while no history is installed, or one whose derived_status
 // has no skipped_by, which an older version installed (error 207, an invalid column
 // name).
+// With of, only the datasets that it names and all that they read, at any
+// depth, each with what it was made from.
 export async function readDerivedStatus(
   login: SqlServerLogin,
-): Promise<DerivedStatuses> {
+): Promise<DerivedStatuses>;
+export async function readDerivedStatus(
+  login: SqlServerLogin,
+  options: { readonly of: readonly string[] },
+): Promise<TracedDerivedStatuses>;
+export async function readDerivedStatus(
+  login: SqlServerLogin,
+  options?: { readonly of: readonly string[] },
+): Promise<DerivedStatuses | TracedDerivedStatuses> {
+  if (options === undefined)
+    return recordedDerivedStatuses(
+      (await derivedRows(login, statusesAlone)).map(derivedStatusRow),
+    );
+  const rows = await derivedRows(login, statusesWithLineage);
+  return tracedDerivedStatuses(
+    rows.map((row) => ({
+      dataset: String(row.dataset),
+      status: row.kind === null ? null : derivedStatusRow(row),
+      lineage: storedLineage(row.reads, row.fingerprint),
+    })),
+    options.of,
+    (name) => identifiers.key(name),
+  );
+}
+
+type Row = Readonly<Record<string, unknown>>;
+
+async function derivedRows(
+  login: SqlServerLogin,
+  query: string,
+): Promise<readonly Row[]> {
   await using dataSource = new SqlServerDatabase(login).dataSource();
-  let rows;
   try {
-    rows = await dataSource.query(derived, {});
+    return await dataSource.query(query, {});
   } catch (error) {
     if (
       error instanceof SqlServerTableDoesNotExistError ||
       error instanceof SqlServerColumnNotFoundError
     )
-      return recordedDerivedStatuses([]);
+      return [];
     throw error;
   }
-  return recordedDerivedStatuses(
-    rows.map((row) => ({
-      dataset: row.dataset,
-      kind: row.kind,
-      state: row.state,
-      asOf: optionalInstant(row.as_of),
-      error: row.error,
-      skippedBy: row.skipped_by,
-      inputs: row.inputs,
-      computed: row.computed,
-      empty: row.empty,
-      failed: row.failed,
-      pending: row.pending,
-      rule: row.rule,
-      relationExists: Number(row.relation_exists) === 1,
-    })),
-  );
+}
+
+function derivedStatusRow(row: Row): DerivedStatusRow {
+  return {
+    dataset: row.dataset,
+    kind: row.kind,
+    state: row.state,
+    asOf: optionalInstant(row.as_of),
+    error: row.error,
+    skippedBy: row.skipped_by,
+    inputs: row.inputs,
+    computed: row.computed,
+    empty: row.empty,
+    failed: row.failed,
+    pending: row.pending,
+    rule: row.rule,
+    relationExists: Number(row.relation_exists) === 1,
+  };
 }
 
 // A datetimeoffset as the ISO text that elt-sqlite stores and gives.

@@ -31,6 +31,9 @@ import type { PostgresView } from './postgres-views.ts';
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
 export const shapesTable = inWarehouse('_elt_shapes');
+// One row for each derived dataset of the database: what it was made from, which
+// readDerivedStatus gives.
+export const derivedLineage = inWarehouse('derived_lineage');
 // The chunks of the files of the copies (ADR 0010).
 export const filesTable = inWarehouse('_elt_files');
 
@@ -94,7 +97,7 @@ const warehouseViews = [...syncHistoryViews, catalog].flatMap(
 export const warehouse = new PostgresDeclaration(
   [
     `CREATE SCHEMA ${schema}`,
-    // The tables and the function of the sync history, and derived_status.
+    // The tables and the function of the sync history, derived_status and the lineage.
     `CREATE TABLE ${attempts} (
       id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
       connector text NOT NULL CHECK (btrim(connector) <> ''), source text NOT NULL,
@@ -149,6 +152,10 @@ export const warehouse = new PostgresDeclaration(
       inputs bigint, computed bigint, empty bigint, failed bigint, pending bigint,
       rule text, skipped_by text,
       CHECK ((state = 'skipped') = (skipped_by IS NOT NULL))
+    )`,
+    `CREATE TABLE ${derivedLineage} (
+      dataset text PRIMARY KEY, relations text[] NOT NULL, reads text[], fingerprint text,
+      CHECK (reads IS NOT NULL OR fingerprint IS NULL)
     )`,
     // How the database numbers its commits. The epoch names the numbering:
     // the first load of a database writes its row, so a database made again

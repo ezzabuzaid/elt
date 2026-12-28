@@ -28,6 +28,6 @@ Precedents: a Snowflake stream keeps an offset for its consumer and reads the ch
 
 ## Consequences
 
-- The position has format version 2. A position that a destination stored before this change does not decode, and the claim fails with `IncompatibleCheckpointError`. A reset of the dataset's consumer group repairs it, and the next refresh compares every input.
+- The position has format version 2, and since [ADR 0065](./0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md) version 3, which also keeps the `reads` of the rule and reads version 2. A position of version 1, which a destination stored before this change, does not decode, and the claim fails with `IncompatibleCheckpointError`. A reset of the dataset's consumer group repairs it, and the next refresh compares every input.
 - elt-sqlite takes the mark of an input before its read, in its own read transaction, not in the snapshot of the read. A commit between the two makes the next refresh compare, as in elt-postgresql and elt-sqlserver.
 - elt-sqlserver asks for changes and for failed rows in two statements on a refresh after the passes, and in one on a commit refresh.

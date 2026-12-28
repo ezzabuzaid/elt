@@ -160,6 +160,8 @@ const questionTimeout = '250ms';
 // The relations that a query reads in the search path of a publication,
 // schema-qualified as Postgres stores them: those that it names, and those
 // below a view that none of made is, since no dataset stands for that view.
+// names has those that it names, and those below a view that neither made nor
+// recorded is, as a dataset that the database recorded stands for itself.
 // Undefined when Postgres cannot tell all of them, since the query reads a
 // foreign table, or a table whose row security policies can read another one,
 // or calls a function that can read a table: Postgres keeps the function and
@@ -168,18 +170,31 @@ const questionTimeout = '250ms';
 // the end.
 export async function readRelations(
   sql: postgres.TransactionSql,
-  { query, made }: { query: string; made: readonly string[] },
+  {
+    query,
+    made,
+    recorded,
+  }: {
+    query: string;
+    made: readonly string[];
+    recorded: readonly string[];
+  },
   signal: AbortSignal | undefined,
-): Promise<string[] | undefined> {
+): Promise<
+  | { readonly relations: readonly string[]; readonly names: readonly string[] }
+  | undefined
+> {
   const stopping = new Stopping(sql, signal);
   await stopping.unsafe(`SET LOCAL statement_timeout = '${questionTimeout}'`);
   await setSearchPath(stopping, quoteIdentifier(marts));
   return await asCandidate(sql, query, signal, async (statements) => {
-    const read = await statements.unsafe<{ name: string; opaque: boolean }[]>(
+    const read = await statements.unsafe<
+      { name: string; direct: boolean; opaque: boolean }[]
+    >(
       `WITH RECURSIVE read AS (
-        SELECT ${candidate}::oid AS oid, '' COLLATE "C" AS name
+        SELECT ${candidate}::oid AS oid, '' COLLATE "C" AS name, true AS direct
         UNION
-        SELECT c.oid, n.nspname || '.' || c.relname
+        SELECT c.oid, n.nspname || '.' || c.relname, read.direct AND read.name <> ALL ($2::text[])
         FROM read
         JOIN pg_rewrite r ON r.ev_class = read.oid
         JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass
@@ -189,7 +204,7 @@ export async function readRelations(
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE read.name <> ALL ($1::text[])
       )
-      SELECT name, name <> ALL ($1::text[]) AND (EXISTS (
+      SELECT name, direct, name <> ALL ($1::text[]) AND (EXISTS (
         SELECT FROM pg_class c
         WHERE c.oid = read.oid AND (c.relrowsecurity OR c.relkind = 'f')
       ) OR EXISTS (
@@ -199,12 +214,15 @@ export async function readRelations(
         JOIN pg_proc p ON p.oid = d.refobjid
         WHERE r.ev_class = read.oid AND p.provolatile <> 'i'
       )) AS opaque FROM read`,
-      [made],
+      [made, recorded],
       fixedText,
     );
-    return read.some(({ opaque }) => opaque)
-      ? undefined
-      : read.map(({ name }) => name);
+    if (read.some(({ opaque }) => opaque)) return undefined;
+    const relations = read.filter(({ name }) => name !== '');
+    return {
+      relations: relations.map(({ name }) => name),
+      names: relations.filter(({ direct }) => direct).map(({ name }) => name),
+    };
   });
 }
 

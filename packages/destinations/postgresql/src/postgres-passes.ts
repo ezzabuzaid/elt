@@ -1,15 +1,20 @@
 import type postgres from 'postgres';
 
 import {
+  type DerivedStatusRow,
   type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
+  type TracedDerivedStatuses,
   combinedPass,
   recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
+  storedLineage,
+  tracedDerivedStatuses,
 } from '@eltjs/elt';
 
+import { identifiers } from './postgres-identifiers.ts';
 import { inMarts } from './postgres-schemas.ts';
 import { PostgresSession } from './postgres-session.ts';
 
@@ -64,42 +69,74 @@ export async function readPassStatus(url: string): Promise<{
 // of the dataset, which has its schema, such as marts.lengths; not complete,
 // with no datasets, while no history is installed, or one whose derived_status
 // has no skipped_by, which an older version installed (42703, an undefined column).
-export async function readDerivedStatus(url: string): Promise<DerivedStatuses> {
+// With of, only the datasets that it names and all that they read, at any
+// depth, each with what it was made from.
+export async function readDerivedStatus(url: string): Promise<DerivedStatuses>;
+export async function readDerivedStatus(
+  url: string,
+  options: { readonly of: readonly string[] },
+): Promise<TracedDerivedStatuses>;
+export async function readDerivedStatus(
+  url: string,
+  options?: { readonly of: readonly string[] },
+): Promise<DerivedStatuses | TracedDerivedStatuses> {
+  if (options === undefined)
+    return recordedDerivedStatuses(
+      (await derivedRows(url, statusesAlone)).map(derivedStatusRow),
+    );
+  const rows = await derivedRows(url, statusesWithLineage);
+  return tracedDerivedStatuses(
+    rows.map((row) => ({
+      dataset: String(row.dataset),
+      status: row.kind === null ? null : derivedStatusRow(row),
+      lineage: storedLineage(row.reads, row.fingerprint),
+    })),
+    options.of,
+    (name) => identifiers.key(name),
+  );
+}
+
+const statusColumns = `d.kind, d.state, d.as_of, d.error, d.skipped_by, d.inputs, d.computed,
+  d.empty, d.failed, d.pending, d.rule,
+  EXISTS (SELECT FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
+    WHERE n.nspname || '.' || r.relname = d.dataset) AS relation_exists`;
+const statusesAlone = `SELECT d.dataset, ${statusColumns}
+  FROM ${inMarts('derived_status')} d ORDER BY d.dataset COLLATE "C"`;
+const statusesWithLineage = `SELECT coalesce(d.dataset, l.dataset) AS dataset, l.reads, l.fingerprint, ${statusColumns}
+  FROM ${inMarts('derived_status')} d FULL JOIN ${inMarts('derived_lineage')} l ON l.dataset = d.dataset
+  ORDER BY coalesce(d.dataset, l.dataset) COLLATE "C"`;
+
+async function derivedRows(url: string, query: string): Promise<Row[]> {
   await using session = new PostgresSession(url, 'elt-derived-status');
   try {
-    const rows = await session.sql<Row[]>`
-      SELECT d.dataset, d.kind, d.state, d.as_of, d.error, d.skipped_by, d.inputs, d.computed,
-        d.empty, d.failed, d.pending, d.rule,
-        EXISTS (SELECT FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
-          WHERE n.nspname || '.' || r.relname = d.dataset) AS relation_exists
-      FROM ${session.sql.unsafe(inMarts('derived_status'))} d
-      ORDER BY d.dataset COLLATE "C"`;
-    return recordedDerivedStatuses(
-      rows.map((row) => ({
-        dataset: row.dataset,
-        kind: row.kind,
-        state: row.state,
-        asOf: optionalInstant(row.as_of),
-        error: row.error,
-        skippedBy: row.skipped_by,
-        inputs: row.inputs,
-        computed: row.computed,
-        empty: row.empty,
-        failed: row.failed,
-        pending: row.pending,
-        rule: row.rule,
-        relationExists: row.relation_exists === true,
-      })),
-    );
+    return await session.sql.unsafe<Row[]>(query);
   } catch (error) {
     if (
       Error.isError(error) &&
       'code' in error &&
       (error.code === '42P01' || error.code === '42703')
     )
-      return recordedDerivedStatuses([]);
+      return [];
     throw error;
   }
+}
+
+function derivedStatusRow(row: Row): DerivedStatusRow {
+  return {
+    dataset: row.dataset,
+    kind: row.kind,
+    state: row.state,
+    asOf: optionalInstant(row.as_of),
+    error: row.error,
+    skippedBy: row.skipped_by,
+    inputs: row.inputs,
+    computed: row.computed,
+    empty: row.empty,
+    failed: row.failed,
+    pending: row.pending,
+    rule: row.rule,
+    relationExists: row.relation_exists === true,
+  };
 }
 
 async function streamOutcomes(

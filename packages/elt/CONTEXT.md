@@ -133,7 +133,7 @@ The part of a checkpoint stream that one claim owns: the scope of a partition of
 _Avoid_: Shard, space
 
 **Position**:
-What a partition's checkpoint holds. For a copy, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`. For a computed dataset, in its partition `'0'`, the position of its last refresh that ended `current`: `{ fingerprint, inputs, outputs }`: the rule's fingerprint, the identity, epoch and mark of each input that it read, and the identity of each relation of the dataset. elt claims and commits both kinds ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
+What a partition's checkpoint holds. For a copy, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`. For a computed dataset, in its partition `'0'`, the position of its last refresh that ended `current`: `{ fingerprint, reads, inputs, outputs }`: the rule's fingerprint and the columns that it reads, the identity, epoch and mark of each input that it read, and the identity of each relation of the dataset. elt claims and commits both kinds ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
 _Avoid_: Offset, binding
 
 **Map state**:
@@ -295,6 +295,10 @@ _Avoid_: Group, pipeline (a pipeline holds the copies too), derived dataset (a c
 **Member**:
 One derived dataset of a composite dataset. It has its own name, its own relations and its own row of `derived_status`.
 _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row of a table rule)
+
+**Lineage**:
+What a derived dataset was made from when its last refresh ended: the names of the relations that it reads itself, and a fingerprint of its definition and of all that is below it. The pipeline records it. It is not known while a refresh of a changed dataset has not ended, and when the store cannot tell.
+_Avoid_: Status (the status tells how the last refresh ended), dependency list
 
 **Refresh**:
 The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed. A clear also asks for one, which makes nothing: it only removes what the dataset made of the rows that went.

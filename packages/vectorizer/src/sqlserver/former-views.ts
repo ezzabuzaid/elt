@@ -61,6 +61,7 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
     readonly among: readonly DerivedDataset<SqlServerTable>[];
   }): Promise<Reads<SqlServerTable>> {
     return knownReads({
+      into: this.into,
       inputs: [{ into: this.into, relations: [this.#sourceName] }],
       among,
       sameStore: sameDatabase,
@@ -70,6 +71,10 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
 
   // It has no row in derived_status, since it makes no data.
   override async skip(): Promise<void> {}
+
+  override async definition(): Promise<string> {
+    return JSON.stringify(this.#tables);
+  }
 
   override failureType(error: unknown): FailureType {
     return this.into.failureType(error);

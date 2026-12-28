@@ -41,10 +41,20 @@ export {
   DerivedDataset,
   DerivedDatasetError,
   DerivedDatasetsError,
+  type DerivedDestination,
   type Reads,
   type RefreshTrigger,
   knownReads,
 } from './core/derived-dataset.ts';
+export { computedDefinition } from './core/computed-definition.ts';
+export {
+  type DerivedLineage,
+  type LineageRow,
+  LineageStore,
+  type RecordedLineage,
+  lineageRow,
+  storedLineage,
+} from './core/derived-lineage.ts';
 export { type DerivedCounts, DerivedStatus } from './core/derived-status.ts';
 export { type DocumentFile, DocumentParser } from './core/document-parser.ts';
 export { TextDocumentParser } from './core/text-document-parser.ts';
@@ -258,12 +268,17 @@ export {
   recordedPassStatus,
   recordedStreamStatus,
 } from './state/pass-status.ts';
-export { syncHistoryRelations } from './state/sync-history-relations.ts';
+export {
+  derivedLineageRelation,
+  syncHistoryRelations,
+} from './state/sync-history-relations.ts';
 export {
   type DerivedDatasetStatus,
   type DerivedStatusRow,
   type DerivedStatuses,
+  type TracedDerivedStatuses,
   recordedDerivedStatuses,
+  tracedDerivedStatuses,
 } from './state/derived-dataset-status.ts';
 export { DatabaseFiles } from './storage/database-files.ts';
 export { LocalFiles } from './storage/local-files.ts';

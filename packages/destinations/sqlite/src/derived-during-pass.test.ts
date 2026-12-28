@@ -465,8 +465,11 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
     readonly name = 'refreshes';
     readonly into = destination;
     readonly relations: readonly string[] = [];
+    override async definition(): Promise<string> {
+      return this.name;
+    }
     override async reads(): Promise<Reads<SQLiteTable>> {
-      return { kind: 'known', datasets: [] };
+      return { kind: 'known', names: [], datasets: [] };
     }
     override async skip(): Promise<void> {}
     override failureType(): FailureType {

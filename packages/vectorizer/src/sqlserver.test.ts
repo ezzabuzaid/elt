@@ -41,6 +41,7 @@ import {
   View,
   connectDestination,
   diskAnn,
+  readDerivedStatus,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
@@ -349,6 +350,7 @@ test(
     assert.deepEqual([...new Set(reads.map(({ kind }) => kind))], ['known']);
     assert.deepEqual(await over.reads({ among }), {
       kind: 'known',
+      names: ['marts.docs_passages'],
       datasets: vectorizer.members.filter(
         ({ name }) => name === 'docs_passages',
       ),
@@ -1388,6 +1390,38 @@ test(
     assert.deepEqual(
       { stood, stands: await passages() },
       { stood: [{ type: 'V' }], stands: [{ type: 'U' }] },
+    );
+  },
+);
+
+test(
+  'readDerivedStatus with of names what each member of a vectorizer reads',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    const { pipeline } = tasksPipeline({
+      login,
+      rows: () => [task('a', 'red car')],
+    });
+
+    await pipeline.run();
+
+    const { complete, datasets } = await readDerivedStatus(login, {
+      of: ['marts.docs_passages', 'marts.docs_passage_vectors'],
+    });
+    assert.equal(complete, true);
+    assert.deepEqual(
+      Object.fromEntries(
+        datasets.map(({ dataset, reads }) => [dataset, reads]),
+      ),
+      {
+        'marts.docs_chunks': ['marts.tasks'],
+        'marts.docs_embeddings': ['marts.docs_passage_texts'],
+        'marts.docs_passage_texts': ['marts.docs_chunks'],
+        'marts.docs_passage_vectors': ['marts.docs_embeddings'],
+        'marts.docs_passages': ['_warehouse.raw_tasks', 'marts.docs_chunks'],
+      },
     );
   },
 );

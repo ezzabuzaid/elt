@@ -19,8 +19,10 @@ import {
 } from './sql-server-destination.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { identifiers } from './sql-server-identifiers.ts';
+import { recordedRelations } from './sql-server-lineage.ts';
 import { marts, warehouse } from './sql-server-schemas.ts';
 import { recordSkipped } from './sql-server-skipped.ts';
+import { syncHistoryViews } from './sql-server-sync-history-schema.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import {
   type SqlServerView,
@@ -101,14 +103,19 @@ export class View extends DerivedDataset<SqlServerTable> {
     if ([...unreached].some((into) => sameDatabase(into, this.into)))
       return { kind: 'unknown' };
     const here = among.filter(({ into }) => sameDatabase(into, this.into));
-    let relations: string[] | undefined;
+    let read: Awaited<ReturnType<typeof readRelations>>;
     try {
       await using dataSource = connectDestination(this.into);
-      relations = await readRelations(
+      const recorded = await recordedRelations(dataSource, signal);
+      read = await readRelations(
         dataSource,
         {
           query: this.#view.query,
-          made: here.flatMap(({ relations }) => relations),
+          made: [
+            ...here.flatMap(({ relations }) => relations),
+            ...syncHistoryViews.map(({ name }) => `${marts}.${name}`),
+          ],
+          recorded,
         },
         signal,
       );
@@ -125,13 +132,17 @@ export class View extends DerivedDataset<SqlServerTable> {
       if (failureType(error) === 'transient') unreached.add(this.into);
       return { kind: 'unknown' };
     }
-    if (relations === undefined) return { kind: 'unknown' };
-    return knownReads({
-      inputs: [{ into: this.into, relations }],
-      among,
-      sameStore: sameDatabase,
-      key: (name) => identifiers.key(name),
-    });
+    if (read === undefined) return { kind: 'unknown' };
+    return {
+      ...knownReads({
+        into: this.into,
+        inputs: [{ into: this.into, relations: read.relations }],
+        among,
+        sameStore: sameDatabase,
+        key: (name) => identifiers.key(name),
+      }),
+      names: read.names,
+    };
   }
 
   override async skip({
@@ -147,6 +158,10 @@ export class View extends DerivedDataset<SqlServerTable> {
       by,
       clock,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return this.#view.query;
   }
 
   override failureType(error: unknown): FailureType {

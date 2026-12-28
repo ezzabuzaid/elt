@@ -25,6 +25,7 @@ import {
   type TableOutputRow,
   TableRule,
   computedColumns,
+  computedDefinition,
   knownReads,
   refreshComputed,
   refuseTakenColumns,
@@ -328,7 +329,11 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     readonly among: readonly DerivedDataset<SqlServerTable>[];
   }): Promise<Reads<SqlServerTable>> {
     return knownReads({
+      into: this.into,
       inputs: this.#from.filter((target) => target instanceof View),
+      tables: this.#from
+        .filter((target) => !(target instanceof View))
+        .map((table) => `${marts}.${table.name}`),
       among,
       sameStore: sameDatabase,
       key: (name) => identifiers.key(name),
@@ -347,6 +352,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       kind: 'computed',
       by,
       clock,
+    });
+  }
+
+  override definition(): Promise<string> {
+    return computedDefinition({
+      from: this.#from.map(({ name }) => identifiers.key(name)),
+      rule: this.#compute.rule,
     });
   }
 

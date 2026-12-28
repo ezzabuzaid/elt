@@ -444,6 +444,7 @@ test(
       'sync_status',
       'stream_status',
       'derived_status',
+      'derived_lineage',
     ];
     const outcomes = await Promise.all(
       views.map(async (view) => {

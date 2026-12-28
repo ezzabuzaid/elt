@@ -31,6 +31,8 @@ export const coverage = inWarehouse('extraction_coverage');
 export const streamUpstreams = inWarehouse('stream_upstreams');
 export const connectionStreams = inWarehouse('connection_streams');
 export const derivedStatus = inWarehouse('derived_status');
+// What each derived dataset was made from, which readDerivedStatus gives.
+export const derivedLineage = inWarehouse('derived_lineage');
 
 // A name of a connection or a stream compares by its code points, as in
 // Postgres. A key of text of any length is unique by its SHA-256 (ADR 0004).
@@ -48,7 +50,7 @@ const statuses = `(N'running', N'succeeded', N'partial', N'failed', N'cancelled'
  * The objects of a warehouse whose shape no stream decides: the schemas
  * _warehouse and marts, the numbering of the commits, the tables of the
  * writers, the reloads, the shapes and the files, the sync history and
- * derived_status, with the ledger of @zukhruf/schema-drift in _warehouse. The
+ * derived_status, the lineage of the derived datasets, with the ledger of @zukhruf/schema-drift in _warehouse. The
  * checkpoint store of @zukhruf/checkpoint makes its own tables in _warehouse
  * at its first operation. The host applies it before the first pass and after each
  * upgrade, on a SqlServerDataSource of its own, with rows: 'keep'.
@@ -121,6 +123,10 @@ export const warehouse = new SqlServerDeclaration(
       [inputs] bigint NULL, [computed] bigint NULL, [empty] bigint NULL, [failed] bigint NULL, [pending] bigint NULL,
       [rule] nvarchar(max) NULL, [skipped_by] nvarchar(300) NULL,
       CHECK (([state] = N'skipped' AND [skipped_by] IS NOT NULL) OR ([state] <> N'skipped' AND [skipped_by] IS NULL)))`,
+    `CREATE TABLE ${derivedLineage} (
+      [dataset] nvarchar(300) NOT NULL PRIMARY KEY, [relations] nvarchar(max) NOT NULL,
+      [reads] nvarchar(max) NULL, [fingerprint] char(64) NULL,
+      CHECK ([reads] IS NOT NULL OR [fingerprint] IS NULL))`,
     `CREATE SCHEMA ${quote(marts)}`,
   ],
   { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: schema },

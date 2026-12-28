@@ -1,13 +1,20 @@
 import { hash } from 'node:crypto';
 
-import { syncHistoryRelations } from '../state/sync-history-relations.ts';
+import {
+  derivedLineageRelation,
+  syncHistoryRelations,
+} from '../state/sync-history-relations.ts';
 import { freeName } from './free-name.ts';
 import { readerCatalog } from './reader-relation.ts';
 
 // The relations that a destination publishes for readers under a fixed name:
 // the catalog and the views of the sync history. The naming rule already
 // renames a name that starts with _elt_.
-const published = [readerCatalog, ...Object.values(syncHistoryRelations)];
+const published = [
+  readerCatalog,
+  ...Object.values(syncHistoryRelations),
+  derivedLineageRelation,
+];
 
 function shortHash(name: string): string {
   return hash('sha256', name).slice(0, 8);

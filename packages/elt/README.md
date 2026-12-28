@@ -1725,7 +1725,7 @@ A computed dataset gives each input to its rule. A rule is a class that extends 
 | `reads`                   | the columns of a loaded row that `read` looks at, so the destination selects only those                                                                                                                                                                                                                                                                                                                    |
 | `read(row)`               | the key and the input of one loaded row, or `null` when the row has no input. A refresh calls it again on the same row when a call computes that input, so it gives the same input for the same row; a row that reads `null` the second time fails the refresh with a `TypeError` ([ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md)) |
 | `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it, or an `UnidentifiedInput` when the rule cannot identify the input now                                                                                                                                                                                                                                                          |
-| `fingerprint()`           | a value that changes whenever `identity` could change for some input, so a refresh can skip while no input and no rule changed                                                                                                                                                                                                                                                                             |
+| `fingerprint()`           | a value that changes whenever `identity` could change for some input, or `read` gives another key or input of the same row, so a refresh can skip while no input and no rule changed. elt compares `reads` itself                                                                                                                                                                                          |
 | `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }`                                                                                                                                                                                                                                                                                                       |
 
 `reads` is the tuple `Reads` itself, and `read` takes a `LoadedRow<Reads[number]>`, a row of the columns in `reads` alone. A `read` that looks at another column does not compile, and neither does a `reads` that lists fewer columns than `Reads`.
@@ -1845,16 +1845,17 @@ The `ComputedDataset` of elt-sqlite, elt-postgresql and elt-sqlserver takes a `R
 
 A rule gives one output row for each key. When the output of a dataset is not one row for each key, write a kind of derived dataset that makes its data itself. For example, the `KeywordIndex` of [`@eltjs/vectorizer`](../vectorizer/README.md) keeps an FTS5 index of the passages in one transaction (`packages/vectorizer/src/sqlite/keyword-index.ts`), and the `Reports` of what-is-going-on put each crawled article in an event again at each refresh. A kind is a class that extends `DerivedDataset<Target>` (`src/core/derived-dataset.ts`):
 
-| Member                                                 | Gives                                                                                                                                        |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                                                 | the name of the dataset, which a failure gives                                                                                               |
-| `relations`                                            | each relation that a refresh makes for readers and for the datasets that read it, as its store names it. Empty for a dataset that makes none |
-| `into`                                                 | the destination that a refresh writes, whose store holds the `relations`                                                                     |
-| `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed                                                    |
-| `reads({ among, signal })`                             | the derived datasets of `among` that this one reads, as far as its store can tell now                                                        |
-| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat. For the trigger `clear` it only removes, and asks no model     |
-| `skip({ by, clock, signal })`                          | records in `derived_status` that the pipeline did not refresh the dataset, because the dataset `by` failed. It changes no data               |
-| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells                                                    |
+| Member                                                 | Gives                                                                                                                                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                                                 | the name of the dataset, which a failure gives                                                                                                                                                                                             |
+| `relations`                                            | each relation that a refresh makes for readers and for the datasets that read it, as its store names it. Empty for a dataset that makes none                                                                                               |
+| `into`                                                 | the destination that a refresh writes, whose store holds the `relations`                                                                                                                                                                   |
+| `definition()`                                         | what decides the rows of the dataset beside what it reads, for its [fingerprint](#derived-datasets-of-a-destination): the SQL, the statements that make the table, or `computedDefinition({ from, rule })` for a dataset that a rule makes |
+| `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed                                                                                                                                                  |
+| `reads({ among, signal })`                             | the derived datasets of `among` that this one reads, and the name of each relation that it reads itself, as far as its store can tell now                                                                                                  |
+| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat. For the trigger `clear` it only removes, and asks no model                                                                                                   |
+| `skip({ by, clock, signal })`                          | records in `derived_status` that the pipeline did not refresh the dataset, because the dataset `by` failed. It changes no data                                                                                                             |
+| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells                                                                                                                                                  |
 
 The pipeline calls `validate` at the start of each run and each watch, also when a source cannot describe its streams:
 
@@ -1864,10 +1865,11 @@ The pipeline calls `validate` at the start of each run and each watch, also when
 The pipeline asks `reads` for the [order](#when-the-pipeline-refreshes) of the refreshes:
 
 - `among` holds each dataset that the pipeline refreshes, this one and the members of each composite too. `reads` gives those that make a relation that the dataset reads: `into` is the store that it reads, and one of the `relations` has the name that it reads. The dataset compares both as its store does. Two stores can each hold a relation of one name, so the name alone is no match.
-- `{ kind: 'known', datasets }` holds all that the dataset reads. The pipeline keeps it, so what a dataset reads must not change while the process runs. `knownReads({ inputs, among, sameStore, key })` gives this answer for a kind that knows its inputs. Each input is `{ into, relations }`, as a `View` is one. `sameStore` is the test of the destination package: `sameFile` of elt-sqlite, `sameDatabase` of elt-postgresql or elt-sqlserver. `key` gives the form that two names share when the store takes them for one, for example lower case.
+- `{ kind: 'known', datasets, names }` holds all that the dataset reads. `names` has each relation of the store of `into` that the dataset reads itself, also a table that a copy loads. A dataset that the store recorded stands for itself there, so `names` does not depend on `among`. It is null when the dataset reads a dataset of another store, of which a name says nothing here. The pipeline keeps it, so what a dataset reads must not change while the process runs. `knownReads({ into, inputs, tables, among, sameStore, key })` gives this answer for a kind that knows its inputs. Each input is `{ into, relations }`, as a `View` is one. `into` is the store that the dataset writes, and `tables` names the tables of copies that it reads. `sameStore` is the test of the destination package: `sameFile` of elt-sqlite, `sameDatabase` of elt-postgresql or elt-sqlserver. `key` gives the form that two names share when the store takes them for one, for example lower case.
 - `{ kind: 'missing', maker }` is the answer while a relation that the dataset reads is not there yet. `maker` is the dataset of `among` that makes it: the pipeline refreshes the maker first, and then asks again. `maker` is `undefined` when no dataset makes it, for example for a table that no copy loaded yet: the pipeline does not ask again in that refresh.
-- `{ kind: 'unknown' }` is the answer when the store gives no hint, for example while a column is not there yet, or while the store cannot be reached. The pipeline asks again once in a refresh, when no dataset is ready and another one refreshed since.
+- `{ kind: 'unknown' }` is the answer when the store gives no hint, for example while a column is not there yet, or while the store cannot be reached. The pipeline asks again when another dataset refreshed since: once when no dataset is ready, and once at the turn of the dataset.
 - When the answer is inferred, for example from SQL, prefer a dataset too many to one too few. One too many does not break a list in a right order. One too few in a `known` answer can: the dataset can then refresh before the one that it reads, while that one cannot tell or waits. So give `unknown` when the answer can lack a dataset, for example when the SQL calls a function that can read a table.
+- The pipeline records the answer with the fingerprint of the dataset in `derived_lineage`, under the first name of `relations`. So that name must be the one that the dataset writes in `derived_status`. A kind writes nothing for this ([ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md)).
 - When no dataset that told all is ready, the pipeline refreshes the first one of the list. So a list in a right order stays right, also with datasets that cannot tell. In a list in a wrong order, that refresh waits or fails.
 - An error that `reads` throws is not a dataset failure: it rejects the run or the watch.
 
@@ -1941,7 +1943,7 @@ Each SQL destination keeps its own `View` and `ComputedDataset`, and drives thre
 
 - `refreshComputed({ rule, rows, prepare, forget, status, trigger, signal, log })` brings the outputs of a computed dataset in step with its inputs. The destination gives `rows(take)`, which streams each row of each relation that the dataset reads to `take`, with the columns that the rule reads, and gives `false` while a relation that the dataset reads is gone. The refresh calls `rule.read` on each row, keeps the first row of each key in a TEMP table of SQLite in an anonymous temporary file, and reads a row again from that file when a call computes it. So its heap holds the key, the input hash and the rule identity of each input, and the inputs of the calls that run, not every input. See [ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md). The destination also gives `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `storeAll`, `settle`, `counts` and `refused`; `reusedRow` builds each of them from what the destination read. Each write is one commit. `refused(error)` gives the store's reason when the error of a failed write is one that a value of a row can cause, and `null` for each other error. When it gives a reason, the refresh writes the rows of that write one at a time. A row that the store still refuses is stored `failed`, with the store's error. Each other error fails the refresh. The rule decides what is due: an input whose hash or rule identity changed, an input that the rule cannot identify now and that has no output to keep ([ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md)), or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
 - For the trigger `clear`, `refreshComputed` calls only `rows` and `forget(inputs)` of the destination, and nothing of the rule but `read`. `inputs` has the hash of each input by its key. In one commit, `forget` removes each row, with its parts, that was not made of one of them, expires each position before that commit, and empties the history of the dataset. It gives how many rows of each status stay, or `null` when no refresh made the dataset yet. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
-- `refreshComputed` also takes `log`, the `ChangeLog` of the inputs, or `null` while an input keeps no log of its changes, such as a view. With a log, a refresh that read the inputs and ended `current` commits a position `{ fingerprint, inputs, outputs }` to the destination's checkpoint store, in the consumer group of the dataset's name, the stream of its declaration and the partition `'0'`. The next refresh ends `current` at once, with no counts, while the fingerprint, the identity of each relation of the dataset, and the identity and epoch of each input are the same, no mark is before its `min_valid`, no input committed or replaced a row after its mark, and it is no refresh after the passes with a failed row. The destination gives only the facts of its storage, as a `ChangeLog<Input>`: `store`, `inputs()`, `outputs()`, `changedSince(marked)` and `failed()`. Each `InputLog` of `inputs()` gives its own `mark()`, taken before the reads, and `changedSince` takes an `InputMark` for each input: the input with the mark that the position kept for it. See [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md).
+- `refreshComputed` also takes `log`, the `ChangeLog` of the inputs, or `null` while an input keeps no log of its changes, such as a view. With a log, a refresh that read the inputs and ended `current` commits a position `{ fingerprint, reads, inputs, outputs }` to the destination's checkpoint store, in the consumer group of the dataset's name, the stream of its declaration and the partition `'0'`. The next refresh ends `current` at once, with no counts, while the fingerprint, the `reads` of the rule, the identity of each relation of the dataset, and the identity and epoch of each input are the same, no mark is before its `min_valid`, no input committed or replaced a row after its mark, and it is no refresh after the passes with a failed row. The destination gives only the facts of its storage, as a `ChangeLog<Input>`: `store`, `inputs()`, `outputs()`, `changedSince(marked)` and `failed()`. Each `InputLog` of `inputs()` gives its own `mark()`, taken before the reads, and `changedSince` takes an `InputMark` for each input: the input with the mark that the position kept for it. See [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md).
 - `refreshView({ publish, missing, awaited, withdraw, status, signal })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
 - `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, the counts and the fingerprint of the rule, which is null when no rule makes the rows, `failed`, and `skipped` with the name of the failed dataset. After a clear, `cleared(counts)` gives `current` with the inputs that have no row yet as `pending`. `record(refresh, { signal })` runs a refresh and is the one place that writes `failed`: it rejects with the error of the refresh also when the status cannot be written, and it records nothing for a stop or an [escalated failure](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md). A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
@@ -1952,6 +1954,24 @@ Each SQL destination keeps its own `View` and `ComputedDataset`, and drives thre
 The `readPassStatus` of a destination reads its sync history and gives a `PassStatus` of `@eltjs/elt`, with a `StreamPassStatus` for each stream of each connection, which names its `connection`. `combinedPass` shows the latest passes of several connections as one pass: it runs while one of them runs, and it is only as current as the least current one. `recordedPassStatus` gives the `PassStatus` of a row of the `sync_status` view, and `recordedStreamStatus` the `StreamPassStatus` of a row of `stream_status`; the destination gives each time as ISO text, and an unknown status or failure type is a `TypeError`.
 
 The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, a `DerivedDatasetStatus` for each view and computed dataset, by name, and `complete`, which is true only when there is at least one dataset and each one is complete. A destination that no run built gives `{ complete: false, datasets: [] }`, so a host that asks `complete` never takes a search index that was not built for a complete one. A dataset is `complete` when every derived row is made: it is `current`, and for a computed one no row failed and none is pending. A view has no counts, a computed dataset has them once a refresh counted its inputs, only a failed dataset has an error, and only a skipped one has `skippedBy`, the name of the failed dataset. `rule` is the `fingerprint()` of the rule in the last refresh that ended `current` and compared the rows, or null. `recordedDerivedStatuses` gives the `DerivedStatuses` of the rows of `derived_status`. It leaves out a row whose relation is gone, unless the dataset waits, failed or was skipped.
+
+With `{ of: names }`, `readDerivedStatus` gives a `TracedDerivedStatuses`: only the named datasets and all that they read, at any depth. Use it to ask about one dataset, for example a view that a release uses:
+
+```ts
+const { complete, datasets, missing } = readDerivedStatus('warehouse.db', {
+  of: ['queries'],
+});
+// queries  reads ['tickets']  fingerprint '430935d4…'
+// tickets  reads ['loaded']   fingerprint '78177ade…'
+```
+
+- `reads` holds the names that the dataset reads itself. A name that is in `datasets` or in `missing` is a derived dataset, and any other name is a table or view that a copy or the host made. A view over the reader view of a copy also names what is below that view, such as `raw_loaded`.
+- `fingerprint` changes when the definition of the dataset, or of a dataset below it, changes: the SQL of a view, or the `fingerprint()` of a rule, its key, its `reads`, its columns and the order of `from`. It does not change with the rows, nor with a dataset that this one does not read.
+- `reads` and `fingerprint` are null while they are not known. A dataset that reads nothing has `reads: []`. A dataset above one that is not known has its `reads` and a null `fingerprint`.
+- `missing` names each dataset of the walk that no refresh recorded, or whose relation is gone.
+- `complete` is true only when nothing is `missing` and each dataset of the walk is complete and has a fingerprint. Do not use a `fingerprint` when `complete` is false.
+
+The names are those of `derived_status`, so on Postgres and SQL Server they have their schema, for example `marts.queries`. See [ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md).
 
 ## Errors
 
@@ -2646,6 +2666,8 @@ function recordedFailure(failure: LoadFailure): {
 function errorMessage(error: unknown): string;
 // syncHistoryRelations: the descriptions of sync_attempts, extraction_coverage,
 //   sync_status, stream_status and derived_status.
+// derivedLineageRelation: the description of derived_lineage, which a database publishes and a
+//   SQLite file does not.
 type PassState = SyncStatus | 'running';
 // PassStatus: state, startedAt, completedAt, lastSucceededAt, currentAsOf, error and failureType.
 // StreamPassStatus: connection, stream, state, lastCompletedAt, lastSucceededAt, error and currency,
@@ -2675,6 +2697,20 @@ type DerivedStatuses = {
 function recordedDerivedStatuses(
   rows: readonly DerivedStatusRow[],
 ): DerivedStatuses;
+type TracedDerivedStatuses = {
+  readonly complete: boolean;
+  readonly datasets: readonly (DerivedDatasetStatus & DerivedLineage)[];
+  readonly missing: readonly string[];
+};
+function tracedDerivedStatuses(
+  rows: readonly {
+    readonly dataset: string;
+    readonly status: DerivedStatusRow | null;
+    readonly lineage: DerivedLineage;
+  }[],
+  names: readonly string[],
+  key: (name: string) => string,
+): TracedDerivedStatuses;
 
 // Files
 class FileReference {
@@ -2748,7 +2784,8 @@ type DocumentFile = {
 abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
   abstract readonly relations: readonly string[];
-  abstract readonly into: Destinations<Target>[Engine];
+  abstract readonly into: DerivedDestination<Target>;
+  abstract definition(): Promise<string>;
   validate(options: {
     readonly copies: readonly ConnectionCopy<Target>[];
     readonly configured: readonly ConfiguredCopy<Target>[];
@@ -2788,6 +2825,7 @@ type Reads<Target> =
   | {
       readonly kind: 'known';
       readonly datasets: readonly DerivedDataset<Target>[];
+      readonly names: readonly string[] | null;
     }
   | {
       readonly kind: 'missing';
@@ -2795,10 +2833,12 @@ type Reads<Target> =
     }
   | { readonly kind: 'unknown' };
 function knownReads<Target, Into>(options: {
+  readonly into: Into;
   readonly inputs: readonly {
     readonly into: Into;
     readonly relations: readonly string[];
   }[];
+  readonly tables?: readonly string[];
   readonly among: readonly DerivedDataset<Target>[];
   readonly sameStore: (
     destination: Destinations<Target>[Engine],
@@ -2806,6 +2846,52 @@ function knownReads<Target, Into>(options: {
   ) => boolean;
   readonly key: (name: string) => string;
 }): Reads<Target>;
+type DerivedDestination<Target> = Destinations<Target>[Engine] & {
+  lineage(): LineageStore;
+};
+type DerivedLineage =
+  | { readonly reads: readonly string[]; readonly fingerprint: string | null }
+  | { readonly reads: null; readonly fingerprint: null };
+type RecordedLineage = DerivedLineage & {
+  readonly dataset: string;
+  readonly relations: readonly string[];
+};
+// One that only derived_status knows has no lineage, and relations is null while
+// the store cannot tell what it makes.
+type LineageRow =
+  | RecordedLineage
+  | {
+      readonly dataset: string;
+      readonly relations: readonly string[] | null;
+      readonly reads: null;
+      readonly fingerprint: null;
+    };
+// The derived_lineage of one store, which a destination package implements.
+abstract class LineageStore {
+  abstract read(signal: AbortSignal | undefined): Promise<LineageRow[]>;
+  // In one transaction, which no other change can enter.
+  abstract change(
+    next: (rows: readonly LineageRow[]) => readonly RecordedLineage[],
+    signal: AbortSignal | undefined,
+  ): Promise<void>;
+  abstract key(name: string): string;
+}
+function lineageRow(
+  // With dataset, kind, relations, reads and fingerprint.
+  row: Readonly<Record<string, unknown>>,
+  options: {
+    readonly raw: (relation: string) => string;
+    readonly key: (name: string) => string;
+    readonly stored: ReadonlySet<string>;
+  },
+): LineageRow;
+function computedDefinition<Input>(options: {
+  readonly from: readonly string[];
+  readonly rule:
+    | Rule<Input, RuleColumns, readonly string[]>
+    | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
+}): Promise<string>;
+function storedLineage(reads: unknown, fingerprint: unknown): DerivedLineage;
 type RefreshTrigger =
   | { readonly kind: 'commit'; readonly tried: Set<string> }
   | { readonly kind: 'pass'; readonly tried: ReadonlySet<string> }
@@ -2890,6 +2976,8 @@ class RowRule<
       row: Row,
     ) => Exclude<RuleResult<RuleValues<Columns>>, { gone: true }>;
   });
+  // madeBy, the columns of the key and the kinds of reads
+  fingerprint(): Promise<string>;
 }
 abstract class TableRule<
   Input,
@@ -3190,6 +3278,7 @@ One use case each, with a full program that you can run:
 - [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md): a clear removes what the derived datasets made of the rows that it removes.
 - [ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md): a source says whether the writer of an upstream is there, and the time of a stream never goes back.
 - [ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md): a host drops what a connection loaded with copies that it declares no longer (withdrawn).
+- [ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md): the pipeline records what each derived dataset is made from.
 
 ## Development
 
@@ -3270,7 +3359,7 @@ src/state/
   sync-history.ts       SyncHistory and its helpers
   sync-history-relations.ts  the descriptions of the history views
   pass-status.ts        PassStatus, combinedPass and the rows that give them: the latest pass that a history records
-  derived-dataset-status.ts  DerivedStatuses and the rows that give it: what the refreshes of the derived datasets left
+  derived-dataset-status.ts  DerivedStatuses, TracedDerivedStatuses and the rows that give it: what the refreshes of the derived datasets left
 ```
 
 The files of derived data:
@@ -3281,6 +3370,9 @@ src/core/
   composite-dataset.ts  CompositeDataset: many derived datasets of one declaration
   derived-graph.ts      DerivedGraph: what each derived dataset reads, and the order of the refreshes
   derived-refreshes.ts  the refreshes of a watch, one at a time
+  computed-definition.ts  what decides the rows of a computed dataset beside its inputs
+  derived-lineage.ts    LineageStore, and the fingerprint of a dataset
+  lineage-recorder.ts   records what each dataset is made from, around its refresh
   rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
   row-rule.ts           RowRule: a rule of one row and a plain function
   table-rule.ts         TableRule, UniformTableRule, TableRuleResult

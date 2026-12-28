@@ -24,6 +24,7 @@ import { SqlServerDeduplicatingWriter } from './sql-server-deduplicating-writer.
 import { failureType } from './sql-server-failure-type.ts';
 import { SqlServerFiles } from './sql-server-files.ts';
 import { identifiers } from './sql-server-identifiers.ts';
+import { SqlServerLineage } from './sql-server-lineage.ts';
 import { type SqlServerLoad, openSqlServerLoad } from './sql-server-load.ts';
 import { readNumbering, sqlServerDatabase } from './sql-server-numbering.ts';
 import { SqlServerOverwriteDeduplicatingWriter } from './sql-server-overwrite-deduplicating-writer.ts';
@@ -96,6 +97,12 @@ export class SqlServerDestination extends Destination<
   // location.
   override location(target: SqlServerTable): string {
     return identifiers.key(target.raw);
+  }
+
+  // Where the pipeline records what the derived datasets of the database are
+  // made from (ADR 0065 of @eltjs/elt).
+  lineage(): SqlServerLineage {
+    return new SqlServerLineage(() => this.#database.dataSource());
   }
 
   // One data source for the whole run; each commit is its own transaction,

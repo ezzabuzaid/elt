@@ -23,6 +23,7 @@ import {
   type TableOutputRow,
   TableRule,
   computedColumns,
+  computedDefinition,
   knownReads,
   refreshComputed,
   refuseTakenColumns,
@@ -240,7 +241,11 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     readonly among: readonly DerivedDataset<SQLiteTable>[];
   }): Promise<Reads<SQLiteTable>> {
     return knownReads({
+      into: this.into,
       inputs: this.#from.filter((target) => target instanceof View),
+      tables: this.#from
+        .filter((target) => !(target instanceof View))
+        .map((table) => table.name),
       among,
       sameStore: sameFile,
       key: (name) => identifiers.key(name),
@@ -259,6 +264,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       kind: 'computed',
       by,
       clock,
+    });
+  }
+
+  override definition(): Promise<string> {
+    return computedDefinition({
+      from: this.#from.map(({ name }) => identifiers.key(name)),
+      rule: this.#compute.rule,
     });
   }
 

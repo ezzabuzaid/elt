@@ -144,6 +144,7 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
     readonly among: readonly DerivedDataset<SqlServerTable>[];
   }): Promise<Reads<SqlServerTable>> {
     return knownReads({
+      into: this.into,
       inputs: [{ into: this.into, relations: [this.#embeddingsName] }],
       among,
       sameStore: sameDatabase,
@@ -164,6 +165,10 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       by,
       clock,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return this.#declared;
   }
 
   override failureType(error: unknown): FailureType {

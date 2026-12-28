@@ -27,6 +27,7 @@ import {
   SqlitePassageStore,
   SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 import { install } from '@zukhruf/vectors/sqlite';
@@ -56,6 +57,7 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
+  readDerivedStatus,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -1934,4 +1936,201 @@ test('a clear of the copy leaves its text in no table of the vectorizer, nor in 
     { left: [], embedded: [] },
   );
   integrityCheck(path);
+});
+
+test('the first run after the host applies a warehouse with the lineage embeds no text again, and names what each member reads', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const { path, pipeline } = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'red car'), task('b', 'blue boat')],
+    model,
+  });
+  const former = new SqliteDeclaration(
+    warehouse.statements.filter(
+      (statement) => !statement.includes('_elt_derived_lineage'),
+    ),
+    { name: '@eltjs/elt-sqlite/warehouse' },
+  );
+  await pipeline.run();
+  const embedded = model.embedded.length;
+  {
+    using database = open(path);
+    // The position that the elt before kept of the chunks.
+    database.exec(
+      `UPDATE zukhruf_checkpoints SET version = 2, position = json_remove(json_set(position, '$.fingerprint', (SELECT "rule" FROM "docs_chunks" LIMIT 1)), '$.reads') WHERE consumer_group = 'docs_chunks'`,
+    );
+    database.exec('DELETE FROM "_elt_derived_lineage"');
+    former.apply(database, { rows: 'keep' });
+  }
+  await assert.rejects(
+    pipeline.run(),
+    /_elt_derived_lineage \(table\) is missing/,
+  );
+  {
+    using database = open(path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+
+  await pipeline.run();
+
+  const { complete, datasets } = readDerivedStatus(path, {
+    of: ['docs_passages', 'docs_passage_vectors'],
+  });
+  assert.equal(embedded, 2);
+  assert.equal(model.embedded.length, embedded);
+  assert.equal(complete, true);
+  assert.deepEqual(
+    Object.fromEntries(datasets.map(({ dataset, reads }) => [dataset, reads])),
+    {
+      docs_keywords: ['docs_chunks'],
+      docs_chunks: ['tasks'],
+      docs_embeddings: ['docs_passage_texts'],
+      docs_passage_texts: ['docs_chunks'],
+      docs_passage_vectors: ['docs_embeddings'],
+      docs_passages: ['docs_chunks', 'docs_keywords', 'raw_tasks'],
+    },
+  );
+});
+
+test('another tokenizer of the keywords moves the fingerprint of the keyword index and of the passages, and not that of the vectors, and another model moves only that of the vectors', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const rows = () => [task('a', 'red car')];
+  const directory = scratch.path;
+  const fingerprints = async (
+    options: Pick<
+      Parameters<typeof tasksPipeline>[0],
+      'keywords' | 'model'
+    > = {},
+  ) => {
+    const { path, pipeline } = tasksPipeline({ directory, rows, ...options });
+    await pipeline.run();
+    return Object.fromEntries(
+      readDerivedStatus(path, {
+        of: ['docs_passages', 'docs_passage_vectors'],
+      }).datasets.map(({ dataset, fingerprint }) => [dataset, fingerprint]),
+    );
+  };
+  const keywords = { tokenize: 'porter unicode61' };
+
+  const plain = await fingerprints();
+  const stemmed = await fingerprints({ keywords });
+  const other = await fingerprints({
+    keywords,
+    model: new LetterModel('other-letters'),
+  });
+
+  const names = Object.keys(plain);
+  assert.deepEqual(
+    names.filter((name) => plain[name] !== stemmed[name]),
+    ['docs_keywords', 'docs_passages'],
+  );
+  assert.deepEqual(
+    names.filter((name) => stemmed[name] !== other[name]),
+    ['docs_embeddings', 'docs_passage_vectors'],
+  );
+});
+
+void test.each(
+  [
+    ['cut by tokens', sizes()],
+    ['of one row each', 'none'],
+  ] as const,
+  ([passagesAre, chunking]) =>
+    test(`another key or other columns of the loaded text move the fingerprint of passages ${passagesAre} and of all that is made from them, and make each passage again`, async () => {
+      await using scratch = await new TemporaryFiles().directory('vectorizer-');
+      const rows = () => [
+        { ...task('a', 'red car', 'blue boat'), category: 'things' },
+      ];
+      const directory = scratch.path;
+      const passages = async (
+        options: Pick<
+          Parameters<typeof tasksPipeline>[0],
+          'key' | 'columns' | 'chunking'
+        >,
+      ) => {
+        const { path, pipeline } = tasksPipeline({
+          directory,
+          rows,
+          metadata: [],
+          ...options,
+        });
+        await pipeline.run();
+        const { complete, datasets } = readDerivedStatus(path, {
+          of: ['docs_passages', 'docs_passage_vectors'],
+        });
+        return {
+          complete,
+          rows: rowsOf(
+            path,
+            'SELECT "source", "text" FROM "docs_passages"',
+          ).map(({ source, text }) => [source, text]),
+          fingerprints: new Map(
+            datasets.map(({ dataset, fingerprint }) => [dataset, fingerprint]),
+          ),
+        };
+      };
+      const key = 'name';
+      const title = await passages({ chunking, key, columns: ['title'] });
+      const changes = [
+        await passages({ chunking, key, columns: ['body'] }),
+        await passages({ chunking, key, columns: ['title', 'body'] }),
+        await passages({ chunking, key: 'title', columns: ['title'] }),
+      ];
+
+      assert.deepEqual(
+        [title, ...changes].map(({ complete, rows }) => ({ complete, rows })),
+        [
+          { complete: true, rows: [['a', 'red car']] },
+          { complete: true, rows: [['a', 'blue boat']] },
+          { complete: true, rows: [['a', 'red car\nblue boat']] },
+          { complete: true, rows: [['red car', 'red car']] },
+        ],
+      );
+      for (const dataset of title.fingerprints.keys())
+        assert.equal(
+          new Set(
+            [title, ...changes].map(({ fingerprints }) =>
+              fingerprints.get(dataset),
+            ),
+          ).size,
+          4,
+          dataset,
+        );
+    }),
+);
+
+test('a view over the index of a vectorizer that only an older elt refreshed has no fingerprint until that vectorizer ran', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const rows = () => [task('a', 'red car')];
+  const { path, pipeline } = tasksPipeline({ directory: scratch.path, rows });
+  await pipeline.run();
+  {
+    using database = open(path);
+    database.exec('DELETE FROM "_elt_derived_lineage"');
+  }
+  const over = () =>
+    new Pipeline<SQLiteTable>({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [],
+      derived: [
+        new View({
+          into: new SQLiteDestination({ path }),
+          name: 'indexed',
+          description: 'The indexed texts.',
+          columns: { text: 'The text.' },
+          sql: 'SELECT "text" FROM "docs_passages_fts"',
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    }).run();
+  const complete = () => readDerivedStatus(path, { of: ['indexed'] }).complete;
+
+  await over();
+  const former = complete();
+  await pipeline.run();
+  await over();
+
+  assert.deepEqual([former, complete()], [false, true]);
 });

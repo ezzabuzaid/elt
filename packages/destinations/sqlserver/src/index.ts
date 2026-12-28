@@ -1,4 +1,9 @@
-export type { DerivedDatasetStatus, DerivedStatuses } from '@eltjs/elt';
+export type {
+  DerivedDatasetStatus,
+  DerivedLineage,
+  DerivedStatuses,
+  TracedDerivedStatuses,
+} from '@eltjs/elt';
 export { ComputedDataset } from './computed-dataset.ts';
 export type { SqlServerReading } from './sql-server-as-of.ts';
 export { SqlServerColumn } from './sql-server-column.ts';

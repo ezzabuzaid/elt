@@ -146,3 +146,20 @@ export const syncHistoryRelations = {
     },
   },
 } as const satisfies Record<string, ReaderRelation>;
+
+// The view of derived_lineage that a database publishes, whose readers cannot
+// read the tables of elt. A SQLite file has no such readers and publishes none.
+export const derivedLineageRelation = {
+  name: 'derived_lineage',
+  description:
+    'One row per derived dataset, a view or a computed dataset, and what it was made from when its last refresh ended. Compare two values of fingerprint to learn whether the definition of the dataset, or of anything below it, changed between them. It does not tell whether the refreshes succeeded; read derived_status for that, of the dataset and of each one below it.',
+  columns: {
+    dataset: 'Name of the dataset, as in derived_status.',
+    relations:
+      'Names of the relations that the dataset makes, its own name first, by each of which another dataset can read it.',
+    reads:
+      'Names of the relations that the dataset reads itself: a derived dataset by its name in this relation, and any other name is a table or view that a copy or the host made. NULL while that is not known: a refresh runs or failed since the dataset changed, or the store cannot tell. An empty list is a dataset that reads nothing.',
+    fingerprint:
+      'SHA-256 of the definition of the dataset, its SQL or its rule with what the rule reads, and of each name in reads with its own fingerprint, so it covers all that is below. NULL while something below is not known.',
+  },
+} as const satisfies ReaderRelation;

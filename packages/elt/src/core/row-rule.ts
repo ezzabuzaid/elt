@@ -111,6 +111,15 @@ export class RowRule<
     return this.#madeBy;
   }
 
+  // read depends on the key columns and the kinds too.
+  override async fingerprint(): Promise<string> {
+    return JSON.stringify([
+      this.#madeBy,
+      this.#keyColumns,
+      Object.entries(this.#kinds),
+    ]);
+  }
+
   override async compute(
     rows: readonly Row<Reads>[],
   ): Promise<readonly RowResult<Columns>[]> {

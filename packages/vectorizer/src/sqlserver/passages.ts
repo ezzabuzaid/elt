@@ -163,6 +163,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     readonly among: readonly DerivedDataset<SqlServerTable>[];
   }): Promise<Reads<SqlServerTable>> {
     return knownReads({
+      into: this.into,
       inputs: [
         { into: this.into, relations: [this.#partsName, this.#sourceName] },
       ],
@@ -185,6 +186,10 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       by,
       clock,
     });
+  }
+
+  override async definition(): Promise<string> {
+    return JSON.stringify([this.#join, this.#metadata, this.#language]);
   }
 
   override failureType(error: unknown): FailureType {
