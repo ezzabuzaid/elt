@@ -38,18 +38,18 @@
     "access": "public"
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.861",
-    "@zukhruf/checkpoint": "^0.8.861",
-    "@zukhruf/database": "^0.8.861",
-    "@zukhruf/fs": "^0.8.861",
-    "@zukhruf/snapshot-differential": "^0.8.861",
-    "@zukhruf/sqlite-open": "^0.8.861",
-    "@zukhruf/vectors": "^0.8.861",
+    "@zukhruf/async": "^0.8.863",
+    "@zukhruf/checkpoint": "^0.8.863",
+    "@zukhruf/database": "^0.8.863",
+    "@zukhruf/fs": "^0.8.863",
+    "@zukhruf/snapshot-differential": "^0.8.863",
+    "@zukhruf/sqlite-open": "^0.8.863",
+    "@zukhruf/vectors": "^0.8.863",
     "canonicalize": "^5.1.0"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.861",
-    "@zukhruf/process": "^0.8.861",
-    "@zukhruf/testing": "^0.8.861"
+    "@zukhruf/parameterized-test": "^0.8.863",
+    "@zukhruf/process": "^0.8.863",
+    "@zukhruf/testing": "^0.8.863"
   }
 }
