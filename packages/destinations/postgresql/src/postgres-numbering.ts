@@ -139,6 +139,31 @@ export async function closeLoad(
   await close(prepared(sql), load, closedAt);
 }
 
+// Gives a row while no later load of its owner closed load. The transaction that
+// asks holds that row until it ends, so no close runs beside it.
+export function openRow(
+  run: Run,
+  load: string,
+): Promise<readonly PostgresRow[]> {
+  return run(
+    `SELECT 1 FROM ${loads} WHERE "id" = $1 AND "closed_at" IS NULL FOR SHARE`,
+    [load],
+  );
+}
+
+// Whether a load of owner committed after number.
+export async function committedSince(
+  sql: Queries,
+  owner: LoadOwner,
+  number: number,
+): Promise<boolean> {
+  const [column, name] = owned(owner);
+  const [answer] = await sql.unsafe<{ committed: boolean }[]>(
+    `SELECT EXISTS (SELECT 1 FROM ${commits} AS c JOIN ${loads} AS l ON l."id" = c."load" WHERE c."number" > ${String(Math.trunc(number))} AND l."${column}" = ${literal(name)}) AS "committed"`,
+  );
+  return answer?.committed !== false;
+}
+
 async function close(run: Run, load: string, closedAt: Date): Promise<void> {
   await run(
     `UPDATE ${loads} SET "closed_at" = $1 WHERE "id" = $2 AND "closed_at" IS NULL`,
@@ -187,10 +212,7 @@ async function takeNumber<T>(
       [],
     ),
     run(letGo, []),
-    run(
-      `SELECT 1 FROM ${loads} WHERE "id" = $1 AND "closed_at" IS NULL FOR SHARE`,
-      [load],
-    ),
+    openRow(run, load),
     run(
       `INSERT INTO ${commits} ("number", "load", "committed_at")
       SELECT currval(${literal(numbers)}), "id", $1::timestamptz FROM ${loads}
@@ -327,6 +349,21 @@ export function expiring(changedIn: string, by: 'type' | 'clear'): string {
 // numbering's: nextval set the session's currval.
 export const takenNumber = `currval(${literal(numbers)})::integer`;
 
+// The newest number that the sequence gave out, also to a commit that did not
+// end.
+const newest = `(SELECT CASE WHEN "is_called" THEN "last_value" ELSE 0 END::integer FROM ${numbers})`;
+
+// The epoch and min_valid of the numbering, and the newest number it gave out.
+export async function numberingNow(
+  sql: Queries,
+): Promise<Pick<Numbering, 'epoch' | 'minValid'> & { newest: number }> {
+  const [row] = await sql.unsafe<
+    { epoch: string; min_valid: number; newest: number }[]
+  >(`SELECT "epoch", "min_valid", ${newest} AS "newest" FROM ${epochs}`);
+  if (row === undefined) throw new Error('The database has no epoch');
+  return { epoch: row.epoch, minValid: row.min_valid, newest: row.newest };
+}
+
 // The high-water mark of the numbering, or null when the database has none.
 export async function settledMark(sql: postgres.Sql): Promise<number | null> {
   try {
@@ -345,12 +382,11 @@ export async function settledMark(sql: postgres.Sql): Promise<number | null> {
 export async function settledIn(sql: Queries): Promise<number> {
   await sql.unsafe(`SELECT pg_advisory_xact_lock(${gate})`, [], fixedText);
   const [mark] = await sql.unsafe<{ taken: number; held: number | null }[]>(
-    `SELECT CASE WHEN "is_called" THEN "last_value" ELSE 0 END::integer AS "taken",
+    `SELECT ${newest} AS "taken",
       (SELECT min("objid"::bigint)::integer FROM pg_locks
         WHERE "locktype" = 'advisory' AND "objsubid" = 2
           AND "database" = (SELECT "oid" FROM pg_database WHERE "datname" = current_database())
-          AND "classid" = (${numberLock}::bigint & 4294967295)::oid) AS "held"
-    FROM ${numbers}`,
+          AND "classid" = (${numberLock}::bigint & 4294967295)::oid) AS "held"`,
     [],
     fixedText,
   );

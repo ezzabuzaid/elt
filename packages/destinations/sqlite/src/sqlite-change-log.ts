@@ -1,14 +1,21 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import type { CheckpointStore } from '@zukhruf/checkpoint';
+import type { CheckpointStore, Write } from '@zukhruf/checkpoint';
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
-import type { ChangeLog, InputLog, InputMark, Numbering } from '@eltjs/elt';
+import type {
+  ChangeLog,
+  InputLog,
+  InputMark,
+  Numbering,
+  OutputLog,
+} from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
-import { readNumbering } from './sqlite-loads.ts';
+import { type SQLiteLoad, readNumbering } from './sqlite-loads.ts';
+import { commits, epochs } from './sqlite-warehouse.ts';
 
 // A table of from as its log keeps it, in the file that holds it: the raw
 // table that names the commit of each row, and the history that names the
@@ -34,8 +41,8 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
   readonly dataset: string;
   readonly declaration: string;
   readonly store: CheckpointStore<'sqlite'>;
-  // The file of the dataset.
-  readonly #database: DatabaseSync;
+  // The load of the refresh, in the file of the dataset.
+  readonly #load: SQLiteLoad;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -46,7 +53,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     dataset,
     declaration,
     store,
-    database,
+    load,
     tables,
     outputs,
     output,
@@ -54,7 +61,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     readonly dataset: string;
     readonly declaration: string;
     readonly store: CheckpointStore<'sqlite'>;
-    readonly database: DatabaseSync;
+    readonly load: SQLiteLoad;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -62,7 +69,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     this.dataset = dataset;
     this.declaration = declaration;
     this.store = store;
-    this.#database = database;
+    this.#load = load;
     this.#tables = tables;
     this.#outputs = outputs;
     this.#output = output;
@@ -90,33 +97,52 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     return logs;
   }
 
-  async outputs(): Promise<Readonly<Record<string, string>> | null> {
-    const found = identities(this.#database, this.#outputs);
-    return found === null
-      ? null
-      : Object.fromEntries(
-          Object.entries(found).map(([name, id]) => [name, String(id)]),
-        );
+  async outputs(): Promise<OutputLog> {
+    const { database } = this.#load;
+    const found = identities(database, this.#outputs);
+    const numbering = database
+      .prepare(
+        `SELECT "epoch", "min_valid", (SELECT coalesce(max("number"), 0) FROM ${commits}) AS "newest" FROM ${epochs}`,
+      )
+      .get();
+    if (numbering === undefined) throw new Error('The file has no epoch');
+    return {
+      identity: found === null ? null : JSON.stringify(found),
+      epoch: String(numbering.epoch),
+      minValid: Number(numbering.min_valid),
+      mark: Number(numbering.newest),
+    };
   }
 
   async changedSince(
-    marked: readonly InputMark<SQLiteInput>[],
+    inputs: readonly InputMark<SQLiteInput>[],
+    outputsMark: number,
   ): Promise<boolean> {
-    return marked.some(({ input: { file, raw, history }, mark }) => {
-      using database = open(file, { readOnly: true, timeout: busyTimeout });
-      return (
-        database
-          .prepare(
-            `SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(raw)} WHERE "committed_in" > ?) OR EXISTS (SELECT 1 FROM ${quoteIdentifier(history)} WHERE "replaced_in" > ?) AS "changed"`,
-          )
-          .get(mark, mark)?.changed !== 0
-      );
-    });
+    return (
+      this.#load.committedSince(outputsMark) ||
+      inputs.some(({ input: { file, raw, history }, mark }) => {
+        using database = open(file, { readOnly: true, timeout: busyTimeout });
+        return (
+          database
+            .prepare(
+              `SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(raw)} WHERE "committed_in" > ?) OR EXISTS (SELECT 1 FROM ${quoteIdentifier(history)} WHERE "replaced_in" > ?) AS "changed"`,
+            )
+            .get(mark, mark)?.changed !== 0
+        );
+      })
+    );
+  }
+
+  whileOpen(closed: Error): Write<'sqlite'> {
+    return () => {
+      if (!this.#load.isOpen) throw closed;
+      return undefined;
+    };
   }
 
   async failed(): Promise<boolean> {
     return (
-      this.#database
+      this.#load.database
         .prepare(
           `SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(this.#output)} WHERE "status" = 'failed') AS "failed"`,
         )

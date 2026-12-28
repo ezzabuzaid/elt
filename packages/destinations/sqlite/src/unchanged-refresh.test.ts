@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -23,6 +23,7 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
+  View,
 } from './index.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -33,17 +34,18 @@ const written = {
 // A rule over the ref of each row, which records the columns of each row it
 // reads and counts each identity it gives; its version is its identity and
 // its fingerprint, and a test changes it as a new model would. It refuses
-// each ref in failing.
+// each ref in failing, and a ref in throwing fails its call.
 class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The ref.' };
   override readonly output = written;
-  override readonly batch = 100;
+  override batch = 100;
   override readonly concurrency = 1;
   override readonly reads = ['ref'] as const;
   // Whether the rule can identify an input, as while the disk of a file is there.
   identified = true;
   computed = 0;
   readonly failing = new Set<string>();
+  readonly throwing = new Set<string>();
   version = 'refs-1';
   rows: string[][] = [];
   identities = 0;
@@ -70,6 +72,8 @@ class Refs extends Rule<string, typeof written, readonly ['ref']> {
     inputs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<typeof written>>[]> {
     this.computed += inputs.length;
+    if (inputs.some((input) => this.throwing.has(input)))
+      throw new Error('the model is down');
     return inputs.map((input) =>
       this.failing.has(input)
         ? { error: `the rule refused ${input}` }
@@ -275,6 +279,370 @@ test('a new fingerprint of the rule makes the next refresh read its inputs and m
   ]);
 });
 
+// A version of the program that fills ref_text with a text of each row of from,
+// one input in each call, after onInput, which can fail the call, stop the run
+// or do what another program does meanwhile.
+type Version = {
+  readonly name: string;
+  readonly column?: 'ref' | 'other';
+  readonly from?: 'items' | 'others' | 'seen';
+  readonly description?: string;
+  readonly onInput?: (
+    input: string,
+  ) => Promise<{ readonly gone: true } | undefined>;
+};
+
+// Runs a version once, with the ids of its rows, on the file of directory, and
+// gives how it ended, the texts it left and how many inputs it computed.
+async function program(
+  directory: string,
+  {
+    name,
+    column = 'ref',
+    from = 'items',
+    description = 'A text of each row.',
+    onInput = async () => undefined,
+  }: Version,
+  {
+    ids = ['a', 'b', 'c'],
+    signal,
+    clear = false,
+  }: {
+    readonly ids?: readonly string[];
+    readonly signal?: AbortSignal;
+    readonly clear?: boolean;
+  } = {},
+) {
+  let computed = 0;
+  class Texts extends UniformRule<string, typeof written, readonly string[]> {
+    override readonly key = { name: 'id', description: 'The row.' };
+    override readonly output = written;
+    override readonly batch = 1;
+    override readonly concurrency = 1;
+    override readonly reads = ['id', column];
+
+    override read(row: LoadedRow<string>) {
+      return { key: String(row.id), input: String(row[column]) };
+    }
+
+    override async madeBy() {
+      return name;
+    }
+
+    override async compute(inputs: readonly string[]) {
+      const results = [];
+      for (const input of inputs) {
+        computed += 1;
+        results.push(
+          (await onInput(input)) ?? { value: { text: `${name} ${input}` } },
+        );
+      }
+      return results;
+    }
+  }
+  const stream = (of: string) =>
+    ({
+      description: 'Rows with two refs.',
+      jsonSchema: {
+        type: 'object',
+        description: 'A row.',
+        properties: {
+          id: { type: 'string', description: 'Row id.' },
+          ref: { type: 'string', description: 'A ref.' },
+          other: { type: 'string', description: 'Another ref.' },
+        },
+        required: ['id', 'ref', 'other'],
+      },
+      primaryKey: ['id'],
+      snapshot: () =>
+        ids.map((id) => ({ id, ref: `${id} of ${of}`, other: `other ${id}` })),
+    }) as const;
+  const source = new IterableSource({
+    identity: 'rows',
+    streams: { items: stream('items'), others: stream('others') },
+  });
+  const into = withWarehouse(
+    new SQLiteDestination({ path: join(directory, 'data.sqlite') }),
+  );
+  const relations = {
+    items: into.table('items'),
+    others: into.table('others'),
+    seen: new View({
+      into,
+      name: 'seen',
+      description: 'Each item.',
+      columns: { id: 'Item id.', ref: 'Its ref.' },
+      sql: 'SELECT id, ref FROM items',
+    }),
+  };
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'rows',
+        source,
+        destination: into,
+        steps: [
+          new Copy(source.streams.items, relations.items),
+          new Copy(source.streams.others, relations.others),
+        ],
+      }),
+    ],
+    derived: [
+      relations.seen,
+      new ComputedDataset({
+        into,
+        name: 'ref_text',
+        description,
+        from: [relations[from]],
+        compute: new Texts(),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const [ended] = await Promise.allSettled([
+    clear ? pipeline.clear() : pipeline.run({ signal }),
+  ]);
+  using database = open(into.path, { readOnly: true });
+  return {
+    ended: ended.status,
+    texts: database
+      .prepare('SELECT text FROM ref_text ORDER BY id')
+      .all()
+      .map(({ text }) => text),
+    computed,
+  };
+}
+
+const failsAfterFirstCall = () => {
+  let calls = 0;
+  return async () => {
+    calls += 1;
+    if (calls > 1) throw new Error('the update fails');
+    return undefined;
+  };
+};
+
+const own = ['v1 a of items', 'v1 b of items', 'v1 c of items'];
+
+void test.each(
+  [
+    [
+      'of another version of the rule fails after its first batch',
+      { name: 'v2', onInput: failsAfterFirstCall() },
+      ['v2 a of items', 'v1 b of items', 'v1 c of items'],
+    ],
+    [
+      'that reads another column fails after its first batch',
+      { name: 'v1', column: 'other', onInput: failsAfterFirstCall() },
+      ['v1 other a', 'v1 b of items', 'v1 c of items'],
+    ],
+    [
+      'that reads another table fails after its first batch',
+      { name: 'v1', from: 'others', onInput: failsAfterFirstCall() },
+      ['v1 a of others', 'v1 b of items', 'v1 c of items'],
+    ],
+    [
+      'with another description fails after its first batch',
+      { name: 'v2', description: 'Another.', onInput: failsAfterFirstCall() },
+      ['v2 a of items', 'v1 b of items', 'v1 c of items'],
+    ],
+    [
+      'with another description succeeds',
+      { name: 'v2', description: 'Another.' },
+      ['v2 a of items', 'v2 b of items', 'v2 c of items'],
+    ],
+    [
+      'that reads a view fails after its first batch',
+      { name: 'v2', from: 'seen', onInput: failsAfterFirstCall() },
+      ['v2 a of items', 'v1 b of items', 'v1 c of items'],
+    ],
+    [
+      'that reads a view succeeds',
+      { name: 'v2', from: 'seen' },
+      ['v2 a of items', 'v2 b of items', 'v2 c of items'],
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    Version,
+    readonly string[],
+  ])[],
+  ([update, version, left]) =>
+    test(`after an update ${update}, the program before it makes each output that the update wrote again, with no input changed, and then none`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-unchanged-',
+      );
+      await program(scratch.path, { name: 'v1' });
+      const updated = await program(scratch.path, version);
+
+      const back = await program(scratch.path, { name: 'v1' });
+      const again = await program(scratch.path, { name: 'v1' });
+
+      assert.deepEqual(updated.texts, left);
+      assert.deepEqual(
+        [back, again],
+        [
+          {
+            ended: 'fulfilled',
+            texts: own,
+            computed: left.filter((text) => !own.includes(text)).length,
+          },
+          { ended: 'fulfilled', texts: own, computed: 0 },
+        ],
+      );
+    }),
+);
+
+test('after an update that its signal stopped, the program before it makes each output that the update wrote again, with no input changed', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  await program(scratch.path, { name: 'v1' });
+  const stop = new AbortController();
+  const stopped = await program(
+    scratch.path,
+    {
+      name: 'v2',
+      onInput: async (input) => {
+        if (input.startsWith('b')) stop.abort();
+        return undefined;
+      },
+    },
+    { signal: stop.signal },
+  );
+
+  const back = await program(scratch.path, { name: 'v1' });
+
+  assert.equal(stopped.texts[0], 'v2 a of items');
+  assert.deepEqual(back.texts, own);
+});
+
+test('after another program cleared the dataset, the next run makes each output again', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  await program(scratch.path, { name: 'v1' });
+  const cleared = await program(
+    scratch.path,
+    { name: 'v2', from: 'seen' },
+    { clear: true },
+  );
+
+  const back = await program(scratch.path, { name: 'v1' });
+
+  assert.deepEqual(cleared.texts, []);
+  assert.deepEqual(back, { ended: 'fulfilled', texts: own, computed: 3 });
+});
+
+test('a refresh whose load another program closed keeps no position, so the next run makes each output that the other program wrote again', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  await program(scratch.path, { name: 'v1' }, { ids: ['a', 'b'] });
+  let left: readonly unknown[] = [];
+  // The other program runs whole while this one computes its last input, which
+  // then gives no row, so no write of this one meets its closed load.
+  await program(scratch.path, {
+    name: 'v1',
+    onInput: async (input) => {
+      if (left.length > 0 || !input.startsWith('c')) return undefined;
+      left = (await program(scratch.path, { name: 'v2', from: 'seen' })).texts;
+      return { gone: true };
+    },
+  });
+
+  const back = await program(scratch.path, { name: 'v1' });
+
+  assert.deepEqual(left, ['v2 a of items', 'v2 b of items', 'v2 c of items']);
+  assert.deepEqual(back.texts, own);
+});
+
+test('an input that is gone when the program before a failed update computes it does not keep the output of the update for good', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  await program(scratch.path, { name: 'v1' });
+  await program(scratch.path, { name: 'v2', onInput: failsAfterFirstCall() });
+  const gone = await program(scratch.path, {
+    name: 'v1',
+    onInput: async (input) =>
+      input.startsWith('a') ? { gone: true } : undefined,
+  });
+
+  const back = await program(scratch.path, { name: 'v1' });
+  const again = await program(scratch.path, { name: 'v1' });
+
+  assert.equal(gone.texts[0], 'v2 a of items');
+  assert.deepEqual(
+    [back, again],
+    [
+      { ended: 'fulfilled', texts: own, computed: 1 },
+      { ended: 'fulfilled', texts: own, computed: 0 },
+    ],
+  );
+});
+
+test('an input that is gone at each run and has no output does not make the next run compute it again', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  const version: Version = {
+    name: 'v1',
+    onInput: async (input) =>
+      input.startsWith('a') ? { gone: true } : undefined,
+  };
+  const first = await program(scratch.path, version);
+
+  const again = await program(scratch.path, version);
+
+  assert.deepEqual(
+    [first, again],
+    [
+      { ended: 'fulfilled', texts: own.slice(1), computed: 3 },
+      { ended: 'fulfilled', texts: own.slice(1), computed: 0 },
+    ],
+  );
+});
+
+test('an input that the rule cannot identify now keeps its output after a refresh of the same rule failed, and not the output that a failed refresh of another rule wrote', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  const refs = refsImport(scratch.path, { notes: false });
+  refs.rule.batch = 1;
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  // Another rule makes a again and fails at b.
+  refs.rule.version = 'refs-2';
+  refs.rule.throwing.add('b');
+  await assert.rejects(refs.pipeline.run(), /the model is down/);
+  const other = refs.read(outputs);
+  refs.rule.version = 'refs-1';
+  refs.rule.identified = false;
+  refs.rule.throwing.clear();
+  await refs.pipeline.run();
+  const back = refs.read(outputs);
+  // The same rule fails at the new c.
+  refs.host.items = [...refs.host.items, { id: '3', ref: 'c' }];
+  refs.rule.throwing.add('c');
+  await assert.rejects(refs.pipeline.run(), /the model is down/);
+  refs.rule.throwing.clear();
+  refs.rule.computed = 0;
+
+  await refs.pipeline.run();
+
+  assert.deepEqual(other, [
+    { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+  assert.deepEqual(back, [
+    { ref: 'a', rule: 'the rule itself', text: 'a @ refs-1' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+  assert.deepEqual(
+    { computed: refs.rule.computed, outputs: refs.read(outputs) },
+    {
+      computed: 1,
+      outputs: [
+        ...back,
+        { ref: 'c', rule: 'the rule itself', text: 'c @ refs-1' },
+      ],
+    },
+  );
+});
+
 test('a failed output row makes the refresh after the passes read its inputs and try it again, with no input changed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
@@ -387,7 +755,7 @@ test('a table of the dataset dropped by hand makes the next refresh compare its 
   ]);
 });
 
-test('the first refresh after an upgrade from an elt whose position did not keep the columns of the rule reads its inputs once, and makes no output again, also of an input that the rule cannot identify now', async () => {
+test('after an upgrade from an elt whose position kept only the rule of its columns, no refresh makes an output again while the rule cannot identify its input, and each one compares the inputs until it can', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
   refs.host.items = [
@@ -402,15 +770,111 @@ test('the first refresh after an upgrade from an elt whose position did not keep
   refs.rule.identities = 0;
 
   await refs.pipeline.run();
-  const first = { asked: refs.rule.identities, computed: refs.rule.computed };
+  const first = refs.rule.identities;
+  await refs.pipeline.run();
+  const second = refs.rule.identities;
+  refs.rule.identified = true;
+  await refs.pipeline.run();
+  const settled = refs.rule.identities;
   await refs.pipeline.run();
 
-  assert.deepEqual(first, { asked: 2, computed: 2 });
-  assert.deepEqual(
-    { asked: refs.rule.identities, computed: refs.rule.computed },
-    first,
-  );
+  assert.ok(second > first, 'the second run compared no input');
+  assert.equal(refs.rule.identities, settled);
+  assert.equal(refs.rule.computed, 2);
 });
+
+test('after the file got another epoch, as a restored store does, an output stays while the rule cannot identify its input, and is not made again when it can', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  const refs = refsImport(scratch.path, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  const made = refs.read(outputs);
+  refs.change(`UPDATE "_elt_epoch" SET "epoch" = 'restored'`);
+  refs.rule.identified = false;
+  refs.rule.failing.add('a').add('b');
+  await refs.pipeline.run();
+  const away = refs.read(outputs);
+  refs.rule.identified = true;
+  refs.rule.failing.clear();
+  await refs.pipeline.run();
+  const settled = refs.rule.identities;
+
+  await refs.pipeline.run();
+
+  assert.deepEqual(away, made);
+  assert.deepEqual(refs.read(outputs), made);
+  assert.equal(refs.rule.computed, 2);
+  assert.equal(refs.rule.identities, settled);
+});
+
+test('after an upgrade from an elt whose position kept no mark of the outputs, an output that a failed update wrote stays only while the rule cannot identify its input', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
+  const refs = refsImport(scratch.path, { notes: false });
+  refs.rule.batch = 1;
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  refs.rule.throwing.add('b');
+  await assert.rejects(refs.pipeline.run(), /the model is down/);
+  refs.change(
+    `UPDATE zukhruf_checkpoints SET version = 3 WHERE position LIKE '%"fingerprint"%'`,
+  );
+  refs.rule.version = 'refs-1';
+  refs.rule.throwing.clear();
+  refs.rule.identified = false;
+  await refs.pipeline.run();
+  const unidentified = refs.read(outputs);
+  refs.rule.identified = true;
+
+  await refs.pipeline.run();
+
+  assert.deepEqual(unidentified, [
+    { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+  assert.deepEqual(refs.read(outputs), [
+    { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+});
+
+void test.each(
+  [
+    ['identifies each input', true],
+    ['never identifies an input', false],
+  ] as const,
+  ([identifies, identified]) =>
+    test(`the first refresh after an upgrade from an elt whose position kept no mark of the outputs reads the inputs of a rule that ${identifies} once, and makes no output again`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-unchanged-',
+      );
+      const refs = refsImport(scratch.path, { notes: false });
+      refs.host.items = [
+        { id: '1', ref: 'a' },
+        { id: '2', ref: 'b' },
+      ];
+      refs.rule.identified = identified;
+      await refs.pipeline.run();
+      refs.change(
+        `UPDATE zukhruf_checkpoints SET version = 3 WHERE position LIKE '%"fingerprint"%'`,
+      );
+      refs.rule.identities = 0;
+
+      await refs.pipeline.run();
+      await refs.pipeline.run();
+
+      assert.deepEqual(
+        { asked: refs.rule.identities, computed: refs.rule.computed },
+        { asked: 2, computed: 2 },
+      );
+    }),
+);
 
 test('a rule that reads another column makes the next refresh make each output again, with no input changed and the version of the rule the same', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');

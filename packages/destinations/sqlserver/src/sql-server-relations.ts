@@ -7,9 +7,13 @@ type Relations = ReadonlyMap<
   { readonly identity: string | null; readonly columns: readonly string[] }
 >;
 
-// The identity and the columns of each of names, in one statement. The
-// identity is the object_id and the create_date of the relation, which one
-// dropped and made again does not keep.
+// The identity of the row of sys.objects that alias names, or null when it has
+// none: the object_id and the create_date of the relation, which one dropped
+// and made again does not keep.
+export const identityOf = (alias: string) =>
+  `IIF(${alias}.[object_id] IS NULL, NULL, CONCAT(${alias}.[object_id], N' ', CONVERT(nvarchar(30), ${alias}.[create_date], 126)))`;
+
+// The identity and the columns of each of names, in one statement.
 export async function relations(
   connection: SqlServerQueryable,
   names: readonly string[],
@@ -20,7 +24,7 @@ export async function relations(
     { readonly identity: string | null; readonly columns: string[] }
   >();
   for (const row of await connection.query(
-    `SELECT r.[value] AS [name], IIF(o.[object_id] IS NULL, NULL, CONCAT(o.[object_id], N' ', CONVERT(nvarchar(30), o.[create_date], 126))) AS [identity], c.[name] AS [column]
+    `SELECT r.[value] AS [name], ${identityOf('o')} AS [identity], c.[name] AS [column]
      FROM OPENJSON(@names) AS r
      LEFT JOIN sys.objects AS o ON o.[object_id] = OBJECT_ID(r.[value])
      LEFT JOIN sys.columns AS c ON c.[object_id] = o.[object_id]

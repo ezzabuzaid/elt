@@ -402,7 +402,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
             store: new CheckpointStore(
               new SqlServerDatabase(load.dataSource, { schema: warehouse }),
             ),
-            connection: load.dataSource,
+            load,
             tables,
             outputs: this.#outputRelations,
             output: this.#output.table,
@@ -587,7 +587,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
       for await (const row of connection.stream(
-        `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [rule], [status] FROM ${table}`,
+        `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [rule], [status], [committed_in] FROM ${table}`,
         {},
         { signal },
       ))
@@ -595,6 +595,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
           inputHash: String(row.input_hash),
           rule: String(row.rule),
           status: String(row.status),
+          committedIn: Number(row.committed_in),
         });
       const taken = await reused(connection, rows, [...reuse(rows)]);
       const gone = [...rows.keys()]

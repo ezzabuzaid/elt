@@ -133,6 +133,29 @@ export class SQLiteLoad implements Disposable {
     return Number(row.number);
   }
 
+  // Whether no later load of the owner closed this one.
+  get isOpen(): boolean {
+    return (
+      this.database
+        .prepare(
+          `SELECT 1 FROM ${loads} WHERE "id" = ? AND "closed_at" IS NULL`,
+        )
+        .get(this.#id) !== undefined
+    );
+  }
+
+  // Whether a load of the owner committed after number.
+  committedSince(number: number): boolean {
+    const [column, name] = owned(this.#owner);
+    return (
+      this.database
+        .prepare(
+          `SELECT 1 FROM ${commits} AS c JOIN ${loads} AS l ON l."id" = c."load" WHERE c."number" > ? AND l.${column} = ? LIMIT 1`,
+        )
+        .get(number, name) !== undefined
+    );
+  }
+
   [Symbol.dispose](): void {
     try {
       if (this.database.isTransaction) this.database.exec('ROLLBACK');

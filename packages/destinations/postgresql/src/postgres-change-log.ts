@@ -1,9 +1,9 @@
-import type { CheckpointStore } from '@zukhruf/checkpoint';
+import type { CheckpointStore, Write } from '@zukhruf/checkpoint';
 
-import type { ChangeLog, InputLog, InputMark } from '@eltjs/elt';
+import type { ChangeLog, InputLog, InputMark, OutputLog } from '@eltjs/elt';
 
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
-import { epochs, settledIn } from './postgres-numbering.ts';
+import { numberingNow, settledIn } from './postgres-numbering.ts';
 import { relations } from './postgres-relations.ts';
 
 // A table of from as its log keeps it: the raw table that names the commit of
@@ -58,43 +58,59 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
 
   async inputs(): Promise<readonly PostgresInput[] | null> {
     const { sql } = this.#load;
-    const [found, [epoch]] = await Promise.all([
+    const [found, { epoch, minValid }] = await Promise.all([
       oids(
         sql,
         this.#tables.flatMap(({ raw, history }) => [raw, history]),
       ),
-      sql.unsafe<{ epoch: string; min_valid: number }[]>(
-        `SELECT "epoch", "min_valid" FROM ${epochs}`,
-      ),
+      numberingNow(sql),
     ]);
-    if (epoch === undefined) throw new Error('The database has no epoch');
     if (found === null) return null;
     return this.#tables.map(({ raw, history }) => ({
       identity: JSON.stringify([found[raw], found[history]]),
-      epoch: epoch.epoch,
-      minValid: epoch.min_valid,
+      epoch,
+      minValid,
       raw,
       history,
       mark: () => this.#load.transaction((sql) => settledIn(sql)),
     }));
   }
 
-  outputs(): Promise<Readonly<Record<string, string>> | null> {
-    return oids(this.#load.sql, this.#outputs);
+  async outputs(): Promise<OutputLog> {
+    const { sql } = this.#load;
+    const [found, { epoch, minValid, newest }] = await Promise.all([
+      oids(sql, this.#outputs),
+      numberingNow(sql),
+    ]);
+    return {
+      identity: found === null ? null : JSON.stringify(found),
+      epoch,
+      minValid,
+      mark: newest,
+    };
   }
 
   async changedSince(
-    marked: readonly InputMark<PostgresInput>[],
+    inputs: readonly InputMark<PostgresInput>[],
+    outputsMark: number,
   ): Promise<boolean> {
-    const answers = await Promise.all(
-      marked.map(({ input: { raw, history }, mark }) => {
+    const answers = await Promise.all([
+      this.#load.committedSince(outputsMark),
+      ...inputs.map(async ({ input: { raw, history }, mark }) => {
         const since = String(Math.trunc(mark));
-        return this.#load.sql.unsafe<{ changed: boolean }[]>(
+        const [answer] = await this.#load.sql.unsafe<{ changed: boolean }[]>(
           `SELECT EXISTS (SELECT 1 FROM ${raw} WHERE "committed_in" > ${since}) OR EXISTS (SELECT 1 FROM ${history} WHERE "replaced_in" > ${since}) AS "changed"`,
         );
+        return answer?.changed !== false;
       }),
-    );
-    return answers.some(([answer]) => answer?.changed !== false);
+    ]);
+    return answers.includes(true);
+  }
+
+  whileOpen(closed: Error): Write<'postgres'> {
+    return async ({ queryable }) => {
+      if (!(await this.#load.isOpen(queryable))) throw closed;
+    };
   }
 
   async failed(): Promise<boolean> {

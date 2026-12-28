@@ -135,6 +135,8 @@ export type StoredOutput = {
   readonly inputHash: string;
   readonly rule: string;
   readonly status: string;
+  // The commit that last wrote the row.
+  readonly committedIn: number;
 };
 
 // The columns that each output row has, whatever the rule made.
@@ -258,9 +260,9 @@ type Refresh<Compute, Row, Logged extends InputLog, E extends Engine> = {
   readonly trigger: RefreshTrigger;
   readonly signal: AbortSignal | undefined;
   // The change log of the inputs, by which a refresh ends current at once
-  // while no input changed since the last refresh that ended current (ADR
-  // 0046); null while an input keeps no log of its changes, such as a view,
-  // so each refresh reads every input.
+  // while no input and no output changed since the last refresh that ended
+  // current (ADR 0046); null while an input keeps no log of its changes, such
+  // as a view, so each refresh reads every input.
   readonly log: ChangeLog<Logged, E> | null;
 };
 
@@ -299,8 +301,8 @@ type TableRuleRefresh<
 // value that the store refuses, such as a NUL in a key of Postgres. The kind
 // of the rule sets what a computed row holds: the values of a Rule, or the
 // parts of a TableRule. With a change log, a refresh keeps its position after
-// it ends current, and the next one ends current at once while no input
-// changed since (ADR 0046).
+// it ends current, and the next one ends current at once while no input and no
+// output changed since (ADR 0046).
 // An output is a function of its input hash and its rule identity, so a key
 // whose input a stored computed or empty row of another key already holds
 // takes that row, also when that key's input is gone or changes in the same
@@ -324,11 +326,11 @@ export async function refreshComputed<
         return;
       }
       const making = { ...refresh, trigger };
-      // With no change log, no position says that the rule is still the same.
+      // With no change log, no position says which rows this rule made.
       if (log === null)
         await compare(making, {
           fingerprint: await rule.fingerprint(),
-          same: false,
+          provenance: () => 'unknown',
         });
       else
         await fromPosition({ ...making, log }, (identified) =>
@@ -379,8 +381,9 @@ type Making<Of extends { readonly trigger: RefreshTrigger }> = Of & {
   readonly trigger: MakingTrigger;
 };
 
-// Compares the outputs with every input. Gives whether it read the inputs,
-// which it does not while a relation that the dataset reads is gone.
+// Compares the outputs with every input. Gives whether each output is then what
+// this rule makes, which none is known to be while a relation that the dataset
+// reads is gone.
 async function compare<Input, Logged extends InputLog, E extends Engine>(
   refresh:
     | Making<RuleRefresh<Input, Logged, E>>
@@ -394,20 +397,18 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
   }
   if (ofTableRule(refresh)) {
     const { rule } = refresh;
-    await update({ ...refresh, identified }, inputs, (head, result) =>
+    return await update({ ...refresh, identified }, inputs, (head, result) =>
       'parts' in result
         ? partsRow(rule, head, result.parts)
         : unmade(head, result),
     );
-  } else {
-    const { rule } = refresh;
-    await update({ ...refresh, identified }, inputs, (head, result) =>
-      'value' in result
-        ? valuesRow(rule.output, head, result.value)
-        : unmade(head, result),
-    );
   }
-  return true;
+  const { rule } = refresh;
+  return await update({ ...refresh, identified }, inputs, (head, result) =>
+    'value' in result
+      ? valuesRow(rule.output, head, result.value)
+      : unmade(head, result),
+  );
 }
 
 // A TableRule is no Rule, so the kind of the rule gives the kind of the rows
@@ -456,7 +457,7 @@ async function update<Input, Result, Row extends OutputHead>(
   },
   inputs: ReadInputs<Input>,
   made: (head: OutputHead, result: Result | { readonly error: string }) => Row,
-): Promise<void> {
+): Promise<boolean> {
   // The identity of each input, in the order of the inputs. The rule reads
   // rule.concurrency of them at a time, as it computes, so a rule that reads
   // a stored file's head waits one round trip for a group of files, not one
@@ -485,13 +486,18 @@ async function update<Input, Result, Row extends OutputHead>(
       }
     },
   );
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
   const unsupported: UnmadeRow[] = [];
   const due: OutputHead[] = [];
   // The key of a stored row that holds each address, computed or empty. A
   // failed row says nothing of what the rule makes, and a row of an input
   // that the rule does not handle was made by no rule.
   const holders = new Map<string, string>();
+  // False once the refresh leaves a row that this rule may not have made. The
+  // refresh then keeps no position, as the next one would end current over it.
+  let allOwn = true;
+  // The due keys whose stored row is not of this rule and this input.
+  const replaced = new Set<string>();
   const outputs = await prepare(
     new Set(addressed.map(({ key }) => key)),
     (stored) => {
@@ -504,16 +510,23 @@ async function update<Input, Result, Row extends OutputHead>(
       for (const { key, inputHash, answer } of addressed) {
         const before = stored.get(key);
         const unidentified = answer instanceof UnidentifiedInput;
+        const identity = unidentified ? answer.identity : answer;
+        const ownRow =
+          before?.inputHash === inputHash && before.rule === identity;
         // The same input and the same rule still make the output that the row
         // holds, also while the rule cannot identify the input (ADR 0053).
         if (
           unidentified &&
-          identified.same &&
+          !ownRow &&
           before?.inputHash === inputHash &&
           (before.status === 'computed' || before.status === 'empty')
-        )
-          continue;
-        const identity = unidentified ? answer.identity : answer;
+        ) {
+          const provenance = identified.provenance(before);
+          if (provenance !== 'unknown') {
+            allOwn &&= provenance === 'proven';
+            continue;
+          }
+        }
         // A rule that does not handle the input keeps what it made before.
         if (identity === null) {
           if (before?.status === 'computed') continue;
@@ -528,15 +541,18 @@ async function update<Input, Result, Row extends OutputHead>(
           });
           continue;
         }
-        if (before?.inputHash === inputHash && before.rule === identity) {
-          // A failed input waits for the refresh after the passes.
-          if (before.status !== 'failed' || trigger.kind === 'commit') continue;
-        }
+        // A failed input waits for the refresh after the passes.
+        if (ownRow && (before.status !== 'failed' || trigger.kind === 'commit'))
+          continue;
         // The passes try each input, as it is now, at most once: the refresh
         // after them leaves what a commit refresh of the same passes tried.
         const attempt = `${key}\0${inputHash}\0${identity}`;
-        if (trigger.tried.has(attempt)) continue;
+        if (trigger.tried.has(attempt)) {
+          allOwn &&= ownRow;
+          continue;
+        }
         if (trigger.kind === 'commit') trigger.tried.add(attempt);
+        if (before !== undefined && !ownRow) replaced.add(key);
         due.push({ key, inputHash, rule: identity });
       }
       return new Set(
@@ -550,7 +566,7 @@ async function update<Input, Result, Row extends OutputHead>(
   // The rows of the inputs that the rule does not handle go in one commit, so
   // a refresh waits for one commit, not one for each row. A stop before it
   // writes none of them, and the next refresh writes them.
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
   await isolated({
     rows: unsupported,
     settled: unsupported.length,
@@ -591,7 +607,7 @@ async function update<Input, Result, Row extends OutputHead>(
       failed: (head, error) => made(head, { error }),
     });
   for (let next = 0; next < reused.length; next += rule.batch) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return false;
     const rows = reused.slice(next, next + rule.batch);
     await settle(rows, rows.length);
   }
@@ -627,7 +643,10 @@ async function update<Input, Result, Row extends OutputHead>(
             await writer.hand(
               batch.flatMap((group, index) => {
                 const result = results[index];
-                if (result === undefined || isGone(result)) return [];
+                if (result === undefined || isGone(result)) {
+                  allOwn &&= !group.some(({ key }) => replaced.has(key));
+                  return [];
+                }
                 return group.map(({ key, inputHash, rule: identity }) =>
                   made({ key, inputHash, rule: identity }, result),
                 );
@@ -654,12 +673,13 @@ async function update<Input, Result, Row extends OutputHead>(
       failures.find((failure) => failure instanceof EscalatedFailure) ??
       failures[0]
     );
-  if (signal?.aborted === true) return;
+  if (signal?.aborted === true) return false;
   await status.current({
     ...counts(await outputs.counts(), addressed.length),
     pending: 0,
     rule: identified.fingerprint,
   });
+  return allOwn;
 }
 
 // Writes rows, and settles settled inputs with them. When the store refused a

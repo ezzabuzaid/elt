@@ -133,7 +133,7 @@ The part of a checkpoint stream that one claim owns: the scope of a partition of
 _Avoid_: Shard, space
 
 **Position**:
-What a partition's checkpoint holds. For a copy, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`. For a computed dataset, in its partition `'0'`, the position of its last refresh that ended `current`: `{ fingerprint, reads, inputs, outputs }`: the rule's fingerprint and the columns that it reads, the identity, epoch and mark of each input that it read, and the identity of each relation of the dataset. elt claims and commits both kinds ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
+What a partition's checkpoint holds. For a copy, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`. For a computed dataset, in its partition `'0'`, the position of its last refresh that ended `current`: `{ fingerprint, reads, inputs, outputs }`: the rule's fingerprint and the columns that it reads, the identity, epoch and mark of each input that it read, and of the relations of the dataset after its last write. elt claims and commits both kinds ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
 _Avoid_: Offset, binding
 
 **Map state**:
@@ -349,7 +349,7 @@ What made an output, for example the parser of a format or the model. The datase
 _Avoid_: Version
 
 **Unidentified input**:
-An input whose rule identity the rule cannot tell now, for example a file on an unplugged disk whose format its first bytes name. The rule answers with an `UnidentifiedInput`. A stored computed or empty output of the same input stays while the rule did not change.
+An input whose rule identity the rule cannot tell now, for example a file on an unplugged disk whose format its first bytes name. The rule answers with an `UnidentifiedInput`. A stored computed or empty output of the same input stays while the rule did not change and no other rule wrote it.
 _Avoid_: Missing input (an input that is gone has no row), unsupported input (the rule does not handle it)
 
 **Output address**:

@@ -21,6 +21,7 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
+  View,
   warehouse,
 } from './index.ts';
 
@@ -63,14 +64,18 @@ const written = {
 // A rule over the ref of each row, which records the columns of each row it
 // reads and counts each identity it gives; its version is its identity and
 // its fingerprint, and a test changes it as a new model would. It refuses
-// each ref in failing.
+// each ref in failing, and a ref in throwing fails its call.
 class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The ref.' };
   override readonly output = written;
-  override readonly batch = 100;
+  override batch = 100;
   override readonly concurrency = 1;
   override readonly reads = ['ref'] as const;
   readonly failing = new Set<string>();
+  readonly throwing = new Set<string>();
+  // What another program does while the rule computes an input, which is then
+  // gone.
+  readonly meanwhile = new Map<string, () => Promise<void>>();
   version = 'refs-1';
   rows: string[][] = [];
   identities = 0;
@@ -94,11 +99,19 @@ class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override async compute(
     inputs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<typeof written>>[]> {
-    return inputs.map((input) =>
-      this.failing.has(input)
-        ? { error: `the rule refused ${input}` }
-        : { value: { text: `${input} @ ${this.version}` } },
-    );
+    if (inputs.some((input) => this.throwing.has(input)))
+      throw new Error('the model is down');
+    const results: RuleResult<RuleValues<typeof written>>[] = [];
+    for (const input of inputs) {
+      const other = this.meanwhile.get(input);
+      this.meanwhile.delete(input);
+      await other?.();
+      if (other !== undefined) results.push({ gone: true });
+      else if (this.failing.has(input))
+        results.push({ error: `the rule refused ${input}` });
+      else results.push({ value: { text: `${input} @ ${this.version}` } });
+    }
+    return results;
   }
 }
 
@@ -155,20 +168,36 @@ function refsImport(login: SqlServerLogin, { notes }: { notes: boolean }) {
       ],
     }),
   ];
-  const dataset = new ComputedDataset({
+  const seen = new View({
     into: destination,
-    name: 'ref_text',
-    description: 'The text of each ref an item names.',
-    from: notes ? [items, notesTable] : [items],
-    compute: rule,
+    name: 'seen',
+    description: 'Each item.',
+    columns: { id: 'Item id.', ref: 'The ref.' },
+    sql: 'SELECT [id], [ref] FROM marts.items',
   });
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new SqlServerSyncHistory({ login }),
-    connections,
-    derived: [dataset],
-    admission: new SemaphoreSlim(1),
-  });
+  const over = (from: readonly (typeof items | View)[], name: string) =>
+    new ComputedDataset({
+      into: destination,
+      name,
+      description: 'The text of each ref an item names.',
+      from,
+      compute: rule,
+    });
+  const dataset = over(notes ? [items, notesTable] : [items], 'ref_text');
+  const making = (derived: readonly (View | ComputedDataset<string>)[]) =>
+    new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login }),
+      connections,
+      derived,
+      admission: new SemaphoreSlim(1),
+    });
+  const pipeline = making([dataset]);
+  // The pipeline of another program, whose dataset reads a view of the items.
+  const viewed = making([seen, over([seen], 'ref_text')]);
+  // The pipeline of another program, which spells the name of the dataset in
+  // another case: one table in a database whose collation ignores case.
+  const respelled = making([over([items], 'Ref_Text')]);
   // A refresh of the dataset alone, as the pipeline asks for one after a
   // commit, for a state of the inputs that only a person makes by hand.
   const refresh = async (signal: AbortSignal) => {
@@ -181,7 +210,7 @@ function refsImport(login: SqlServerLogin, { notes }: { notes: boolean }) {
       trigger: { kind: 'commit', tried: new Set() },
     });
   };
-  return { host, rule, pipeline, refresh };
+  return { host, rule, pipeline, viewed, respelled, refresh };
 }
 
 const plain = (rows: readonly Record<string, unknown>[]) =>
@@ -286,6 +315,59 @@ test('a new fingerprint of the rule makes the next refresh read its inputs and m
   ]);
 });
 
+test('after an update of the rule fails after its first batch, the rule before it makes again the output that the update wrote, with no input changed', async () => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  refs.rule.batch = 1;
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  refs.rule.throwing.add('b');
+  await assert.rejects(refs.pipeline.run(), /the model is down/);
+  const left = plain(await database.admin.query(outputs, {}));
+  refs.rule.version = 'refs-1';
+  refs.rule.throwing.clear();
+
+  await refs.pipeline.run();
+
+  assert.deepEqual(left, [
+    { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
+    { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+  ]);
+});
+
+test('after a program of another rule that reads a view made each output, the program before it makes each again, with no input changed, and then reads no input row', async () => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  refs.host.items = [{ id: '1', ref: 'a' }];
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  await refs.viewed.run();
+  const left = plain(await database.admin.query(outputs, {}));
+  refs.rule.version = 'refs-1';
+
+  await refs.pipeline.run();
+  const back = plain(await database.admin.query(outputs, {}));
+  refs.rule.rows = [];
+  await refs.pipeline.run();
+
+  assert.deepEqual(
+    { left, back, rows: refs.rule.rows },
+    {
+      left: [{ ref: 'a', rule: 'refs-2', text: 'a @ refs-2' }],
+      back: [{ ref: 'a', rule: 'refs-1', text: 'a @ refs-1' }],
+      rows: [],
+    },
+  );
+});
+
 test('a failed output row makes the refresh after the passes read its inputs and try it again, with no input changed', async () => {
   await using database = await scratch();
   const refs = refsImport(database.login, { notes: false });
@@ -311,6 +393,112 @@ test('a failed output row makes the refresh after the passes read its inputs and
       { ref: 'b', status: 'computed', text: 'b @ refs-1' },
     ],
   );
+});
+
+test('after an update that spells the name of the dataset in another case fails after its first batch, the program before it makes each output that the update wrote again, with no input changed, and then reads no input row', async () => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  refs.rule.batch = 1;
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  refs.rule.throwing.add('b');
+  await assert.rejects(refs.respelled.run(), /the model is down/);
+  const left = plain(await database.admin.query(outputs, {}));
+  refs.rule.version = 'refs-1';
+  refs.rule.throwing.clear();
+
+  await refs.pipeline.run();
+  const back = plain(await database.admin.query(outputs, {}));
+  refs.rule.rows = [];
+  await refs.pipeline.run();
+
+  assert.deepEqual(
+    { left, back, rows: refs.rule.rows },
+    {
+      left: [
+        { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+        { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+      ],
+      back: [
+        { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
+        { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+      ],
+      rows: [],
+    },
+  );
+});
+
+test('after an update that spells the name of the dataset in another case succeeds, the program before it makes each output that the update wrote again, with no input changed, and then reads no input row', async () => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  refs.rule.batch = 1;
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  await refs.respelled.run();
+  const left = plain(await database.admin.query(outputs, {}));
+  refs.rule.version = 'refs-1';
+
+  await refs.pipeline.run();
+  const back = plain(await database.admin.query(outputs, {}));
+  refs.rule.rows = [];
+  await refs.pipeline.run();
+
+  assert.deepEqual(
+    { left, back, rows: refs.rule.rows },
+    {
+      left: [
+        { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+        { ref: 'b', rule: 'refs-2', text: 'b @ refs-2' },
+      ],
+      back: [
+        { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
+        { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+      ],
+      rows: [],
+    },
+  );
+});
+
+test('a refresh whose load another program closed keeps no position, so the next run makes each output that the other program wrote again', async () => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  const other = refsImport(database.login, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  refs.host.items = [...refs.host.items, { id: '3', ref: 'c' }];
+  other.host.items = refs.host.items;
+  other.rule.version = 'refs-2';
+  let left: readonly unknown[] = [];
+  // This program then writes no row, so no write of it meets its closed load.
+  refs.rule.meanwhile.set('c', async () => {
+    await other.viewed.run();
+    left = plain(await database.admin.query(outputs, {}));
+  });
+  await refs.pipeline.run();
+
+  await refs.pipeline.run();
+
+  assert.deepEqual(left, [
+    { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
+    { ref: 'b', rule: 'refs-2', text: 'b @ refs-2' },
+    { ref: 'c', rule: 'refs-2', text: 'c @ refs-2' },
+  ]);
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
+    { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
+    { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
+    { ref: 'c', rule: 'refs-1', text: 'c @ refs-1' },
+  ]);
 });
 
 test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async (t) => {

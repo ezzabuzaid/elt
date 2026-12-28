@@ -1,10 +1,10 @@
-import type { CheckpointStore } from '@zukhruf/checkpoint';
-import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+import type { CheckpointStore, Write } from '@zukhruf/checkpoint';
 
-import type { ChangeLog, InputLog, InputMark } from '@eltjs/elt';
+import type { ChangeLog, InputLog, InputMark, OutputLog } from '@eltjs/elt';
 
-import { settledMark } from './sql-server-numbering.ts';
-import { relations } from './sql-server-relations.ts';
+import type { SqlServerLoad } from './sql-server-load.ts';
+import { committedSince, isOpen, settledMark } from './sql-server-numbering.ts';
+import { identityOf } from './sql-server-relations.ts';
 import { epochs } from './sql-server-warehouse.ts';
 
 // A table of from as its log keeps it: the raw table that names the commit of
@@ -27,7 +27,7 @@ export class SqlServerChangeLog implements ChangeLog<
   readonly dataset: string;
   readonly declaration: string;
   readonly store: CheckpointStore<'sqlserver'>;
-  readonly #connection: SqlServerQueryable;
+  readonly #load: SqlServerLoad;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -38,7 +38,7 @@ export class SqlServerChangeLog implements ChangeLog<
     dataset,
     declaration,
     store,
-    connection,
+    load,
     tables,
     outputs,
     output,
@@ -46,7 +46,7 @@ export class SqlServerChangeLog implements ChangeLog<
     readonly dataset: string;
     readonly declaration: string;
     readonly store: CheckpointStore<'sqlserver'>;
-    readonly connection: SqlServerQueryable;
+    readonly load: SqlServerLoad;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -54,74 +54,101 @@ export class SqlServerChangeLog implements ChangeLog<
     this.dataset = dataset;
     this.declaration = declaration;
     this.store = store;
-    this.#connection = connection;
+    this.#load = load;
     this.#tables = tables;
     this.#outputs = outputs;
     this.#output = output;
   }
 
   async inputs(): Promise<readonly SqlServerInput[] | null> {
-    const found = await named(
-      this.#connection,
+    const { found, epoch, minValid } = await this.#logged(
       this.#tables.flatMap(({ raw, history }) => [raw, history]),
     );
-    const [epoch] = await this.#connection.query(
-      `SELECT [epoch], CONVERT(nvarchar(20), [min_valid]) AS [min_valid] FROM ${epochs}`,
-      {},
-    );
-    if (epoch === undefined) throw new Error('The database has no epoch');
     if (found === null) return null;
     return this.#tables.map(({ raw, history }) => ({
       identity: JSON.stringify([found[raw], found[history]]),
-      epoch: String(epoch.epoch),
-      minValid: Number(epoch.min_valid),
+      epoch,
+      minValid,
       raw,
       history,
-      mark: () => settledMark(this.#connection),
+      mark: () => settledMark(this.#load.dataSource),
     }));
   }
 
-  outputs(): Promise<Readonly<Record<string, string>> | null> {
-    return named(this.#connection, this.#outputs);
+  async outputs(): Promise<OutputLog> {
+    const { found, epoch, minValid, newest } = await this.#logged(
+      this.#outputs,
+    );
+    return {
+      identity: found === null ? null : JSON.stringify(found),
+      epoch,
+      minValid,
+      mark: newest,
+    };
   }
 
-  // One statement answers for every input.
+  // One statement answers for the outputs and for every input.
   async changedSince(
-    marked: readonly InputMark<SqlServerInput>[],
+    inputs: readonly InputMark<SqlServerInput>[],
+    outputsMark: number,
   ): Promise<boolean> {
-    if (marked.length === 0) return false;
-    const parameters: Record<string, string> = {};
-    const changes = marked.map(({ input: { raw, history }, mark }, index) => {
+    const parameters: Record<string, string> = {
+      dataset: this.dataset,
+      outputs: String(outputsMark),
+    };
+    const changes = inputs.map(({ input: { raw, history }, mark }, index) => {
       parameters[`mark${index}`] = String(mark);
       return `EXISTS (SELECT 1 FROM ${raw} WHERE [committed_in] > CAST(@mark${index} AS bigint)) OR EXISTS (SELECT 1 FROM ${history} WHERE [replaced_in] > CAST(@mark${index} AS bigint))`;
     });
-    const [answer] = await this.#connection.query(
-      `SELECT CASE WHEN ${changes.join(' OR ')} THEN 1 ELSE 0 END AS [changed]`,
+    const [answer] = await this.#load.dataSource.query(
+      `SELECT CASE WHEN ${[committedSince('@dataset', '@outputs'), ...changes].join(' OR ')} THEN 1 ELSE 0 END AS [changed]`,
       parameters,
     );
     return answer?.changed !== 0;
   }
 
+  whileOpen(closed: Error): Write<'sqlserver'> {
+    return async ({ queryable }) => {
+      if (!(await isOpen(queryable, this.#load.id))) throw closed;
+    };
+  }
+
   async failed(): Promise<boolean> {
-    const [answer] = await this.#connection.query(
+    const [answer] = await this.#load.dataSource.query(
       `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${this.#output} WHERE [status] = N'failed') THEN 1 ELSE 0 END AS [failed]`,
       {},
     );
     return answer?.failed !== 0;
   }
-}
 
-// The identity of each of names, or null when one of them does not exist.
-async function named(
-  connection: SqlServerQueryable,
-  names: readonly string[],
-): Promise<Record<string, string> | null> {
-  const found = await relations(connection, names);
-  const identities: Record<string, string> = {};
-  for (const name of names) {
-    const identity = found.get(name)?.identity;
-    if (identity === undefined || identity === null) return null;
-    identities[name] = identity;
+  // The identity of each of names, or null when one of them does not exist,
+  // with the epoch and min_valid of the numbering and the newest number that
+  // the database gave out, also to a commit that did not end.
+  async #logged(names: readonly string[]): Promise<{
+    readonly found: Readonly<Record<string, string>> | null;
+    readonly epoch: string;
+    readonly minValid: number;
+    readonly newest: number;
+  }> {
+    const rows = await this.#load.dataSource.query(
+      `SELECT r.[value] AS [name], ${identityOf('o')} AS [identity], e.[epoch], CONVERT(nvarchar(20), e.[min_valid]) AS [min_valid], CONVERT(nvarchar(20), CAST(@@DBTS AS bigint)) AS [newest]
+       FROM ${epochs} AS e CROSS JOIN OPENJSON(@names) AS r
+       LEFT JOIN sys.objects AS o ON o.[object_id] = OBJECT_ID(r.[value])
+       ORDER BY CAST(r.[key] AS int)`,
+      { names: JSON.stringify(names) },
+    );
+    const [first] = rows;
+    if (first === undefined) throw new Error('The database has no epoch');
+    const found = rows.every(({ identity }) => typeof identity === 'string')
+      ? Object.fromEntries(
+          rows.map(({ name, identity }) => [String(name), String(identity)]),
+        )
+      : null;
+    return {
+      found,
+      epoch: String(first.epoch),
+      minValid: Number(first.min_valid),
+      newest: Number(first.newest),
+    };
   }
-  return identities;
 }

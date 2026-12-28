@@ -588,9 +588,15 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       const rows = new Map<string, StoredOutput>();
       for await (const batch of boundedCursor(
         sql.unsafe<
-          { key: string; input_hash: string; rule: string; status: string }[]
+          {
+            key: string;
+            input_hash: string;
+            rule: string;
+            status: string;
+            committed_in: number;
+          }[]
         >(
-          `SELECT ${key} AS "key", "input_hash", "rule", "status" FROM ${table}`,
+          `SELECT ${key} AS "key", "input_hash", "rule", "status", "committed_in" FROM ${table}`,
         ),
         { url: this.into.url, clock: load.clock, signal: load.signal },
       ))
@@ -599,6 +605,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             inputHash: row.input_hash,
             rule: row.rule,
             status: row.status,
+            committedIn: row.committed_in,
           });
       const taken = await reused(sql, rows, [...reuse(rows)]);
       // A failed row has the key of its input as rowKey stores it.

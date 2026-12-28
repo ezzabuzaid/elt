@@ -19,6 +19,7 @@ export type {
   ChangeLog,
   InputLog,
   InputMark,
+  OutputLog,
 } from './core/computed-position.ts';
 export {
   CopyConfiguration,

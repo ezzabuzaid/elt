@@ -314,7 +314,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             dataset: this.name,
             declaration: this.#declaration,
             store: new CheckpointStore(new SqliteDatabase(load.database)),
-            database: load.database,
+            load,
             tables,
             outputs: this.#outputs,
             output: this.#table,
@@ -572,13 +572,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         const rows = new Map<string, StoredOutput>();
         for (const row of database
           .prepare(
-            `SELECT ${quoteIdentifier(key)} AS "key", "input_hash", "rule", "status" FROM ${table}`,
+            `SELECT ${quoteIdentifier(key)} AS "key", "input_hash", "rule", "status", "committed_in" FROM ${table}`,
           )
           .iterate())
           rows.set(String(row.key), {
             inputHash: String(row.input_hash),
             rule: String(row.rule),
             status: String(row.status),
+            committedIn: Number(row.committed_in),
           });
         const read = database.prepare(`SELECT * ${byKey}`);
         const taken = new Map<string, Row>();

@@ -161,6 +161,30 @@ export async function closeLoad(
   );
 }
 
+// Whether no later load of its owner closed load. The transaction that asks
+// holds a shared lock on the row of an open one until it ends, so no close runs
+// beside it.
+export async function isOpen(
+  connection: SqlServerQueryable,
+  load: string,
+): Promise<boolean> {
+  const [open] = await connection.query(
+    `SELECT 1 AS [open] FROM ${loads} WITH (HOLDLOCK, ROWLOCK) WHERE [id] = CAST(@load AS bigint) AND [closed_at] IS NULL`,
+    { load },
+  );
+  return open !== undefined;
+}
+
+// Whether a load of the dataset that the parameter dataset names committed
+// after the number of the parameter since, as a condition of a statement. The
+// column compares by code points, but OBJECT_ID finds the table by the collation
+// of the database, so a program that spells the name in another case writes the
+// same table. The optimizer cannot estimate the collated comparison and reads
+// every load for it, so the join order is fixed: each load that committed after
+// since, once, then its name.
+export const committedSince = (dataset: string, since: string) =>
+  `EXISTS (SELECT 1 FROM (SELECT DISTINCT [load] FROM ${commits} WHERE [number] > CAST(CAST(${since} AS bigint) AS binary(8))) AS c INNER LOOP JOIN ${loads} AS l ON l.[id] = c.[load] WHERE l.[dataset] COLLATE DATABASE_DEFAULT = ${dataset})`;
+
 // Inserts the commit row of a commit of load, as the first write of its
 // transaction, and gives its rowversion, the number of the commit. A load
 // that a later load of its owner closed has ended, and a commit after its end
@@ -173,11 +197,7 @@ export async function commitNumber(
   committedAt: Date,
   retention: Temporal.Duration,
 ): Promise<number> {
-  const [open] = await connection.query(
-    `SELECT 1 AS [open] FROM ${loads} WITH (HOLDLOCK, ROWLOCK) WHERE [id] = CAST(@load AS bigint) AND [closed_at] IS NULL`,
-    { load },
-  );
-  if (open === undefined)
+  if (!(await isOpen(connection, load)))
     throw new Error(
       'connector' in owner
         ? `A later load of connection ${owner.connector} closed this load, so it cannot commit; a connection runs one pass at a time`

@@ -9,6 +9,7 @@ import {
   type Format,
   IncompatibleCheckpointError,
   type Json,
+  type Write,
 } from '@zukhruf/checkpoint';
 
 import type { MakingTrigger } from './derived-dataset.ts';
@@ -16,15 +17,27 @@ import type { DerivedStatus } from './derived-status.ts';
 import { jsonObject } from './lossless-json.ts';
 import type { Numbering } from './position.ts';
 
-// An input of a computed dataset as the change log of its destination has it
-// now: the identity of the relations that log its changes, which a relation
-// dropped and made again does not keep, the epoch and min_valid of the
-// numbering of its store, and its settled mark.
-export type InputLog = Pick<Numbering, 'epoch' | 'minValid'> & {
+// Relations as the change log of their store has them now: their identity,
+// which a relation dropped and made again does not keep, and the epoch and
+// min_valid of the numbering of their store.
+type Logged = Pick<Numbering, 'epoch' | 'minValid'> & {
+  readonly identity: string | null;
+};
+
+// An input of a computed dataset, by the relations that log its changes.
+export type InputLog = Logged & {
   readonly identity: string;
   // The settled mark of the input's store, taken before the reads: every
   // commit up to it ended; null while the store has no numbering.
   mark(): Promise<number | null>;
+};
+
+// Every table, history and view of a dataset; the identity is null while one
+// of them is gone.
+export type OutputLog = Logged & {
+  // The newest number that the store of the dataset gave out, also to a commit
+  // that did not end: a load that opens later commits only after it.
+  readonly mark: number;
 };
 
 // An input of a change log with the mark that a position kept for it.
@@ -48,20 +61,25 @@ export interface ChangeLog<Input extends InputLog, E extends Engine> {
   // The log of each input, in the order of from; null while a relation of
   // one is gone or its store has no numbering yet.
   inputs(): Promise<readonly Input[] | null>;
-  // The identity of each table, history and view of the dataset, by name;
-  // null while one of them is gone.
-  outputs(): Promise<Readonly<Record<string, string>> | null>;
-  // Whether an input committed a row or replaced one after its mark. One call
-  // asks for every input, so each destination asks in as few round trips as
-  // its driver allows.
-  changedSince(marked: readonly InputMark<Input>[]): Promise<boolean>;
+  outputs(): Promise<OutputLog>;
+  // Whether an input committed a row or replaced one after its mark, or a
+  // refresh of the dataset, of any program, committed after outputsMark. One
+  // call asks for all, so each destination asks in as few round trips as its
+  // driver allows.
+  changedSince(
+    inputs: readonly InputMark<Input>[],
+    outputsMark: number,
+  ): Promise<boolean>;
+  // What the commit of the position runs in its transaction: it throws closed
+  // when a later refresh of the dataset closed the load of this one, and else
+  // lets none open until the transaction ends.
+  whileOpen(closed: Error): Write<E>;
   // Whether an output row of the dataset failed.
   failed(): Promise<boolean>;
 }
 
-// An input as the refresh that kept the position read it: its identity, the
-// epoch of its numbering and the mark taken before the read.
-type InputPosition = {
+// Relations as the refresh that kept the position found them.
+type LoggedPosition = {
   readonly identity: string;
   readonly epoch: string;
   readonly mark: number;
@@ -69,46 +87,47 @@ type InputPosition = {
 
 // Where the last refresh of a computed dataset that ended current read its
 // inputs, as a Snowflake stream keeps the offset of its consumer and SQL
-// Server change tracking a version: the rule's fingerprint and reads, each input
-// in the order of from, and the identity of each relation of the dataset by name.
-// reads is null in a position of version 2, which did not keep it: the next
-// refresh reads every input once, and still knows that the rule is the same.
+// Server change tracking a version, and where it left its outputs: the mark
+// of an input is taken before its read, and the mark of the outputs after the
+// last write.
 type ComputedPosition = {
   readonly fingerprint: string;
-  readonly reads: readonly string[] | null;
-  readonly inputs: readonly InputPosition[];
-  readonly outputs: Readonly<Record<string, string>>;
+  readonly reads: readonly string[];
+  // In the order of from.
+  readonly inputs: readonly LoggedPosition[];
+  readonly outputs: LoggedPosition;
 };
 
-const computedPosition: Format<ComputedPosition> = {
-  version: 3,
+// A position of version 2 or 3, which kept no mark of the outputs: the next
+// refresh reads every input once, and still knows that the rule is the same.
+type UnmarkedPosition = Pick<ComputedPosition, 'fingerprint'>;
+
+const computedPosition: Format<ComputedPosition | UnmarkedPosition> = {
+  version: 4,
   encode: (position) => position,
   decode(version, json) {
-    if (version !== 2 && version !== 3)
+    if (version !== 2 && version !== 3 && version !== 4)
       throw new TypeError(
         `A computed position of version ${version} is unknown`,
       );
-    if (
-      jsonObject(json) &&
-      typeof json.fingerprint === 'string' &&
-      Array.isArray(json.inputs) &&
-      json.inputs.every(isInput) &&
-      isIdentities(json.outputs) &&
-      (version === 2 || isNames(json.reads))
-    )
-      return {
-        fingerprint: json.fingerprint,
-        reads: isNames(json.reads) ? json.reads : null,
-        inputs: json.inputs,
-        outputs: json.outputs,
-      };
+    if (jsonObject(json) && typeof json.fingerprint === 'string') {
+      const { fingerprint, reads, inputs, outputs } = json;
+      if (version !== 4) return { fingerprint };
+      if (
+        isNames(reads) &&
+        Array.isArray(inputs) &&
+        inputs.every(isLogged) &&
+        isLogged(outputs)
+      )
+        return { fingerprint, reads, inputs, outputs };
+    }
     throw new TypeError(
       `A computed position is not one: ${JSON.stringify(json)}`,
     );
   },
 };
 
-function isInput(json: Json): json is InputPosition {
+function isLogged(json: Json | undefined): json is LoggedPosition {
   return (
     jsonObject(json) &&
     typeof json.identity === 'string' &&
@@ -121,32 +140,29 @@ function isNames(json: Json | undefined): json is readonly string[] {
   return Array.isArray(json) && json.every((name) => typeof name === 'string');
 }
 
-function isIdentities(json: Json | undefined): json is Record<string, string> {
-  return (
-    jsonObject(json) &&
-    Object.values(json).every((identity) => typeof identity === 'string')
-  );
-}
+// Whether this rule made a stored output: proven by the mark of a position,
+// assumed at the word of a position that kept no mark or whose store has
+// another epoch now, or unknown.
+export type Provenance = 'proven' | 'assumed' | 'unknown';
 
-// The rule of a refresh as the refresh found it at its start: its
-// fingerprint, and whether that is the one of the last refresh that ended
-// current; same is false also when that is unknown.
+// The rule of a refresh as the refresh found it at its start.
 export type IdentifiedRule = {
   readonly fingerprint: string;
-  readonly same: boolean;
+  provenance(output: { readonly committedIn: number }): Provenance;
 };
 
 // Ends the refresh current at once, with no counts and no rule, so the stored
 // ones stay, when the position of the last refresh that ended current is still
-// where the inputs are: the rule's fingerprint and reads, each input's identity
-// and epoch and each relation of the dataset are the same, no mark is before its
-// min_valid, no input committed or replaced a row after its mark, and it is
-// no refresh after the passes with a failed row to try again (ADR 0046).
+// where the inputs and the outputs are: the rule's fingerprint and reads and
+// the identity and epoch of each are the same, no mark is before its min_valid,
+// no input committed or replaced a row after its mark, no refresh of any
+// program committed to the dataset after the mark of the outputs, and it is no
+// refresh after the passes with a failed row to try again (ADR 0046).
 // Otherwise compare reads every input, told the rule's fingerprint of now and
-// whether the position has it (ADR 0053); once it gives that it ended
-// current, and the caller did not stop the refresh, the refresh keeps a new
-// position, with the marks taken before compare. A position that a later
-// refresh claimed stays that refresh's.
+// which outputs this rule is known to have made (ADR 0053); once it gives that
+// each output is what this rule makes, and the caller did not stop the refresh,
+// the refresh keeps a new position. A position that a later refresh claimed
+// stays that refresh's.
 export async function fromPosition<Input extends InputLog, E extends Engine>(
   {
     log,
@@ -179,36 +195,69 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     throw error;
   });
   const position = claimed.checkpoint?.position;
-  const kept =
-    position === undefined ||
-    inputs === null ||
-    position.fingerprint !== fingerprint ||
-    !isDeepStrictEqual(position.reads, rule.reads) ||
-    !isDeepStrictEqual(position.outputs, outputs)
-      ? null
-      : still(position.inputs, inputs);
-  if (kept !== null && !(await changed(log, kept, trigger))) {
-    await status.current();
-    return;
+  if (
+    position !== undefined &&
+    'outputs' in position &&
+    position.fingerprint === fingerprint &&
+    isDeepStrictEqual(position.reads, rule.reads) &&
+    inputs !== null &&
+    stands(position.outputs, outputs)
+  ) {
+    const kept = still(position.inputs, inputs);
+    if (
+      kept !== null &&
+      !(await changed(log, kept, position.outputs.mark, trigger))
+    ) {
+      await status.current();
+      return;
+    }
   }
   const marked = inputs === null ? null : await marks(inputs);
-  const same = position?.fingerprint === fingerprint;
-  if (!(await compare({ fingerprint, same })) || signal?.aborted === true)
+  const provenance = provenanceBy(fingerprint, position, outputs);
+  if (!(await compare({ fingerprint, provenance })) || signal?.aborted === true)
     return;
   if (marked === null) return;
-  const written = await log.outputs();
-  if (written === null) return;
+  const { identity, epoch, mark } = await log.outputs();
+  if (identity === null) return;
+  const closed = new Error(
+    `A later refresh of dataset ${log.dataset} closed this one, so it keeps no position`,
+  );
   try {
-    await claimed.commit({
-      fingerprint,
-      reads: rule.reads,
-      inputs: marked,
-      outputs: written,
-    });
+    // The mark holds each commit of this refresh, and none of another program
+    // while the load of this one is open: a later refresh closes it first.
+    await claimed.commit(
+      {
+        fingerprint,
+        reads: rule.reads,
+        inputs: marked,
+        outputs: { identity, epoch, mark },
+      },
+      { write: log.whileOpen(closed) },
+    );
   } catch (error) {
-    // A later refresh claimed the position, and keeps its own.
-    if (!(error instanceof CheckpointFencedError)) throw error;
+    // A later refresh claimed the position, and keeps its own, or wrote rows
+    // that this one does not know.
+    if (error !== closed && !(error instanceof CheckpointFencedError))
+      throw error;
   }
+}
+
+// Tells which stored outputs the rule of fingerprint made: those that no commit
+// wrote after the refresh of the same rule that kept position. min_valid says
+// nothing here, as a stored row keeps its commit.
+function provenanceBy(
+  fingerprint: string,
+  position: ComputedPosition | UnmarkedPosition | undefined,
+  { epoch }: OutputLog,
+): IdentifiedRule['provenance'] {
+  if (position?.fingerprint !== fingerprint) return () => 'unknown';
+  if (!('outputs' in position)) return () => 'assumed';
+  const { outputs } = position;
+  // A store that was restored has another epoch and the rows of its backup.
+  return ({ committedIn }) => {
+    if (committedIn > outputs.mark) return 'unknown';
+    return outputs.epoch === epoch ? 'proven' : 'assumed';
+  };
 }
 
 // The position of the dataset. One this format cannot read, such as one of
@@ -234,22 +283,26 @@ async function claim<Input extends InputLog, E extends Engine>(
   }
 }
 
-// Each input with the mark the position kept for it, while each input is
-// still where the position kept it: as many inputs, each with the same
-// identity and epoch, and its mark not before its min_valid; null otherwise.
+// Whether relations are still where a position kept them, but for the commits
+// after its mark.
+function stands(position: LoggedPosition, logged: Logged): boolean {
+  return (
+    position.identity === logged.identity &&
+    position.epoch === logged.epoch &&
+    position.mark >= logged.minValid
+  );
+}
+
+// Each input with the mark the position kept for it, while there are as many
+// inputs and each stands; null otherwise.
 function still<Input extends InputLog>(
-  kept: readonly InputPosition[],
+  kept: readonly LoggedPosition[],
   inputs: readonly Input[],
 ): InputMark<Input>[] | null {
   const marked: InputMark<Input>[] = [];
   for (const [index, input] of inputs.entries()) {
     const position = kept[index];
-    if (
-      position?.identity !== input.identity ||
-      position.epoch !== input.epoch ||
-      position.mark < input.minValid
-    )
-      return null;
+    if (position === undefined || !stands(position, input)) return null;
     marked.push({ input, mark: position.mark });
   }
   return marked.length === kept.length ? marked : null;
@@ -261,8 +314,8 @@ function still<Input extends InputLog>(
 // connection of an elt-postgresql load.
 async function marks(
   inputs: readonly InputLog[],
-): Promise<InputPosition[] | null> {
-  const marked: InputPosition[] = [];
+): Promise<LoggedPosition[] | null> {
+  const marked: LoggedPosition[] = [];
   for (const input of inputs) {
     const mark = await input.mark();
     if (mark === null) return null;
@@ -271,16 +324,17 @@ async function marks(
   return marked;
 }
 
-// Whether an input committed or replaced a row after its mark, or a refresh
-// after the passes finds a failed row to try again. Both questions go out
-// without a wait for the other.
+// Whether an input or the outputs changed after their mark, or a refresh after
+// the passes finds a failed row to try again. Both questions go out without a
+// wait for the other.
 async function changed<Input extends InputLog, E extends Engine>(
   log: ChangeLog<Input, E>,
-  marked: readonly InputMark<Input>[],
+  inputs: readonly InputMark<Input>[],
+  outputsMark: number,
   trigger: MakingTrigger,
 ): Promise<boolean> {
   const answers = await Promise.all([
-    log.changedSince(marked),
+    log.changedSince(inputs, outputsMark),
     trigger.kind === 'pass' ? log.failed() : false,
   ]);
   return answers.includes(true);

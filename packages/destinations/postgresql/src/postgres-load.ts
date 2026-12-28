@@ -9,7 +9,9 @@ import {
   type LoadOwner,
   closeLoad,
   commitNumber,
+  committedSince,
   openLoad,
+  openRow,
   releaseGate,
 } from './postgres-numbering.ts';
 import {
@@ -183,6 +185,21 @@ export class PostgresLoad implements AsyncDisposable {
       this.#retention,
       alongside,
     );
+  }
+
+  // Whether no later load of the owner closed this one; none closes it until
+  // transaction ends.
+  async isOpen(transaction: PostgresQueryable): Promise<boolean> {
+    const [open] = await openRow(
+      (text, parameters) => transaction.query(text, parameters),
+      this.#id,
+    );
+    return open !== undefined;
+  }
+
+  // Whether a load of the owner committed after number.
+  committedSince(number: number): Promise<boolean> {
+    return committedSince(this.sql, this.#owner, number);
   }
 
   // Releases the connection, then ends the session.
