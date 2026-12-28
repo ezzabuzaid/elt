@@ -24,11 +24,11 @@
     "@opentelemetry/sdk-logs": "^3.2.0",
     "@opentelemetry/sdk-metrics": "^3.2.0",
     "@opentelemetry/sdk-trace": "^3.2.0",
-    "@zukhruf/async": "^0.8.864",
-    "@zukhruf/fs": "^0.8.864",
-    "@zukhruf/net": "^0.8.864",
-    "@zukhruf/sqlite-open": "^0.8.864",
-    "@zukhruf/testing": "^0.8.864",
+    "@zukhruf/async": "^0.8.865",
+    "@zukhruf/fs": "^0.8.865",
+    "@zukhruf/net": "^0.8.865",
+    "@zukhruf/sqlite-open": "^0.8.865",
+    "@zukhruf/testing": "^0.8.865",
     "got": "16.1.0"
   }
 }
