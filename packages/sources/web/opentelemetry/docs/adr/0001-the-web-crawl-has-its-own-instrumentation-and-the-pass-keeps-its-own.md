@@ -1,14 +1,14 @@
 # The web crawl has its own instrumentation, and the pass keeps its own
 
-Status: proposed 2026-12-28 (backlog #11829), for review before any code.
+Status: Accepted 2026-12-28 (backlog #11829).
 
-Decision-makers: Ezz, on 2026-12-28, that the bridge is split by publisher ("Split it"). The rest follows from the evidence below.
+Decision-makers: Ezz, on 2026-12-28, that the bridge is split by publisher ("Split it"), that the package is `@eltjs/web-opentelemetry` with the class `WebInstrumentation`, named after the web family, and that a host of crawls registers two instrumentations. The rest follows from the evidence below.
 
 `@eltjs/elt-opentelemetry` turns three sets of channels into OpenTelemetry: `passChannels` of `@eltjs/elt`, `crawlChannels` of `@eltjs/sdk-web-crawler` and `pageChannels` of `@eltjs/source-web-pages`. So it depends on all three, the last of them private, and a host that has only SQL sources cannot install it to get the span of a pass.
 
 ## Decision
 
-The package is split by publisher. `@eltjs/elt-opentelemetry` keeps what `passChannels` tell and depends only on `@eltjs/elt`. `@eltjs/source-web-pages-opentelemetry` takes what `crawlChannels` and `pageChannels` tell, with the crawl dashboard. Neither depends on the other: the span of a pass is the active context of its pass, so the span of a crawl takes it as its parent from the active context.
+The package is split by publisher. `@eltjs/elt-opentelemetry` keeps what `passChannels` tell and depends only on `@eltjs/elt`. `@eltjs/web-opentelemetry` takes what `crawlChannels` and `pageChannels` tell, with the crawl dashboard. Neither depends on the other: the span of a pass is the active context of its pass, so the span of a crawl takes it as its parent from the active context.
 
 ## Considered Options
 

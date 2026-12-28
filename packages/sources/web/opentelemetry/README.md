@@ -1,4 +1,4 @@
-# @eltjs/source-web-pages-opentelemetry
+# @eltjs/web-opentelemetry
 
 > **Design for review.** No code exists yet. This page is the API on paper of the split of `@eltjs/elt-opentelemetry` (backlog #11829).
 
@@ -10,18 +10,18 @@ Turns what a web crawl publishes on its diagnostics channels into OpenTelemetry 
 import { NodeSDK } from '@opentelemetry/sdk-node';
 
 import { EltInstrumentation } from '@eltjs/elt-opentelemetry';
-import { WebPagesInstrumentation } from '@eltjs/source-web-pages-opentelemetry';
+import { WebInstrumentation } from '@eltjs/web-opentelemetry';
 
 const sdk = new NodeSDK({
   instrumentations: [
     new EltInstrumentation(globalThis),
-    new WebPagesInstrumentation(globalThis),
+    new WebInstrumentation(globalThis),
   ],
 });
 ```
 
 ```ts
-class WebPagesInstrumentation extends InstrumentationBase {
+class WebInstrumentation extends InstrumentationBase {
   constructor(clock: Clock, config?: InstrumentationConfig);
 }
 ```
@@ -31,18 +31,18 @@ class WebPagesInstrumentation extends InstrumentationBase {
 | The host registers                     | What it gets                                                                                               |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | both                                   | each crawl's span is a child of the span of its pass, as today                                             |
-| only `WebPagesInstrumentation`         | the crawl's spans, metrics and records; each crawl's span is a child of the span that is active, or a root |
+| only `WebInstrumentation`              | the crawl's spans, metrics and records; each crawl's span is a child of the span that is active, or a root |
 | only `EltInstrumentation` (a SQL host) | the span of each pass, the committed records and the pass's records; it installs no web package            |
 
 ## What moves here, and what stays
 
-| Signal                                                                                                         | Today                      | After                                   |
-| -------------------------------------------------------------------------------------------------------------- | -------------------------- | --------------------------------------- |
-| span `elt.pass`, counter `elt.copy.records.committed`, the records of a pass's start and end                   | `@eltjs/elt-opentelemetry` | `@eltjs/elt-opentelemetry`              |
-| spans `elt.crawl`, `elt.crawl.request`, `elt.web.extract`                                                      | `@eltjs/elt-opentelemetry` | `@eltjs/source-web-pages-opentelemetry` |
-| `elt.crawl.requests`, `.request.duration`, `.request.wait`, `.handoff.duration`, `elt.web.extract.duration`    | `@eltjs/elt-opentelemetry` | `@eltjs/source-web-pages-opentelemetry` |
-| `elt.origin.blocks`, `elt.crawl.frontier.pending`, `elt.crawl.frontier.held`, the records of a crawl and block | `@eltjs/elt-opentelemetry` | `@eltjs/source-web-pages-opentelemetry` |
-| `dashboards/crawl.json`                                                                                        | `packages/opentelemetry`   | this package                            |
+| Signal                                                                                                         | Today                      | After                      |
+| -------------------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------- |
+| span `elt.pass`, counter `elt.copy.records.committed`, the records of a pass's start and end                   | `@eltjs/elt-opentelemetry` | `@eltjs/elt-opentelemetry` |
+| spans `elt.crawl`, `elt.crawl.request`, `elt.web.extract`                                                      | `@eltjs/elt-opentelemetry` | `@eltjs/web-opentelemetry` |
+| `elt.crawl.requests`, `.request.duration`, `.request.wait`, `.handoff.duration`, `elt.web.extract.duration`    | `@eltjs/elt-opentelemetry` | `@eltjs/web-opentelemetry` |
+| `elt.origin.blocks`, `elt.crawl.frontier.pending`, `elt.crawl.frontier.held`, the records of a crawl and block | `@eltjs/elt-opentelemetry` | `@eltjs/web-opentelemetry` |
+| `dashboards/crawl.json`                                                                                        | `packages/opentelemetry`   | this package               |
 
 No name of a span, a metric, an attribute or a record changes. The instrumentation scope of the crawl's signals changes to this package's name; no query of the dashboard reads the scope.
 
@@ -56,8 +56,8 @@ No name of a span, a metric, an attribute or a record changes. The instrumentati
 
 ## Who uses what
 
-| Host                             | `EltInstrumentation` | `WebPagesInstrumentation` |
-| -------------------------------- | -------------------- | ------------------------- |
-| logful (context-compiler)        | yes                  | yes                       |
-| startup-credits (planned, #3618) | yes                  | yes                       |
-| the semantic-layer server        | yes                  | no                        |
+| Host                             | `EltInstrumentation` | `WebInstrumentation` |
+| -------------------------------- | -------------------- | -------------------- |
+| logful (context-compiler)        | yes                  | yes                  |
+| startup-credits (planned, #3618) | yes                  | yes                  |
+| the semantic-layer server        | yes                  | no                   |
