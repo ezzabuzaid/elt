@@ -54,6 +54,7 @@ import {
   storedRuleValues,
 } from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
+import { lockDataset } from './postgres-session.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import { recordSkipped } from './postgres-skipped.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -547,13 +548,15 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     });
   }
 
-  // The stored columns of each table, none for one that is not there.
+  // The stored columns of each table, none for one that is not there, which no
+  // other prepare or clear changes until the transaction ends.
   async #storedTables(
     sql: Transaction,
   ): Promise<{ name: string; type: string }[][]> {
-    const stored: { name: string; type: string }[][] = [];
-    for (const { table } of this.#tables)
-      stored.push(await storedColumns(sql, table));
+    const [, ...stored] = await Promise.all([
+      lockDataset(sql, this.qualifiedName),
+      ...this.#tables.map(({ table }) => storedColumns(sql, table)),
+    ]);
     return stored;
   }
 
@@ -602,6 +605,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       return () => (number ??= load.number(sql));
     };
     const kept = await load.transaction(async (sql) => {
+      // Alone, so a run that lost the dataset waits for no other prepare.
       await holdClaim(sql, claim);
       const commit = commits(sql);
       await this.#declare(sql, commit);

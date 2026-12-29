@@ -181,17 +181,29 @@ export function connectionUrl(url: string): string {
   return url;
 }
 
-// The advisory lock of a schema's DDL, as hashtextextended keys it.
-const schemaKey = (schema: string) => `elt:${schema}`;
+// Holds the advisory lock elt:<name> until the transaction ends. The type of the
+// name goes with it, so the statement waits for no Describe and can go in one
+// flight with others.
+async function lock(sql: Typed, name: string): Promise<void> {
+  await sql.unsafe(
+    'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+    [sql.typed(`elt:${name}`, 25)],
+    fixedText,
+  );
+}
 
 // Serializes, until the transaction ends, the DDL that makes a schema and the
 // objects its loads, views and checkpoints share: Postgres refuses a second
 // session's CREATE SCHEMA or CREATE TABLE of the same name with 23505.
-export async function lockSchema(sql: Queries, schema: string): Promise<void> {
-  // Prepared, so each lock after the first takes one round trip.
-  await sql.unsafe(
-    'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-    [schemaKey(schema)],
-    fixedText,
-  );
+export async function lockSchema(sql: Typed, schema: string): Promise<void> {
+  await lock(sql, schema);
+}
+
+// Serializes, until the transaction ends, the transactions that make the tables
+// of the computed dataset of the qualified name dataset or expire their
+// histories: two at once can make one table twice (23505), or wait for each
+// other in a circle (40P01). It is not the lock of marts, as such a
+// transaction reads every stored row and would hold back each view.
+export async function lockDataset(sql: Typed, dataset: string): Promise<void> {
+  await lock(sql, dataset);
 }

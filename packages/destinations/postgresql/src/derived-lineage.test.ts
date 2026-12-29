@@ -1156,6 +1156,56 @@ test('a run of another definition waits for a commit of the older run that is un
   ]);
 });
 
+test('a run that a run of another definition took a dataset from ends while another process prepares that dataset, and does not wait for it', async (t) => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const { table, computed, run } = notes(url);
+  await using sql = postgres(url, { max: 1 });
+  const [{ pid } = { pid: 0 }] = await sql<
+    { pid: number }[]
+  >`SELECT pg_backend_pid() AS pid`;
+  let held = false;
+  // The first moment after the refresh of said opened its load.
+  const older = run([
+    computed(
+      'said',
+      table,
+      new Versioned('said-1', async () => {
+        if (held) return;
+        const open =
+          await sql`SELECT 1 FROM _warehouse._elt_loads WHERE dataset = 'said' AND closed_at IS NULL`;
+        if (open.length === 0) return;
+        held = true;
+        await run([computed('said', table, new Versioned('said-2'))]);
+        // As a prepare of another process holds it.
+        await sql`SELECT pg_advisory_lock(hashtextextended('elt:marts.said', 0))`;
+      }),
+    ),
+  ]);
+  const end = older.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  const watch = new AbortController();
+  try {
+    const first = await Promise.race([
+      end,
+      waitFor(async () => assert.equal((await waiting(url, pid)).length, 1), {
+        signal: AbortSignal.any([t.signal, watch.signal]),
+        interval: 5,
+      }).then(() => 'a session waits for the prepare of the other process'),
+    ]);
+
+    assert.ok(takenError(first), String(first));
+  } finally {
+    watch.abort();
+    await sql`SELECT pg_advisory_unlock_all()`;
+    await end;
+  }
+
+  assert.equal(held, true);
+});
+
 test('a run that a run of another definition took a dataset from, once it wrote all but the position of its refresh, keeps no position', async (t) => {
   await using database = await databases.database();
   const url = database.connectionString;

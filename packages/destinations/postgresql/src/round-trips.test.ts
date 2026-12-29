@@ -477,6 +477,19 @@ class Lengths extends UniformRule<string, typeof lengths, readonly ['id']> {
 async function lengthsStatements(ids: readonly string[]): Promise<number> {
   await using database = await databases.database();
   await using wire = await Wire.before(database.connectionString);
+  await lengthsRun(wire, database.connectionString, ids);
+  return wire
+    .runs()
+    .flat()
+    .filter((text) => text.includes('raw_lengths')).length;
+}
+
+// One run of the dataset lengths over rows with the given ids, through the wire.
+async function lengthsRun(
+  wire: Wire,
+  url: string,
+  ids: readonly string[],
+): Promise<void> {
   const source = new IterableSource({
     identity: 'rows',
     streams: {
@@ -497,7 +510,7 @@ async function lengthsStatements(ids: readonly string[]): Promise<number> {
   const target = destination.table('rows');
   await new Pipeline({
     clock: globalThis,
-    history: new PostgresSyncHistory({ url: database.connectionString }),
+    history: new PostgresSyncHistory({ url }),
     connections: [
       new Connection({
         name: 'rows',
@@ -517,11 +530,10 @@ async function lengthsStatements(ids: readonly string[]): Promise<number> {
     ],
     admission: new SemaphoreSlim(1),
   }).run();
-  return wire
-    .runs()
-    .flat()
-    .filter((text) => text.includes('raw_lengths')).length;
 }
+
+// The statement that no other of a run without a view shares.
+const datasetLock = 'pg_advisory_xact_lock(hashtextextended($1, 0))';
 
 test('a refresh whose group commit writes 40 computed rows runs as many statements on the output table as one that writes one row', async () => {
   const one = await lengthsStatements(['r00']);
@@ -603,6 +615,28 @@ test('a refresh of a computed dataset in which nothing changed asks for its clai
     ['_warehouse.derived_status'],
   ];
   assert.deepEqual(asking, [asked, asked]);
+});
+
+test('a refresh that prepares its outputs takes the lock of its dataset one time, once it has the answer for its claim, and one in which nothing changed takes no such lock', async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  const run = () => lengthsRun(wire, database.connectionString, ['a']);
+  // The flights that take the lock, each statement by its first words.
+  const locking = () =>
+    wire
+      .flights()
+      .flat()
+      .filter((texts) => texts.some((text) => text.includes(datasetLock)))
+      .map((texts) => texts.map((text) => text.split(' ', 2).join(' ')));
+
+  await run();
+  const making = locking();
+  await run();
+
+  assert.deepEqual(making, [
+    ['SELECT pg_advisory_xact_lock(hashtextextended($1,'],
+  ]);
+  assert.deepEqual(locking(), making);
 });
 
 // A rule over the ref of each row, which reads no other column.

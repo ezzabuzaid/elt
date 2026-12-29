@@ -36,6 +36,7 @@ import {
   type PostgresIndex,
   PostgresSetupError,
   PostgresSyncHistory,
+  type PostgresTable,
   View,
   hnsw,
   postgresSession,
@@ -1852,5 +1853,197 @@ test('a row that a refresh replaces keeps each value of every kind in the histor
       computed: ['a2', 'e', 'g'],
       kept: ['2', '3'],
     },
+  );
+});
+
+const spoken = { loud: { type: 'text', description: 'The id.' } } as const;
+
+// A rule that fails on every input, so each refresh tries each again and writes
+// the row that is stored.
+class Mute extends UniformRule<string, typeof spoken, readonly ['id']> {
+  override readonly key = { name: 'id', description: 'The note.' };
+  override readonly output = spoken;
+  override readonly batch = 10;
+  override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
+
+  override read({ id }: LoadedRow<'id'>) {
+    return { key: String(id), input: String(id) };
+  }
+
+  override async madeBy() {
+    return 'mute-1';
+  }
+
+  override async compute(inputs: readonly string[]) {
+    return inputs.map(() => ({ error: 'no voice' }));
+  }
+}
+
+// A run of a process that makes only the dataset name, of the rows of a query.
+function runMute(url: string, name: string, query: string) {
+  const into = new PostgresDestination({ url });
+  const ids = new View({
+    into,
+    name: `${name}_ids`,
+    description: 'Some notes.',
+    columns: { id: 'Note id.' },
+    sql: query,
+  });
+  return new Pipeline<PostgresTable>({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [],
+    derived: [
+      ids,
+      new ComputedDataset({
+        into,
+        name,
+        description: 'What each note says.',
+        from: [ids],
+        compute: new Mute(),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+}
+
+// The sessions of refreshes that wait for a lock, each with those that it waits
+// for.
+const waitingRefreshes = (sql: postgres.Sql) => sql<
+  { pid: number; by: number[] }[]
+>`
+  SELECT pid, pg_blocking_pids(pid) AS by FROM pg_stat_activity
+  WHERE datname = current_database() AND application_name = 'elt'
+    AND wait_event_type = 'Lock'`;
+
+// How many deadlocks Postgres found in the database.
+const foundDeadlocks = async (sql: postgres.Sql) =>
+  (
+    await sql<{ deadlocks: number }[]>`
+      SELECT deadlocks::int FROM pg_stat_database
+      WHERE datname = current_database()`
+  )[0]?.deadlocks;
+
+test('two runs that make one dataset at once in a database that does not have it both succeed', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  // No rows: of two refreshes that both write one, the older fails, as a
+  // dataset refreshes one at a time.
+  const run = () => runMute(url, 'said', "SELECT 'a' AS id WHERE false");
+  // A refresh that made its table waits here, before it commits.
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  await locker`BEGIN`;
+  await locker`LOCK TABLE _warehouse._elt_shapes IN SHARE MODE`;
+  const runs = [run(), run()];
+  const ended = Promise.allSettled(runs);
+  try {
+    await waitFor(
+      async () => assert.equal((await waitingRefreshes(sql)).length, 2),
+      { signal: t.signal },
+    );
+  } finally {
+    await locker`ROLLBACK`;
+    await ended;
+  }
+
+  await Promise.all(runs);
+  assert.deepEqual([...(await sql`SELECT id FROM marts.said`)], []);
+});
+
+test('of two runs that prepare one dataset at once, the second waits for the first alone and both succeed, while a run of another dataset waits for neither', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const run = (name: string) => runMute(url, name, "SELECT 'a' AS id");
+  await run('said');
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  const [{ pid } = { pid: 0 }] = await locker<
+    { pid: number }[]
+  >`SELECT pg_backend_pid() AS pid`;
+  await locker`BEGIN`;
+  await locker`COMMENT ON VIEW marts.said IS 'held'`;
+  const runs = [run('said'), run('said')];
+  const ended = Promise.allSettled(runs);
+  let waiting: { pid: number; by: number[] }[] = [];
+  try {
+    await waitFor(
+      async () => {
+        waiting = [...(await waitingRefreshes(sql))];
+        assert.equal(waiting.length, 2);
+      },
+      { signal: t.signal },
+    );
+    await untilAborted(run('heard'), t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await ended;
+  }
+
+  await Promise.all(runs);
+  const first = waiting.find(({ by }) => by.includes(pid));
+  const second = waiting.find((session) => session !== first);
+  // A run tries a refresh that a deadlock ended again, so it succeeds too.
+  assert.deepEqual(
+    {
+      first: first?.by,
+      second: second?.by,
+      deadlocks: await foundDeadlocks(sql),
+    },
+    { first: [pid], second: [first?.pid], deadlocks: 0 },
+  );
+});
+
+test('a clear waits for a refresh that prepares the dataset under a changed declaration, and does not deadlock with it', async (t) => {
+  await using database = await vectorDatabases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const host = new FilesHost();
+  const measure = new Measure(3);
+  const destination = new PostgresDestination({ url });
+  host.rows = [{ id: '1', ref: 'a.txt' }];
+  measure.answers.set('a.txt', { size: 1, vector: Vector.from([1, 0, 0]) });
+  await measuresPipeline(destination, url, host, measure, [
+    { type: 'btree', columns: ['size'] },
+  ]).run();
+  const changed = measuresPipeline(destination, url, host, measure);
+  // The refresh stops here, after it locked the history and before it drops the
+  // index.
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  await locker`BEGIN`;
+  await locker`COMMENT ON VIEW marts.measures IS 'held'`;
+  const waiting = (count: number) =>
+    waitFor(
+      async () => assert.equal((await waitingRefreshes(sql)).length, count),
+      { signal: t.signal },
+    );
+  const running = changed.run();
+  // The clear closes the load of the refresh, so the refresh may fail.
+  running.catch(() => {});
+  let clearing: Promise<void> | undefined;
+  try {
+    await waiting(1);
+    clearing = changed.clear();
+    clearing.catch(() => {});
+    await waiting(2);
+  } finally {
+    await locker`ROLLBACK`;
+    await Promise.allSettled([running, clearing]);
+  }
+
+  await clearing;
+  assert.deepEqual(
+    {
+      rows: [...(await sql`SELECT ref FROM marts.measures`)],
+      deadlocks: await foundDeadlocks(sql),
+    },
+    { rows: [], deadlocks: 0 },
   );
 });
