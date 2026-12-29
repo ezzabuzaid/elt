@@ -15,13 +15,17 @@ export async function takeLock(
   transaction: SqlServerQueryable,
   name: string,
 ): Promise<void> {
-  await transaction.query(
-    `DECLARE @result int;
+  const { sql, parameters } = lockOf(name);
+  await transaction.query(sql, parameters);
+}
+
+// The statements of takeLock, for a batch that has more of them.
+export const lockOf = (name: string) => ({
+  sql: `DECLARE @result int;
      EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
      IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
-    { resource: `elt:${name}` },
-  );
-}
+  parameters: { resource: `elt:${name}` },
+});
 
 // The transaction with each of its statements waiting at most ms for a lock:
 // each statement runs in sp_executesql, and a SET LOCK_TIMEOUT lasts to the

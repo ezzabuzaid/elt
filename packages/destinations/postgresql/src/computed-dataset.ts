@@ -7,6 +7,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -32,6 +33,7 @@ import {
 
 import { identifier } from './identifier.ts';
 import { PostgresChangeLog } from './postgres-change-log.ts';
+import { holdClaim } from './postgres-claim.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
@@ -333,10 +335,12 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
 
   override async skip({
     by,
+    claim,
     clock,
     signal,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
@@ -344,6 +348,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       dataset: this.qualifiedName,
       kind: 'computed',
       by,
+      claim,
       clock,
       signal,
     });
@@ -376,7 +381,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     // the pass's (ADR 0050).
     await using load = await PostgresLoad.open(
       this.into.url,
-      { dataset: this.name },
+      { dataset: this.name, claim: trigger.claim },
       { clock, retention: this.into.retention },
       signal,
     );
@@ -386,6 +391,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       this.qualifiedName,
       'computed',
       clock,
+      trigger.claim,
     );
     const inputs = this.#inputRelations;
     const tables = inputs.filter(
@@ -402,6 +408,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
               new PostgresDatabase(load.queryable, { schema: warehouse }),
             ),
             load,
+            claim: trigger.claim,
             tables,
             outputs: this.#outputRelations,
             output: this.#output.table,
@@ -444,8 +451,14 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         ...refresh,
         rule,
         prepare: (keys, reuse) =>
-          this.#prepare(load, status, keys, reuse, signal, (sql, stored, ids) =>
-            reusedParts(parts, sql, stored, ids),
+          this.#prepare(
+            load,
+            trigger.claim,
+            status,
+            keys,
+            reuse,
+            signal,
+            (sql, stored, ids) => reusedParts(parts, sql, stored, ids),
           ),
       });
     } else
@@ -453,8 +466,14 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         ...refresh,
         rule: compute.rule,
         prepare: (keys, reuse) =>
-          this.#prepare(load, status, keys, reuse, signal, (sql, stored, ids) =>
-            this.#reusedValues(sql, stored, ids),
+          this.#prepare(
+            load,
+            trigger.claim,
+            status,
+            keys,
+            reuse,
+            signal,
+            (sql, stored, ids) => this.#reusedValues(sql, stored, ids),
           ),
       });
   }
@@ -568,6 +587,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // that a refresh reuses of the stored rows of some keys.
   async #prepare<Row extends OutputRow | TableOutputRow>(
     load: PostgresLoad,
+    claim: Claim,
     status: PostgresDerivedStatus,
     keys: ReadonlySet<string>,
     reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
@@ -582,6 +602,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       return () => (number ??= load.number(sql));
     };
     const kept = await load.transaction(async (sql) => {
+      await holdClaim(sql, claim);
       const commit = commits(sql);
       await this.#declare(sql, commit);
       await this.#indexes.reconcile(sql);
@@ -745,7 +766,14 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     };
     const session = new Lock();
     const settle = (work: (sql: Transaction) => Promise<void>) =>
-      session.run(() => load.transaction(work), { signal });
+      session.run(
+        () =>
+          load.transaction(async (sql) => {
+            await holdClaim(sql, claim);
+            await work(sql);
+          }),
+        { signal },
+      );
     return {
       reused: kept,
       storeAll: async (outputs) => {

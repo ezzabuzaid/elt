@@ -67,8 +67,8 @@ export const warehouse = new SqlServerDeclaration(
     // the destination has a rowversion column. The epoch names the
     // numbering, and mark names the copy of the database that gave it: a
     // restored copy gives numbers again that the original gave, so it starts
-    // a new epoch. A name of a connection or a dataset compares by its code
-    // points, as in Postgres.
+    // a new epoch. A name of a connection compares by its code points, as in
+    // Postgres; a dataset as committedSince compares it.
     `CREATE TABLE ${epochs} ([id] int NOT NULL PRIMARY KEY CHECK ([id] = 1), [epoch] nvarchar(36) NOT NULL, [mark] nvarchar(400) NOT NULL, [min_valid] bigint NOT NULL DEFAULT 0, [expired_by] nvarchar(20) NULL CHECK ([expired_by] IN (N'retention', N'type', N'clear')))`,
     `CREATE TABLE ${loads} ([id] bigint IDENTITY(1, 1) NOT NULL PRIMARY KEY, [connector] nvarchar(max) COLLATE Latin1_General_100_BIN2 NULL, [dataset] nvarchar(max) COLLATE Latin1_General_100_BIN2 NULL, [opened_at] datetimeoffset(3) NOT NULL, [closed_at] datetimeoffset(3) NULL, CHECK (([connector] IS NULL AND [dataset] IS NOT NULL) OR ([connector] IS NOT NULL AND [dataset] IS NULL)))`,
     `CREATE TABLE ${commits} ([number] rowversion NOT NULL PRIMARY KEY, [load] bigint NOT NULL REFERENCES ${loads} ([id]), [committed_at] datetimeoffset(3) NOT NULL)`,
@@ -126,7 +126,9 @@ export const warehouse = new SqlServerDeclaration(
     `CREATE TABLE ${derivedLineage} (
       [dataset] nvarchar(300) NOT NULL PRIMARY KEY, [relations] nvarchar(max) NOT NULL,
       [reads] nvarchar(max) NULL, [fingerprint] char(64) NULL,
-      CHECK ([reads] IS NOT NULL OR [fingerprint] IS NULL))`,
+      [definition] char(64) NULL, [claim] char(36) NULL,
+      CHECK ([reads] IS NOT NULL OR [fingerprint] IS NULL),
+      CHECK ([claim] IS NOT NULL OR [definition] IS NULL))`,
     `CREATE SCHEMA ${quote(marts)}`,
   ],
   { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: schema },

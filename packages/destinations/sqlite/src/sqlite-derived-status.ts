@@ -2,11 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 
 import { transaction } from '@zukhruf/sqlite-transaction';
 
-import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
+import { type Claim, DerivedStatus, type PipelineClock } from '@eltjs/elt';
 
+import { holdClaim } from './sqlite-lineage.ts';
 import { derivedStatus, warehouse } from './sqlite-warehouse.ts';
 
-// The derived_status of the file: each write is a transaction of its own.
+// The derived_status of the file: each write is a transaction of its own, which
+// checks claim.
 // It opens on a file where the host applied the warehouse declaration: the
 // constructor checks it, and throws SchemaDriftError when an object is
 // missing or stale.
@@ -14,18 +16,21 @@ export class SQLiteDerivedStatus extends DerivedStatus {
   readonly #database: DatabaseSync;
   readonly #dataset: string;
   readonly #kind: 'view' | 'computed';
+  readonly #claim: Claim;
 
   constructor(
     database: DatabaseSync,
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
+    claim: Claim,
   ) {
     super(clock);
     warehouse.check(database);
     this.#database = database;
     this.#dataset = dataset;
     this.#kind = kind;
+    this.#claim = claim;
   }
 
   // Inside the transaction of a commit that settled count inputs.
@@ -43,6 +48,7 @@ export class SQLiteDerivedStatus extends DerivedStatus {
     transaction(
       this.#database,
       () => {
+        holdClaim(this.#database, this.#claim);
         const columns = ['dataset', 'kind', ...Object.keys(values)];
         const names = columns.map((column) => `"${column}"`);
         const placeholders = columns.map(() => '?');

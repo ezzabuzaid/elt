@@ -5,14 +5,17 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
+  Claim,
   Connection,
   Copy,
+  DerivedDatasetError,
   IterableSource,
   type LoadedRow,
   Pipeline,
   Rule,
   type RuleResult,
   type RuleValues,
+  TakenError,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -207,7 +210,12 @@ function refsImport(login: SqlServerLogin, { notes }: { notes: boolean }) {
         (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
-      trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
+      trigger: {
+        kind: 'commit',
+        tried: new Set(),
+        claim: new Claim({ dataset: dataset.name, held: [] }),
+        leavesForeignRow: () => {},
+      },
     });
   };
   return { host, rule, pipeline, viewed, respelled, refresh };
@@ -485,7 +493,11 @@ test('a refresh whose load another program closed keeps no position, so the next
     await other.viewed.run();
     left = plain(await database.admin.query(outputs, {}));
   });
-  await refs.pipeline.run();
+  await assert.rejects(
+    refs.pipeline.run(),
+    (error) =>
+      error instanceof DerivedDatasetError && error.cause instanceof TakenError,
+  );
 
   await refs.pipeline.run();
 
@@ -498,6 +510,33 @@ test('a refresh whose load another program closed keeps no position, so the next
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
     { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
     { ref: 'c', rule: 'refs-1', text: 'c @ refs-1' },
+  ]);
+});
+
+test('a refresh that spells the name of the dataset in another case closes the load of the one that runs, which then writes no row over those of the later one', async (t) => {
+  await using database = await scratch();
+  const refs = refsImport(database.login, { notes: false });
+  const other = refsImport(database.login, { notes: false });
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  other.host.items = refs.host.items;
+  await refs.pipeline.run();
+  refs.rule.version = 'refs-2';
+  other.rule.version = 'refs-3';
+  refs.rule.meanwhile.set('a', async () => {
+    await other.respelled.run();
+  });
+
+  await assert.rejects(
+    refs.refresh(t.signal),
+    /A later refresh of dataset ref_text closed this one/,
+  );
+
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
+    { ref: 'a', rule: 'refs-3', text: 'a @ refs-3' },
+    { ref: 'b', rule: 'refs-3', text: 'b @ refs-3' },
   ]);
 });
 

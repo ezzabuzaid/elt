@@ -10,6 +10,7 @@ import {
 } from '@zukhruf/sql/sqlserver';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -46,6 +47,7 @@ import { storedColumns } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { identifiers, quote, rawTable } from './sql-server-identifiers.ts';
 import { type SqlServerIndex, TableIndexes } from './sql-server-indexes.ts';
+import { holdClaim } from './sql-server-lineage.ts';
 import type { SqlServerLoad } from './sql-server-load.ts';
 import { expireBefore } from './sql-server-numbering.ts';
 import { SqlServerPartsTable } from './sql-server-parts-table.ts';
@@ -342,15 +344,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.qualifiedName,
       kind: 'computed',
       by,
+      claim,
       clock,
     });
   }
@@ -380,6 +385,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     // no commit it is no span, and leaves the positions as they are.
     await using load = await openDatasetLoad(this.into, {
       dataset: this.name,
+      claim: trigger.claim,
       clock,
     });
     const status = new SqlServerDerivedStatus(
@@ -387,6 +393,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       this.qualifiedName,
       'computed',
       clock,
+      trigger.claim,
     );
     const inputs = this.#inputRelations;
     const tables = inputs.filter(
@@ -403,6 +410,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
               new SqlServerDatabase(load.dataSource, { schema: warehouse }),
             ),
             load,
+            claim: trigger.claim,
             tables,
             outputs: this.#outputRelations,
             output: this.#output.table,
@@ -447,6 +455,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         prepare: (keys, reuse) =>
           this.#prepare(
             load,
+            trigger.claim,
             status,
             keys,
             reuse,
@@ -462,6 +471,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         prepare: (keys, reuse) =>
           this.#prepare(
             load,
+            trigger.claim,
             status,
             keys,
             reuse,
@@ -570,6 +580,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // rows of some keys.
   async #prepare<Row extends OutputRow | TableOutputRow>(
     load: SqlServerLoad,
+    claim: Claim,
     status: SqlServerDerivedStatus,
     keys: ReadonlySet<string>,
     reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
@@ -583,6 +594,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       return () => (number ??= load.number(connection));
     };
     const kept = await load.dataSource.transaction(async (connection) => {
+      await holdClaim(connection, claim, this.qualifiedName);
       const commit = commits(connection);
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
@@ -626,9 +638,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     ) =>
       turns.run(
         () =>
-          load.dataSource.transaction((connection) =>
-            work(connection, commits(connection)),
-          ),
+          load.dataSource.transaction(async (connection) => {
+            await holdClaim(connection, claim, this.qualifiedName);
+            await work(connection, commits(connection));
+          }),
         { signal },
       );
     return {

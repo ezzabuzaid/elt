@@ -7,6 +7,7 @@ import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
   ChangeLog,
+  Claim,
   InputLog,
   InputMark,
   Numbering,
@@ -14,6 +15,7 @@ import type {
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
+import { holdClaim } from './sqlite-lineage.ts';
 import { type SQLiteLoad, readNumbering } from './sqlite-loads.ts';
 import { commits, epochs } from './sqlite-warehouse.ts';
 
@@ -43,6 +45,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
   readonly store: CheckpointStore<'sqlite'>;
   // The load of the refresh, in the file of the dataset.
   readonly #load: SQLiteLoad;
+  readonly #claim: Claim;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -54,6 +57,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     declaration,
     store,
     load,
+    claim,
     tables,
     outputs,
     output,
@@ -62,6 +66,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     readonly declaration: string;
     readonly store: CheckpointStore<'sqlite'>;
     readonly load: SQLiteLoad;
+    readonly claim: Claim;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -70,6 +75,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
     this.declaration = declaration;
     this.store = store;
     this.#load = load;
+    this.#claim = claim;
     this.#tables = tables;
     this.#outputs = outputs;
     this.#output = output;
@@ -135,6 +141,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
 
   whileOpen(closed: Error): Write<'sqlite'> {
     return () => {
+      holdClaim(this.#load.database, this.#claim);
       if (!this.#load.isOpen) throw closed;
       return undefined;
     };

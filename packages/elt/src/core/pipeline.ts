@@ -18,6 +18,7 @@ import {
 } from '../state/sync-history.ts';
 import type { Catalog } from './catalog.ts';
 import type { ChangeSignal } from './change-signal.ts';
+import { Claim } from './claim.ts';
 import type { PipelineClock } from './clock.ts';
 import {
   CompositeDataset,
@@ -354,7 +355,10 @@ export class Pipeline<Target extends DestinationTarget> {
             copies: this.#copies,
             clock: this.#clock,
             earlier: [...earlier],
-            trigger: { kind: 'clear' },
+            trigger: {
+              kind: 'clear',
+              claim: new Claim({ dataset: member.name, held: [] }),
+            },
           });
         } catch (error) {
           if (error instanceof EscalatedFailure) throw error;

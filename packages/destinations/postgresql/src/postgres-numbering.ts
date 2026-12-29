@@ -5,9 +5,15 @@ import {
 } from '@zukhruf/sql/postgres';
 import type postgres from 'postgres';
 
-import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
+import {
+  type Claim,
+  type NumberedStore,
+  type Numbering,
+  numbering,
+} from '@eltjs/elt';
 
 import { identifier, literal } from './identifier.ts';
+import { holdClaim } from './postgres-claim.ts';
 import { warehouse } from './postgres-schemas.ts';
 import { type Queries, fixedText } from './postgres-session.ts';
 
@@ -76,7 +82,8 @@ export const postgresDatabase: NumberedStore = {
 // What writes a load: a connection's pass, or a refresh of a derived dataset.
 // Each runs one at a time, and a name of one never names the other.
 export type LoadOwner =
-  { readonly connector: string } | { readonly dataset: string };
+  | { readonly connector: string }
+  | { readonly dataset: string; readonly claim: Claim };
 
 // The column of _elt_loads that names owner, and its name there.
 function owned(owner: LoadOwner): readonly ['connector' | 'dataset', string] {
@@ -119,7 +126,12 @@ export async function openLoad(
 ): Promise<string> {
   const [column, name] = owned(owner);
   return sql.begin(async (transaction) => {
-    await giveEpoch(prepared(transaction));
+    // The claim before the lock of any load, and with the epoch, so it costs no
+    // round trip.
+    await Promise.all([
+      ...('claim' in owner ? [holdClaim(transaction, owner.claim)] : []),
+      giveEpoch(prepared(transaction)),
+    ]);
     const [load] = await transaction<{ id: string }[]>`
       INSERT INTO ${transaction.unsafe(loads)} (${transaction(column)}, "opened_at")
       VALUES (${name}, ${openedAt}) RETURNING "id"`;

@@ -2,7 +2,7 @@
 
 **Use case.** A host loads notes, and a reader wants one row for each word of the notes, with the number of notes that have the word. A `View` cannot do this, because SQL alone cannot split a text into words. A `ComputedDataset` cannot do it either, because it keeps one output for each key: one row for each note, not one row for each word that many notes share. Without its own kind of derived dataset, the host counts the words after each run, and a reader sees counts that are not in step with the loaded notes.
 
-**What you need.** `DerivedDataset` of `@eltjs/elt`, and the part that elt-sqlite gives a kind in another package, `SQLiteDerivedStatus` and `recordSkipped`, and `quoteIdentifier` of `@zukhruf/sql/sqlite` for its names. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
+**What you need.** `DerivedDataset` of `@eltjs/elt`, and the parts that elt-sqlite gives a kind in another package, `SQLiteDerivedStatus`, `holdClaim` and `recordSkipped`, and `quoteIdentifier` of `@zukhruf/sql/sqlite` for its names. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
 
 ## The steps
 
@@ -11,10 +11,10 @@
 3. In `reads({ among })`, give the derived datasets that this one reads, so that the pipeline refreshes them first. `knownReads` finds them by the file and the names of the relations that the dataset reads. `sameFile` of elt-sqlite tells whether two destinations write one file. It also names each relation that the dataset reads itself, here the table of the copy.
 4. In `definition()`, give what decides the rows beside what the dataset reads, as text. The pipeline hashes it into the [fingerprint](../../README.md#derived-datasets-of-a-destination) of the dataset. `word_counts` counts words with code, so it gives a version, which you change when the code gives other rows for the same notes.
 5. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.into.failureType(error)`.
-6. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
-7. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-8. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
-9. In `skip({ by, clock })`, write that a dataset that this one reads failed, with `recordSkipped` of elt-sqlite. The pipeline calls it in place of `refresh`, and the dataset keeps its rows.
+6. In `refresh({ clock, signal, trigger })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset with `trigger.claim`.
+7. Read the inputs and write the output in one `immediate` transaction. Call `holdClaim(database, trigger.claim)` first in it, so that a run which another definition of the dataset took over writes nothing. Write only the rows that changed, and delete the rows that no input gives any more.
+8. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet. Call `trigger.leavesForeignRow()` before `waiting()`, because the rows that stay can be of another definition. A clear has no such call.
+9. In `skip({ by, claim, clock })`, write that a dataset that this one reads failed, with `recordSkipped` of elt-sqlite. The pipeline calls it in place of `refresh`, and the dataset keeps its rows.
 10. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
@@ -32,6 +32,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   Connection,
   type ConnectionCopy,
   Copy,
@@ -40,6 +41,7 @@ import {
   Pipeline,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   knownReads,
 } from '@eltjs/elt';
 import {
@@ -47,6 +49,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  holdClaim,
   readDerivedStatus,
   recordSkipped,
   sameFile,
@@ -112,15 +115,18 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.name,
       kind: 'computed',
       by,
+      claim,
       clock,
     });
   }
@@ -132,9 +138,11 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
   override async refresh({
     clock,
     signal,
+    trigger,
   }: {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
     using database = open(this.into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
@@ -142,6 +150,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       this.name,
       'computed',
       clock,
+      trigger.claim,
     );
     const table = quoteIdentifier(this.name);
     await status.record(
@@ -151,6 +160,8 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
           counts = transaction(
             database,
             () => {
+              // Throws once a run with another definition took the dataset.
+              holdClaim(database, trigger.claim);
               database.exec(
                 `CREATE TABLE IF NOT EXISTS ${table} ("word" TEXT PRIMARY KEY, "notes" INTEGER NOT NULL) STRICT`,
               );
@@ -177,7 +188,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
               for (const { word } of database
                 .prepare(`SELECT "word" FROM ${table}`)
                 .all())
-                if (!words.has(String(word))) remove.run(word);
+                if (!words.has(String(word))) remove.run(String(word));
               return { inputs: notes.length, computed: words.size };
             },
             { mode: 'immediate' },
@@ -190,6 +201,8 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
               .exec(error.message)?.[1]
               ?.toLowerCase() === this.#from.name.toLowerCase()
           ) {
+            // The counts that stay can be of another definition.
+            if (trigger.kind !== 'clear') trigger.leavesForeignRow();
             await status.waiting();
             return;
           }
@@ -351,14 +364,15 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 - **The dataset writes its own row of `derived_status`.** `SQLiteDerivedStatus` writes the row, with the kind `'computed'`, and readers see it in the view `derived_status`. `inputs` and `computed` are the counts that the refresh gives: 3 notes and 9 words, then 2 notes and 8 words.
 - **The pipeline owns the order.** It asks each dataset what it reads, and refreshes a dataset after the ones that it reads ([ADR 0060](../adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). `word_counts` reads the table of a copy only, so it follows no other dataset.
 - **The pipeline records what the dataset is made from.** It takes the answer of `reads` and the text of `definition()`, and writes them for `word_counts` in `_elt_derived_lineage`. `readDerivedStatus` with `of` gives them, so a host learns that `word_counts` reads `notes` ([ADR 0065](../adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md)).
+- **A run of an older version writes nothing over a newer one.** When you change the text of `definition()` and start the new program while the old one runs, `holdClaim` and the status of the old one throw a `TakenError`, and its transaction rolls back ([ADR 0067](../adr/0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md)).
 - **`validate` refuses before the pipeline reads.** The third pipeline rejects with the `TypeError` of `validate`, and no copy runs.
 
 ## Things to know
 
 - **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history and the catalog. The checkpoint store makes its own two tables at the first load. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
-- **A table that is not there yet is no failure.** The copy makes its table in its first commit. Until then, the read fails with `no such table`, and the dataset writes `waiting()`. The keyword index waits for its parts table in the same way.
+- **A table that is not there yet is no failure.** The copy makes its table in its first commit. Until then, the read fails with `no such table`, and the dataset writes `waiting()`. When the table is gone later, the counts stay. They can be of another definition, so `leavesForeignRow()` makes the pipeline record no fingerprint of `word_counts`. The keyword index waits for its parts table in the same way.
 - **Any other error is a dataset failure.** Throw it: `record` writes `failed` with its message and rejects with the same error. When the status cannot be written, for example on a full disk, the process warning `ELT_UNRECORDED_REFRESH` says why. The pipeline gives the error as a `DerivedDatasetError`. When `failureType` says `transient`, for example a file that another writer held past the busy timeout, the run and the watch try the dataset again after a backoff; otherwise the refresh after the next pass tries it again ([ADR 0043](../adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). `record` writes nothing when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
-- **`refresh` also gets `copies`, `earlier` and `trigger`.** Read the tables of the copies from `copies` when the dataset does not take them in its constructor. `earlier` holds the derived datasets that this refresh follows, so a dataset that reads one of their `relations` can wait while it is not there, as `View` of elt-sqlite does. `trigger` says what asks for the refresh: a commit, the end of the passes, or a clear. `ComputedDataset` uses it to try a failed input at most once for each pass, and for `{ kind: 'clear' }` to only remove what it made of the rows that went. `word_counts` needs no test for a clear, because its refresh calls no model and keeps no history: it counts the notes that stay. See [ADR 0063](../adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
+- **`refresh` also gets `copies`, `earlier` and `trigger`.** Read the tables of the copies from `copies` when the dataset does not take them in its constructor. `earlier` holds the derived datasets that this refresh follows, so a dataset that reads one of their `relations` can wait while it is not there, as `View` of elt-sqlite does. `trigger` says what asks for the refresh: a commit, the end of the passes, or a clear. Its `claim` is the right of this run to write the dataset, which each transaction that writes checks first. Its `leavesForeignRow()`, which a clear does not have, tells the pipeline that a row of another definition may stay. `ComputedDataset` uses it to try a failed input at most once for each pass, and for `{ kind: 'clear' }` to only remove what it made of the rows that went. `word_counts` needs no test for a clear, because its refresh calls no model and keeps no history: it counts the notes that stay. See [ADR 0063](../adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
 - **Write only what changed.** The upsert changes a row only when its count is different, and the delete removes only the words that are gone. A refresh makes again only what changed, as the glossary says for [Refresh](../../CONTEXT.md).
 - **The commits of this dataset take no commit number.** elt-sqlite does not export its load in `_elt_loads`; only its own `ComputedDataset` makes one (`packages/destinations/sqlite/src/computed-dataset.ts`). Thus a [position](../../../destinations/sqlite/README.md#commit-numbers-and-positions) of the file numbers no commit of `word_counts`.
 - **A Postgres kind follows the same steps** with the parts of elt-postgresql, such as `PostgresDerivedStatus`, and gives its `relations` with their schema. See the keyword index of [`@eltjs/vectorizer` for Postgres](../../../vectorizer/src/postgresql/keyword-index.ts).

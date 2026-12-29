@@ -12,12 +12,23 @@ export type DerivedLineage =
 
 export const notKnown = { reads: null, fingerprint: null } as const;
 
+// Which definition last took a dataset to make it, and the id of that claim.
+// definition is a SHA-256, null when the dataset could not tell it. claim is a
+// random UUID and no count, so a file that takes the place of another one never
+// has the claim of a run by chance.
+export type Taken = {
+  readonly definition: string | null;
+  readonly claim: string;
+};
+
 // The lineage of a dataset as the pipeline recorded it, with every relation that
 // the dataset makes, so a pipeline that does not declare the dataset finds it by
-// each of them.
+// each of them. taken is null while no refresh took the dataset since the store
+// has the columns of it.
 export type RecordedLineage = DerivedLineage & {
   readonly dataset: string;
   readonly relations: readonly string[];
+  readonly taken: Taken | null;
 };
 
 // A dataset that only derived_status knows, such as one that an older elt
@@ -25,6 +36,7 @@ export type RecordedLineage = DerivedLineage & {
 type FormerDataset = typeof notKnown & {
   readonly dataset: string;
   readonly relations: readonly string[] | null;
+  readonly taken: null;
 };
 
 export type LineageRow = RecordedLineage | FormerDataset;
@@ -74,20 +86,27 @@ export function lineageRow(
   },
 ): LineageRow {
   const dataset = String(row.dataset);
-  if (row.relations !== null)
+  if (row.relations !== null) {
+    const claim = storedText('claim', row.claim);
     return {
       dataset,
       relations: storedNames(row.relations),
       ...storedLineage(row.reads, row.fingerprint),
+      taken:
+        claim === null
+          ? null
+          : { definition: storedText('definition', row.definition), claim },
     };
+  }
   if (row.kind === 'view')
-    return { dataset, relations: [dataset], ...notKnown };
+    return { dataset, relations: [dataset], ...notKnown, taken: null };
   const told = stored.has(key(raw(dataset))) || !stored.has(key(dataset));
   const parts = `${dataset}_parts`;
   return {
     dataset,
     relations: told ? [dataset, raw(dataset), parts, raw(parts)] : null,
     ...notKnown,
+    taken: null,
   };
 }
 
@@ -98,9 +117,15 @@ export function storedLineage(
   fingerprint: unknown,
 ): DerivedLineage {
   if (reads === null) return notKnown;
-  if (fingerprint !== null && typeof fingerprint !== 'string')
-    throw new TypeError('derived_lineage gave a fingerprint that is not text');
-  return { reads: storedNames(reads), fingerprint };
+  return {
+    reads: storedNames(reads),
+    fingerprint: storedText('fingerprint', fingerprint),
+  };
+}
+
+function storedText(column: string, value: unknown): string | null {
+  if (value === null || typeof value === 'string') return value;
+  throw new TypeError(`derived_lineage gave a ${column} that is not text`);
 }
 
 function storedNames(value: unknown): readonly string[] {

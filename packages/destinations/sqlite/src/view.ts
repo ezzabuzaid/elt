@@ -1,6 +1,8 @@
 import { UnavailableError, open, sqliteResultCode } from '@zukhruf/sqlite-open';
+import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -16,7 +18,7 @@ import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { type SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { identifiers } from './sqlite-identifiers.ts';
-import { recordedRelations } from './sqlite-lineage.ts';
+import { holdClaim, recordedRelations } from './sqlite-lineage.ts';
 import { directReads, standIn } from './sqlite-reads.ts';
 import { recordSkipped } from './sqlite-skipped.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -153,15 +155,18 @@ export class View extends DerivedDataset<SQLiteTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.name,
       kind: 'view',
       by,
+      claim,
       clock,
     });
   }
@@ -190,10 +195,20 @@ export class View extends DerivedDataset<SQLiteTable> {
     // A view holds no rows, so it has none to remove after a clear.
     if (trigger.kind === 'clear') return;
     using database = open(this.into.path, { timeout: busyTimeout });
+    const { claim } = trigger;
+    const change = (work: () => void) =>
+      transaction(
+        database,
+        () => {
+          holdClaim(database, claim);
+          work();
+        },
+        { mode: 'immediate' },
+      );
     await refreshView({
       publish: async () => {
         database.prepare(this.#view.query);
-        publishSQLiteViews(database, { views: [this.#view] });
+        change(() => publishSQLiteViews(database, { views: [this.#view] }));
       },
       missing: missingRelation,
       awaited: new Set([
@@ -202,8 +217,15 @@ export class View extends DerivedDataset<SQLiteTable> {
           .flatMap(({ relations }) => relations)
           .map((name) => name.toLowerCase()),
       ]),
-      withdraw: async () => withdrawSQLiteView(database, this.name),
-      status: new SQLiteDerivedStatus(database, this.name, 'view', clock),
+      withdraw: async () =>
+        change(() => withdrawSQLiteView(database, this.name)),
+      status: new SQLiteDerivedStatus(
+        database,
+        this.name,
+        'view',
+        clock,
+        claim,
+      ),
       signal,
     });
   }

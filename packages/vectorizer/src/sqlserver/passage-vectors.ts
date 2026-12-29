@@ -1,11 +1,13 @@
 import { hash } from 'node:crypto';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   knownReads,
 } from '@eltjs/elt';
 import {
@@ -16,6 +18,7 @@ import {
   type SqlServerTable,
   TableIndexes,
   connectDestination,
+  holdClaim,
   inMarts,
   inWarehouse,
   marts,
@@ -154,15 +157,18 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.qualifiedName,
       kind: 'computed',
       by,
+      claim,
       clock,
     });
   }
@@ -178,9 +184,11 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
   override async refresh({
     clock,
     signal,
+    trigger,
   }: {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
     await using dataSource = connectDestination(this.into);
     const status = new SqlServerDerivedStatus(
@@ -188,6 +196,7 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       this.qualifiedName,
       'computed',
       clock,
+      trigger.claim,
     );
     await status.record(
       async () => {
@@ -214,6 +223,9 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
          IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
           { resource: `elt:${this.qualifiedName}` },
         );
+        // Once is enough: a run that takes the dataset after this waits for the
+        // lock, so it writes after this refresh.
+        await holdClaim(dataSource, trigger.claim, this.qualifiedName);
         await this.#declare(dataSource);
         await this.#index(dataSource);
         const counts = await this.#write(dataSource);

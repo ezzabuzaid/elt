@@ -8,6 +8,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -37,6 +38,7 @@ import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, rawTable } from './sqlite-identifiers.ts';
+import { holdClaim } from './sqlite-lineage.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
 import {
@@ -254,15 +256,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.name,
       kind: 'computed',
       by,
+      claim,
       clock,
     });
   }
@@ -293,7 +298,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     // no commit it is no span, and leaves the positions as they are.
     using load = SQLiteLoad.open(
       this.into.path,
-      { dataset: this.name },
+      { dataset: this.name, claim: trigger.claim },
       { clock, retention: this.into.retention },
     );
     const status = new SQLiteDerivedStatus(
@@ -301,6 +306,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       this.name,
       'computed',
       clock,
+      trigger.claim,
     );
     const inputs = this.#inputRelations(copies);
     const tables = inputs.filter(
@@ -315,6 +321,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             declaration: this.#declaration,
             store: new CheckpointStore(new SqliteDatabase(load.database)),
             load,
+            claim: trigger.claim,
             tables,
             outputs: this.#outputs,
             output: this.#table,
@@ -357,7 +364,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         ...refresh,
         rule,
         prepare: async (keys, reuse) =>
-          this.#prepare(load, status, keys, reuse, (stored) =>
+          this.#prepare(load, trigger.claim, status, keys, reuse, (stored) =>
             reusedRow(stored, { parts: parts.read(load.database, stored.key) }),
           ),
       });
@@ -366,10 +373,16 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         ...refresh,
         rule: compute.rule,
         prepare: async (keys, reuse) =>
-          this.#prepare(load, status, keys, reuse, (stored, row) =>
-            reusedRow(stored, {
-              values: storedRuleValues(this.#ruleColumns, row),
-            }),
+          this.#prepare(
+            load,
+            trigger.claim,
+            status,
+            keys,
+            reuse,
+            (stored, row) =>
+              reusedRow(stored, {
+                values: storedRuleValues(this.#ruleColumns, row),
+              }),
           ),
       });
   }
@@ -467,6 +480,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   // from the stored output and its row in the table.
   #prepare<Row extends OutputRow | TableOutputRow>(
     load: SQLiteLoad,
+    claim: Claim,
     status: SQLiteDerivedStatus,
     keys: ReadonlySet<string>,
     reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
@@ -491,6 +505,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const kept = transaction(
       database,
       () => {
+        holdClaim(database, claim);
         const commit = commits();
         const stored = (name: string) =>
           database
@@ -654,6 +669,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         transaction(
           database,
           () => {
+            holdClaim(database, claim);
             const commit = commits();
             for (const output of outputs) store(commit, output);
           },
@@ -664,6 +680,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         transaction(
           database,
           () => {
+            holdClaim(database, claim);
             const commit = commits();
             for (const output of outputs) store(commit, output);
             status.settled(settled);

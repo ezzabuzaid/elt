@@ -1,5 +1,6 @@
 export { ComputedDataset } from './computed-dataset.ts';
 export type { PostgresReading } from './postgres-as-of.ts';
+export { holdClaim } from './postgres-claim.ts';
 export { PostgresColumn } from './postgres-column.ts';
 export { PostgresColumns } from './postgres-columns.ts';
 export { PostgresDerivedStatus } from './postgres-derived-status.ts';

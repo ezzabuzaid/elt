@@ -1,6 +1,7 @@
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
+import { TakenError } from './taken-error.ts';
 
 // The counts of a computed dataset's rows, as its refresh tells them.
 export type DerivedCounts = {
@@ -90,10 +91,10 @@ export abstract class DerivedStatus {
 
   // Runs the refresh of the dataset and records its failure, and rejects with
   // that failure whatever the record does. A stop is not the dataset's failure,
-  // and neither is an escalated failure (ADR 0037). A status that cannot be
-  // written, such as on a lost connection, does not hide why the refresh
-  // failed. signal is a required key, so a kind of dataset cannot forget that
-  // its refresh stops.
+  // and neither is an escalated failure (ADR 0037), nor a TakenError, as the
+  // status is of the run that took the dataset. A status that cannot be written,
+  // such as on a lost connection, does not hide why the refresh failed. signal is
+  // a required key, so a kind of dataset cannot forget that its refresh stops.
   async record(
     refresh: () => Promise<void>,
     { signal }: { readonly signal: AbortSignal | undefined },
@@ -101,7 +102,10 @@ export abstract class DerivedStatus {
     try {
       await refresh();
     } catch (error) {
-      if (signal?.aborted !== true && !(error instanceof EscalatedFailure))
+      if (
+        signal?.aborted !== true &&
+        !(error instanceof EscalatedFailure || error instanceof TakenError)
+      )
         try {
           await this.#failed(errorMessage(error));
         } catch (unrecorded) {
@@ -131,11 +135,13 @@ export abstract class DerivedStatus {
 }
 
 // Warns that derived_status does not tell how a refresh of a dataset ended, for
-// error, such as on a lost connection.
+// error, such as on a lost connection. A TakenError is no such loss: the status
+// is of the run that took the dataset.
 export function warnUnrecorded(
   ended: 'failed' | 'skipped',
   error: unknown,
 ): void {
+  if (error instanceof TakenError) return;
   process.emitWarning(`derived_status could not record a ${ended} refresh`, {
     type: 'UnrecordedRefreshWarning',
     code: 'ELT_UNRECORDED_REFRESH',

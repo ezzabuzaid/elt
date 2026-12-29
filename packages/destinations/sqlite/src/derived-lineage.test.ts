@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
+import { waitFor } from '@zukhruf/testing/async';
 import { TestClock } from '@zukhruf/testing/clock';
 
 import {
@@ -15,13 +18,16 @@ import {
   Connection,
   Copy,
   type DeclaredDataset,
+  DerivedDataset,
   DerivedDatasetError,
   IterableSource,
   type LoadedRow,
   Pipeline,
   type Reads,
+  type RefreshTrigger,
   Rule,
   type RuleColumns,
+  TakenError,
   UnidentifiedInput,
   UniformRule,
   UniformTableRule,
@@ -33,7 +39,9 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
+  holdClaim,
   readDerivedStatus,
+  warehouse,
 } from './index.ts';
 import { SQLiteLineage } from './sqlite-lineage.ts';
 import { storedRows } from './testing/stored-rows.ts';
@@ -50,7 +58,7 @@ class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
   readonly gone = new Set<string>();
   override readonly key = { name: 'id', description: 'The note.' };
   override readonly output = loud;
-  override readonly batch = 10;
+  override readonly batch: number = 10;
   override readonly concurrency = 1;
   override readonly reads = ['id'] as const;
 
@@ -138,6 +146,21 @@ function notes(folder: string) {
     new SQLiteDestination({ path: join(folder, 'notes.sqlite') }),
   );
   const table = into.table('notes');
+  const pipeline = (derived: readonly DeclaredDataset<SQLiteTable>[]) =>
+    new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'notes',
+          source,
+          destination: into,
+          steps: [new Copy(source.streams.notes, table)],
+        }),
+      ],
+      derived,
+      admission: new SemaphoreSlim(1),
+    });
   return {
     into,
     table,
@@ -166,21 +189,9 @@ function notes(folder: string) {
     run: (
       derived: readonly DeclaredDataset<SQLiteTable>[],
       signal?: AbortSignal,
-    ) =>
-      new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'notes',
-            source,
-            destination: into,
-            steps: [new Copy(source.streams.notes, table)],
-          }),
-        ],
-        derived,
-        admission: new SemaphoreSlim(1),
-      }).run({ signal }),
+    ) => pipeline(derived).run({ signal }),
+    clear: (derived: readonly DeclaredDataset<SQLiteTable>[]) =>
+      pipeline(derived).clear(),
   };
 }
 
@@ -382,7 +393,11 @@ test('a file that another pipeline deletes and makes again in a call of the rule
     made.push(recorded(path));
 
     asked = 0;
-    await run(derived);
+    // The other pipeline has another definition of said, so it can take it.
+    await run(derived).catch((error: unknown) => {
+      assert.ok(error instanceof DerivedDatasetError, String(error));
+      assert.ok(error.cause instanceof TakenError, String(error.cause));
+    });
     calls = asked;
 
     const { rule, fingerprint } = recorded(path);
@@ -1101,56 +1116,6 @@ test('a dataset has its fingerprint when an input that is gone never had a row',
   assert.equal(typeof traced(path, 'shouted').fingerprints.shouted, 'string');
 });
 
-test('a dataset whose row another pipeline makes of another rule between the two refreshes of a run has no fingerprint, nor has the one above it, until the next run makes that row again', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
-  const { path, table, view, computed, run } = notes(scratch.path);
-  const other = new Shout();
-  other.version = 'shout-2';
-  let made = false;
-  let meanwhile = 0;
-  class Shouting extends Shout {
-    override async compute(inputs: readonly string[]) {
-      made = true;
-      return super.compute(inputs);
-    }
-  }
-  // Its turn comes first, so its first call after shouted was made is in the
-  // second refresh.
-  class Between extends Shout {
-    override async madeBy() {
-      if (made && meanwhile === 0) {
-        meanwhile += 1;
-        await run([computed('shouted', table, other)]);
-      }
-      return super.madeBy();
-    }
-  }
-  const derived = [
-    computed('between', table, new Between()),
-    computed('shouted', table, new Shouting()),
-    view('heard', 'SELECT id FROM shouted'),
-  ];
-
-  await run(derived);
-  const during = traced(path, 'heard');
-  const rules = storedRows(path, 'SELECT DISTINCT rule FROM shouted');
-  await run(derived);
-  const after = traced(path, 'heard');
-
-  assert.equal(meanwhile, 1);
-  assert.deepEqual(
-    rules.map(({ rule }) => rule),
-    ['shout-2'],
-  );
-  assert.deepEqual(during, {
-    complete: false,
-    missing: [],
-    reads: { heard: ['shouted'], shouted: ['notes'] },
-    fingerprints: { heard: null, shouted: null },
-  });
-  assert.equal(after.complete, true);
-});
-
 test('a dataset that keeps an output only on the word of a position with no mark of its outputs has no fingerprint, nor has the one above it, until a refresh that identifies the input finds each row right and changes none', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-lineage-');
   const { into, path, table, view, run } = notes(scratch.path);
@@ -1245,4 +1210,1220 @@ test('a dataset that waits, as a relation that it reads is gone, has no fingerpr
     fingerprints: { heard: null, shouted: null },
   });
   assert.deepEqual(traced(path, 'heard'), before);
+});
+
+test('a run ends with an error that names the dataset when a run of another definition took it between its two refreshes, and the rows, the status and the fingerprints are of the later run', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  let made = false;
+  let meanwhile = 0;
+  class Shouting extends Shout {
+    override async compute(inputs: readonly string[]) {
+      made = true;
+      return super.compute(inputs);
+    }
+  }
+  const other = new Shout();
+  other.version = 'shout-2';
+  const heard = view('heard', 'SELECT id FROM shouted');
+  const later = [computed('shouted', table, other), heard];
+  const left = async () => ({
+    rules: storedRows(path, 'SELECT DISTINCT rule FROM shouted').map(
+      ({ rule }) => rule,
+    ),
+    status: readDerivedStatus(path, { of: ['shouted'] }).datasets,
+    lineage: traced(path, 'heard'),
+  });
+  let expected: Awaited<ReturnType<typeof left>> | undefined;
+  // Its turn comes first, so its first call after shouted was made is in the
+  // second refresh.
+  class Between extends Shout {
+    override async madeBy() {
+      if (made && meanwhile === 0) {
+        meanwhile += 1;
+        await run(later);
+        expected = await left();
+      }
+      return super.madeBy();
+    }
+  }
+  const earlier = run([
+    computed('between', table, new Between()),
+    computed('shouted', table, new Shouting()),
+    heard,
+  ]);
+
+  await assert.rejects(earlier, (error) => {
+    assert.ok(error instanceof DerivedDatasetError, String(error));
+    assert.ok(error.cause instanceof TakenError, String(error.cause));
+    assert.equal(error.cause.dataset, 'shouted');
+    assert.match(
+      error.message,
+      /^Derived dataset shouted failed: A later run with another definition took shouted, /,
+    );
+    return true;
+  });
+  assert.deepEqual(expected?.rules, ['shout-2']);
+  assert.equal(expected.lineage.complete, true);
+  assert.deepEqual(await left(), expected);
+});
+
+test('two runs of one definition, one from start to end between the two refreshes of the other, both succeed and leave the dataset complete', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  let made = false;
+  let meanwhile = 0;
+  class Shouting extends Shout {
+    override async compute(inputs: readonly string[]) {
+      made = true;
+      return super.compute(inputs);
+    }
+  }
+  const other = new Shout();
+
+  const heard = view('heard', 'SELECT id FROM shouted');
+  const later = [computed('shouted', table, other), heard];
+  const left = async () => ({
+    rules: storedRows(path, 'SELECT DISTINCT rule FROM shouted').map(
+      ({ rule }) => rule,
+    ),
+    status: readDerivedStatus(path, { of: ['shouted'] }).datasets,
+    lineage: traced(path, 'heard'),
+  });
+  let expected: Awaited<ReturnType<typeof left>> | undefined;
+  // Its turn comes first, so its first call after shouted was made is in the
+  // second refresh.
+  class Between extends Shout {
+    override async madeBy() {
+      if (made && meanwhile === 0) {
+        meanwhile += 1;
+        await run(later);
+        expected = await left();
+      }
+      return super.madeBy();
+    }
+  }
+  const earlier = run([
+    computed('between', table, new Between()),
+    computed('shouted', table, new Shouting()),
+    heard,
+  ]);
+
+  await earlier;
+
+  const { rules, lineage } = await left();
+  assert.equal(meanwhile, 1);
+  assert.deepEqual(rules, ['shout-1']);
+  assert.equal(lineage.complete, true);
+  assert.deepEqual(lineage, expected?.lineage);
+});
+
+test('a run records no fingerprint over the rows of another definition when a third run, of its own definition, claimed the dataset after that and failed', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, view, computed } = notes(scratch.path);
+  const base = view('base', "SELECT 'a' AS id");
+  const other = new Shout();
+  other.version = 'shout-2';
+  const broken = new Shout();
+  broken.down = true;
+  let failed: unknown;
+  // Finds its input gone, so it writes no row that its closed load would refuse.
+  class Overtaken extends Shout {
+    override async compute(inputs: readonly string[]) {
+      await refreshOnce([base, computed('shouted', base, other)]);
+      failed = await refreshOnce([
+        base,
+        computed('shouted', base, broken),
+      ]).catch((error: unknown) => error);
+      return inputs.map(() => ({ gone: true as const }));
+    }
+  }
+
+  await refreshOnce([base, computed('shouted', base, new Overtaken())]);
+
+  assert.ok(failed instanceof DerivedDatasetError, String(failed));
+  assert.deepEqual(storedRows(path, 'SELECT id, rule FROM shouted'), [
+    { id: 'a', rule: 'shout-2' },
+  ]);
+  assert.equal(traced(path, 'shouted').fingerprints.shouted, null);
+});
+
+test('a store that an older elt made and the host upgraded with its rows computes no input again, and its first run gives each fingerprint that it had', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  let computes = 0;
+  class Counted extends Shout {
+    override async compute(inputs: readonly string[]) {
+      computes += inputs.length;
+      return super.compute(inputs);
+    }
+  }
+  const derived = [
+    computed('shouted', table, new Counted()),
+    view('heard', 'SELECT id FROM shouted'),
+  ];
+  await run(derived);
+  const before = traced(path, 'heard');
+  // The declaration before the lineage had definition and claim.
+  const former = new SqliteDeclaration(
+    warehouse.statements.map((statement) =>
+      statement
+        .replace('"definition" TEXT, "claim" TEXT,', '')
+        .replace(/,\s+CHECK \("claim" IS NOT NULL OR \S+ IS NULL\)/, ''),
+    ),
+    { name: '@eltjs/elt-sqlite/warehouse' },
+  );
+  {
+    using database = open(path);
+    former.apply(database, { rows: 'keep' });
+    warehouse.apply(database, { rows: 'keep' });
+  }
+  const kept = traced(path, 'heard');
+  const claims = storedRows(
+    path,
+    'SELECT DISTINCT claim FROM "_elt_derived_lineage"',
+  );
+
+  computes = 0;
+  await run(derived);
+
+  assert.deepEqual(claims, [{ claim: null }]);
+  assert.deepEqual(kept, before);
+  assert.equal(computes, 0);
+  assert.equal(before.complete, true);
+  assert.deepEqual(traced(path, 'heard'), before);
+});
+
+test('a watch that lost a dataset to a later run of another definition gives the failure once, does not take the dataset back, writes no status of it nor of the one above it, and goes on with its other datasets', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { into, path, table, view, computed } = notes(scratch.path);
+  let ids = ['a'];
+  const source = new IterableSource({
+    identity: 'letters',
+    streams: {
+      letters: {
+        description: 'Some notes.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A note.',
+          properties: { id: { type: 'string', description: 'Note id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => ids.map((id) => ({ id })),
+      },
+    },
+  });
+  const chosen = view('chosen', 'SELECT id FROM notes');
+  const heard = view('heard', 'SELECT id FROM shouted');
+  const taken = () => ({
+    rows: storedRows(path, 'SELECT id, rule FROM shouted'),
+    complete: traced(path, 'heard').complete,
+    status: storedRows(
+      path,
+      `SELECT * FROM derived_status WHERE "dataset" IN ('shouted', 'heard')`,
+    ),
+    lineage: storedRows(
+      path,
+      `SELECT * FROM "_elt_derived_lineage" WHERE "dataset" IN ('shouted', 'heard')`,
+    ),
+  });
+  const other = new Shout();
+  other.version = 'shout-2';
+  let taking = false;
+  let before: ReturnType<typeof taken> | undefined;
+  // Its turn comes first, so no refresh of shouted runs while the later run does.
+  class Between extends Shout {
+    override async madeBy() {
+      if (taking && before === undefined) {
+        await refreshOnce([chosen, computed('shouted', chosen, other), heard]);
+        before = taken();
+      }
+      return super.madeBy();
+    }
+  }
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'letters',
+        source,
+        destination: into,
+        steps: [new Copy(source.streams.letters, table)],
+      }),
+    ],
+    derived: [
+      computed('between', table, new Between()),
+      chosen,
+      computed('shouted', chosen, new Shout()),
+      heard,
+      computed('beside', table, new Shout()),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const failures: unknown[] = [];
+  const controller = new AbortController();
+  const watching = (async () => {
+    for await (const event of pipeline.watch({ signal: controller.signal }))
+      if (event.kind === 'refresh') failures.push(event.error);
+  })();
+  const besides = (expected: readonly string[]) =>
+    waitFor(
+      () => {
+        assert.deepEqual(
+          storedRows(path, 'SELECT id FROM beside ORDER BY id').map(
+            ({ id }) => id,
+          ),
+          expected,
+        );
+        assert.equal(traced(path, 'beside').complete, true);
+      },
+      { signal: t.signal, interval: 10 },
+    );
+  try {
+    // The first pass has to make the relations before a test reads them.
+    await waitFor(() => assert.equal(traced(path, 'beside').complete, true), {
+      signal: t.signal,
+      interval: 10,
+    });
+    taking = true;
+    for (const next of [
+      ['a', 'b'],
+      ['a', 'b', 'c'],
+    ]) {
+      ids = next;
+      source.changed(source.streams.letters);
+      await besides(next);
+    }
+  } finally {
+    controller.abort();
+    await watching;
+  }
+
+  assert.equal(before?.complete, true);
+  assert.deepEqual(taken(), before);
+  assert.deepEqual(
+    failures.map((error) => error instanceof TakenError && error.dataset),
+    ['shouted'],
+  );
+});
+
+// The destination of path, whose lineage calls moment after each read and each
+// change of it: before and after a dataset refreshes.
+function watched(path: string, moment: () => Promise<void>) {
+  class Watched extends SQLiteLineage {
+    override async open() {
+      const open = await super.open();
+      return {
+        read: async (signal: AbortSignal | undefined) => {
+          const rows = await open.read(signal);
+          await moment();
+          return rows;
+        },
+        change: async (...change: Parameters<typeof open.change>) => {
+          await open.change(...change);
+          await moment();
+        },
+        [Symbol.asyncDispose]: () => open[Symbol.asyncDispose](),
+      };
+    }
+  }
+  return new (class extends SQLiteDestination {
+    override lineage() {
+      return new Watched(path);
+    }
+  })({ path });
+}
+
+// Makes each row of its version, and calls moment in each call of it.
+class Versioned extends Shout {
+  readonly #moment: () => Promise<void>;
+  constructor(version: string, moment = async () => {}) {
+    super();
+    this.version = version;
+    this.#moment = moment;
+  }
+  override async madeBy() {
+    await this.#moment();
+    return this.version;
+  }
+  override async compute(inputs: readonly string[]) {
+    await this.#moment();
+    return inputs.map((id) => ({ value: { loud: `${this.version} ${id}` } }));
+  }
+}
+
+// Two computed datasets and a view, where version is of the second one and of the
+// SQL of the view.
+const versioned = (
+  { table, view, computed }: ReturnType<typeof notes>,
+  version: string,
+  into?: SQLiteDestination,
+  moment?: () => Promise<void>,
+) => [
+  computed('below', table, new Versioned('below-1', moment), into),
+  computed('said', table, new Versioned(version, moment), into),
+  view('heard', `SELECT id FROM said WHERE '${version}' <> ''`, into),
+];
+
+const takenError = (error: unknown) =>
+  error instanceof DerivedDatasetError && error.cause instanceof TakenError;
+
+// All that the refreshes of said and heard leave in the file.
+const leftIn = (path: string) => ({
+  rows: storedRows(path, 'SELECT * FROM raw_said ORDER BY id'),
+  view: storedRows(path, "SELECT sql FROM sqlite_schema WHERE name = 'heard'"),
+  status: storedRows(
+    path,
+    "SELECT * FROM derived_status WHERE dataset IN ('said', 'heard') ORDER BY dataset",
+  ),
+  position: storedRows(
+    path,
+    "SELECT stream, version, position FROM zukhruf_checkpoints WHERE consumer_group = 'said' ORDER BY stream",
+  ),
+  fingerprints: traced(path, 'heard').fingerprints,
+});
+
+void test.each(
+  [
+    ['unchanged', 'said-1'],
+    ['of a new definition', 'said-0'],
+  ] as const,
+  ([start, stored]) =>
+    test(`a run ${start} that a run of another definition takes over at any moment rejects and leaves all as the later run left it, and before its own claim it makes all of its own definition`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const alone = notes(scratch.path);
+      await alone.run(versioned(alone, 'said-1'));
+      const own = leftIn(alone.path);
+      const ends: string[] = [];
+
+      for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+        const folder = join(scratch.path, String(at));
+        await mkdir(folder);
+        const file = notes(folder);
+        await file.run(versioned(file, stored));
+        let called = 0;
+        let taken: ReturnType<typeof leftIn> | undefined;
+        const moment = async () => {
+          called += 1;
+          if (called !== at) return;
+          await file.run(versioned(file, 'said-2'));
+          taken = leftIn(file.path);
+        };
+
+        const end = await file
+          .run(versioned(file, 'said-1', watched(file.path, moment), moment))
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+
+        const left = leftIn(file.path);
+        const where = `taken over at moment ${at} of ${called}`;
+        assert.notEqual(taken, undefined, where);
+        if (end === undefined && called > at) {
+          ends.push('made');
+          assert.deepEqual(
+            { view: left.view, fingerprints: left.fingerprints },
+            { view: own.view, fingerprints: own.fingerprints },
+            where,
+          );
+          assert.deepEqual(
+            left.rows.map(({ rule, loud }) => [rule, loud]),
+            own.rows.map(({ rule, loud }) => [rule, loud]),
+            where,
+          );
+        } else {
+          ends.push('left');
+          assert.deepEqual(left, taken, where);
+          // After its last call it has nothing left to write.
+          if (called > at) {
+            const errors: unknown[] =
+              end instanceof AggregateError ? end.errors : [end];
+            for (const error of errors) {
+              assert.ok(error instanceof DerivedDatasetError, where);
+              assert.ok(
+                error.cause instanceof TakenError,
+                `${where}: ${error.message}`,
+              );
+            }
+          }
+        }
+        calls = called;
+      }
+
+      // It loses from its first claim on, and never before.
+      assert.ok(ends.includes('made'));
+      assert.deepEqual(ends, ends.toSorted().toReversed());
+    }),
+);
+
+void test.each(
+  [
+    ['unchanged', 'said-1'],
+    ['of a new definition', 'said-0'],
+  ] as const,
+  ([start, stored]) =>
+    test(`a run ${start} succeeds when a run of its own definition runs from start to end at any moment, and the datasets are complete`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const alone = notes(scratch.path);
+      await alone.run(versioned(alone, 'said-1'));
+      const { fingerprints } = leftIn(alone.path);
+
+      for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+        const folder = join(scratch.path, String(at));
+        await mkdir(folder);
+        const file = notes(folder);
+        await file.run(versioned(file, stored));
+        let called = 0;
+        const moment = async () => {
+          called += 1;
+          if (called === at) await file.run(versioned(file, 'said-1'));
+        };
+
+        await file.run(
+          versioned(file, 'said-1', watched(file.path, moment), moment),
+        );
+
+        assert.ok(called >= at);
+        assert.deepEqual(leftIn(file.path).fingerprints, fingerprints);
+        assert.equal(traced(file.path, 'heard').complete, true);
+        calls = called;
+      }
+    }),
+);
+
+void test.each(
+  [
+    ['before it opens its load', 'has opened its load'],
+    ['before it makes its tables', 'only claimed the dataset'],
+    ['before it commits its rows', 'only claimed the dataset'],
+  ] as const,
+  ([when, far]) =>
+    test(`a run writes nothing more ${when} once a later run ${far}, and that run then succeeds and computes no input twice`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const { path, table, computed, run } = notes(scratch.path);
+      const opens = when === 'before it opens its load';
+      await run([
+        computed('said', table, opens ? new Versioned('said-1') : new Whole()),
+      ]);
+      const stored = () => ({
+        objects: storedRows(path, 'SELECT name, sql FROM sqlite_schema'),
+        rows: storedRows(path, 'SELECT * FROM raw_said'),
+        status: storedRows(path, 'SELECT * FROM derived_status'),
+      });
+      const paused = new Latch();
+      const resume = new Latch();
+      const pause = async () => {
+        paused.open();
+        await resume.wait();
+      };
+      const computes: string[] = [];
+      class Later extends Versioned {
+        override async compute(inputs: readonly string[]) {
+          computes.push(...inputs);
+          if (opens) await pause();
+          return super.compute(inputs);
+        }
+      }
+      let calls = 0;
+      // The first call is after its read, and the second after its claim.
+      const claimed = watched(path, async () => {
+        calls += 1;
+        if (!opens && calls === 2) await pause();
+      });
+      let later: Promise<unknown> | undefined;
+      let before: ReturnType<typeof stored> | undefined;
+      const takeOver = async () => {
+        if (later !== undefined) return;
+        later = run([computed('said', table, new Later('said-2'), claimed)]);
+        await Promise.race([paused.wait(), later]);
+        before = stored();
+      };
+      let asked = 0;
+      class Older extends Versioned {
+        override async madeBy() {
+          asked += 1;
+          // The pipeline asks first, for the definition, and then the refresh.
+          if (when === 'before it makes its tables' && asked === 2)
+            await takeOver();
+          return super.madeBy();
+        }
+        override async compute(inputs: readonly string[]) {
+          if (when === 'before it commits its rows') await takeOver();
+          return super.compute(inputs);
+        }
+      }
+
+      try {
+        await assert.rejects(
+          run([
+            computed(
+              'said',
+              table,
+              new Older('said-1'),
+              opens ? watched(path, takeOver) : undefined,
+            ),
+          ]),
+          takenError,
+        );
+        assert.notEqual(before, undefined);
+        assert.deepEqual(stored(), before);
+      } finally {
+        resume.open();
+        await later;
+      }
+
+      assert.deepEqual(computes, ['a', 'b']);
+      assert.deepEqual(storedRows(path, 'SELECT DISTINCT rule FROM said'), [
+        { rule: 'said-2' },
+      ]);
+      assert.equal(traced(path, 'said').complete, true);
+    }),
+);
+
+test('a view that a later run took keeps the SQL of that run when a relation of the older SQL is gone', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  const said = computed('said', table, new Versioned('said-1'));
+  await run([said, view('heard', 'SELECT id FROM said')]);
+  let reads = 0;
+  const into = watched(path, async () => {
+    reads += 1;
+    if (reads !== 1) return;
+    await run([view('heard', 'SELECT id FROM notes')]);
+    using database = open(path);
+    database.exec('DROP VIEW said');
+  });
+
+  await assert.rejects(
+    run([said, view('heard', 'SELECT id FROM said', into)]),
+    takenError,
+  );
+
+  assert.ok(reads >= 1);
+  assert.deepEqual(storedRows(path, 'SELECT id FROM heard ORDER BY id'), [
+    { id: 'a' },
+    { id: 'b' },
+  ]);
+});
+
+test('a run that a later run took a dataset from writes neither its own failure nor a skip into the status of that run, and warns of neither', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  const beside = new Shout();
+  const over = (version: string) =>
+    view(
+      'heard',
+      `SELECT s.id FROM beside b JOIN said s USING (id) WHERE '${version}' <> ''`,
+    );
+  const status = () =>
+    storedRows(
+      path,
+      "SELECT * FROM derived_status WHERE dataset IN ('said', 'heard') ORDER BY dataset",
+    );
+  let taken: ReturnType<typeof status> | undefined;
+  class Failing extends Versioned {
+    override async compute(inputs: readonly string[]) {
+      if (this.version !== 'said-1b') return super.compute(inputs);
+      await run([
+        computed('beside', table, new Shout()),
+        computed('said', table, new Versioned('said-2')),
+        over('said-2'),
+      ]);
+      taken = status();
+      throw new Error('the rule is broken');
+    }
+  }
+  const said = new Failing('said-1');
+  let made = false;
+  // Its turn comes last, so all of the first refresh was made before it.
+  class Last extends Shout {
+    override async compute(inputs: readonly string[]) {
+      made = true;
+      beside.down = true;
+      beside.version = 'shout-2';
+      said.version = 'said-1b';
+      return super.compute(inputs);
+    }
+  }
+  const unrecorded: (string | undefined)[] = [];
+  const warned = (warning: Error & { code?: string; detail?: string }) => {
+    if (warning.code === 'ELT_UNRECORDED_REFRESH')
+      unrecorded.push(warning.detail);
+  };
+  process.on('warning', warned);
+
+  try {
+    await assert.rejects(
+      run([
+        computed('said', table, said),
+        computed('beside', table, beside),
+        over('said-1'),
+        computed('last', table, new Last()),
+      ]),
+      /Derived dataset beside failed: the model is unreachable/,
+    );
+    // Node emits a warning on the tick after it.
+    await setImmediate();
+  } finally {
+    process.off('warning', warned);
+  }
+
+  assert.equal(made, true);
+  assert.notEqual(taken, undefined);
+  assert.deepEqual(status(), taken);
+  assert.deepEqual(unrecorded, []);
+});
+
+void test.each(
+  [
+    ['its own definition succeeds in its retry', 'said-1'],
+    ['another definition rejects in its retry', 'said-2'],
+  ] as const,
+  ([ends, version]) =>
+    test(`a run that cannot tell its definition for a moment and meets a run of ${ends}, and the rows and the fingerprint are of the later run`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const { path, view, computed } = notes(scratch.path);
+      const base = view('base', "SELECT 'a' AS id");
+      let asked = 0;
+      let taken: ReturnType<typeof traced> | undefined;
+      // The pipeline asks first, for the definition, and then the refresh does.
+      const said = new Versioned('said-1', async () => {
+        asked += 1;
+        if (asked === 1) throw new Error('the store is away');
+        if (asked !== 2) return;
+        await refreshOnce([
+          base,
+          computed('said', base, new Versioned(version)),
+        ]);
+        taken = traced(path, 'said');
+      });
+      let leapt = 0;
+      const older = new Pipeline<SQLiteTable>({
+        clock: {
+          Date,
+          performance: { now: () => performance.now() + leapt },
+          setTimeout: (callback: () => void, ms: number) => {
+            leapt += ms;
+            return setTimeout(callback, 0);
+          },
+          clearTimeout,
+        },
+        history: new SQLiteSyncHistory(),
+        connections: [],
+        derived: [base, computed('said', base, said)],
+        admission: new SemaphoreSlim(1),
+      }).run();
+
+      if (version === 'said-1') await older;
+      else await assert.rejects(older, takenError);
+
+      assert.ok(leapt > 0);
+      assert.equal(taken?.complete, true);
+      assert.deepEqual(traced(path, 'said'), taken);
+      assert.deepEqual(storedRows(path, 'SELECT rule FROM said'), [
+        { rule: version },
+      ]);
+    }),
+);
+
+test('a dataset has no fingerprint, nor has the one above it, when an input goes back within a run to what the run made of it before, and its row stays of the input in between, until the next run', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { into, path, table, computed, view, run } = notes(scratch.path);
+  const say = (text: string) => {
+    using database = open(path);
+    database.exec(
+      `CREATE TABLE IF NOT EXISTS host (id TEXT, text TEXT); DELETE FROM host; INSERT INTO host VALUES ('x', '${text}')`,
+    );
+  };
+  const chosen = new View({
+    into,
+    name: 'chosen',
+    description: 'What the host says.',
+    columns: { id: 'Its id.', text: 'Its text.' },
+    sql: 'SELECT id, text FROM host',
+  });
+  const said = new ComputedDataset({
+    into,
+    name: 'said',
+    description: 'What the host said.',
+    from: [chosen],
+    compute: new Column('text'),
+  });
+  const heard = view('heard', 'SELECT id FROM said');
+  const rows = () => storedRows(path, 'SELECT loud FROM said');
+  say('one');
+  let made: ReturnType<typeof rows> | undefined;
+  // Its turn comes last, and it computes in the first refresh only.
+  class Last extends Shout {
+    override async compute(inputs: readonly string[]) {
+      made = rows();
+      say('two');
+      await refreshOnce([chosen, said, heard]);
+      say('one');
+      return super.compute(inputs);
+    }
+  }
+  const derived = [chosen, said, heard, computed('last', table, new Last())];
+
+  await run(derived);
+  const during = { rows: rows(), lineage: traced(path, 'heard').fingerprints };
+  await run(derived);
+  const after = traced(path, 'heard');
+
+  assert.deepEqual(made, [{ loud: 'one' }]);
+  assert.deepEqual(during, {
+    rows: [{ loud: 'two' }],
+    lineage: { chosen: after.fingerprints.chosen, said: null, heard: null },
+  });
+  assert.deepEqual(rows(), [{ loud: 'one' }]);
+  assert.equal(after.complete, true);
+});
+
+test('a run that cannot tell its definition for a moment joins no claim of another run, so that run records no fingerprint over rows of another rule', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, into, table, run } = notes(scratch.path);
+  const declared = {
+    into,
+    name: 'said',
+    description: 'Something of each note.',
+    from: [table],
+  };
+  await run([
+    new ComputedDataset({ ...declared, compute: new Versioned('said-1') }),
+  ]);
+  const ended = new Latch();
+  const goesOn = new Latch();
+  class Pausing extends ComputedDataset<string> {
+    #refreshes = 0;
+    override async refresh(
+      options: Parameters<ComputedDataset<string>['refresh']>[0],
+    ) {
+      await super.refresh(options);
+      this.#refreshes += 1;
+      if (this.#refreshes !== 2) return;
+      ended.open();
+      await goesOn.wait();
+    }
+  }
+  let other: Promise<unknown> | undefined;
+  let during: unknown;
+  class Moving extends Versioned {
+    override readonly batch = 1;
+    override async compute(inputs: readonly string[]) {
+      if (inputs.includes('b')) {
+        goesOn.open();
+        await other;
+        during = {
+          rows: storedRows(path, 'SELECT loud FROM raw_said ORDER BY id'),
+          fingerprint: traced(path, 'said').fingerprints.said,
+        };
+      }
+      return super.compute(inputs);
+    }
+  }
+  const rule = new Moving('said-1');
+  class Unsure extends ComputedDataset<string> {
+    #asked = 0;
+    override async definition() {
+      this.#asked += 1;
+      if (this.#asked !== 2) return super.definition();
+      {
+        // As a run of said-1 that refreshes has the row.
+        using database = open(path);
+        database.exec(
+          `UPDATE "_elt_derived_lineage" SET "reads" = NULL, "fingerprint" = NULL`,
+        );
+      }
+      other = run([
+        new Pausing({ ...declared, compute: new Versioned('said-1') }),
+      ]);
+      await ended.wait();
+      rule.version = 'said-2';
+      throw new Error('the store is away');
+    }
+  }
+
+  await run([new Unsure({ ...declared, compute: rule })]);
+
+  assert.deepEqual(during, {
+    rows: [{ loud: 'said-2 a' }, { loud: 'said-1 b' }],
+    fingerprint: null,
+  });
+});
+
+test('a later run that cannot tell its definition at any two of its calls in a row keeps the dataset, and the older run rejects and writes nothing more to it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const alone = notes(scratch.path);
+  await alone.run([
+    alone.computed('said', alone.table, new Versioned('said-2')),
+  ]);
+  const own = traced(alone.path, 'said').fingerprints.said;
+  const fingerprints = new Set<unknown>();
+
+  for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+    const folder = join(scratch.path, String(at));
+    await mkdir(folder);
+    const { path, table, computed, run } = notes(folder);
+    await run([computed('said', table, new Versioned('said-0'))]);
+    const stored = () => ({
+      rows: storedRows(path, 'SELECT * FROM raw_said'),
+      status: storedRows(path, 'SELECT * FROM derived_status'),
+      lineage: storedRows(path, 'SELECT * FROM "_elt_derived_lineage"'),
+    });
+    let asked = 0;
+    class Later extends Versioned {
+      override async madeBy() {
+        asked += 1;
+        if (asked === at || asked === at + 1)
+          throw new Error('the store is away');
+        return super.madeBy();
+      }
+    }
+    let taken: ReturnType<typeof stored> | undefined;
+    class Older extends Versioned {
+      override async compute(inputs: readonly string[]) {
+        if (taken === undefined) {
+          // It rejects when its last refresh is the one that fails.
+          await Promise.allSettled([
+            run([computed('said', table, new Later('said-2'))]),
+          ]);
+          taken = stored();
+        }
+        return super.compute(inputs);
+      }
+    }
+
+    const where = `the calls from ${at} of the later run fail`;
+    await assert.rejects(
+      run([computed('said', table, new Older('said-1'))]),
+      takenError,
+      where,
+    );
+
+    assert.notEqual(taken, undefined, where);
+    assert.deepEqual(stored(), taken, where);
+    fingerprints.add(traced(path, 'said').fingerprints.said);
+    calls = asked;
+  }
+
+  assert.deepEqual(fingerprints, new Set([null, own]));
+});
+
+void test.each(
+  [
+    ['refreshed', true],
+    ['does not declare', false],
+  ] as const,
+  ([knows, declares]) =>
+    test(`a run writes nothing to a dataset four levels above one that a later run took, while that run makes one in between that this run ${knows}`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const { path, view, computed } = notes(scratch.path);
+      const base = view('base', "SELECT 'a' AS id UNION ALL SELECT 'b'");
+      const middle = view('middle', 'SELECT loud AS id FROM one');
+      const top = view('top', 'SELECT loud AS id FROM two');
+      const one = (version: string) =>
+        computed('one', base, new Versioned(version));
+      const two = computed('two', middle, new Versioned('two-1'));
+      const three = computed('three', top, new Versioned('three-1'));
+      await refreshOnce([base, one('one-1'), middle, two, top, three]);
+      const stored = () => ({
+        rows: storedRows(path, 'SELECT * FROM raw_three ORDER BY id'),
+        status: storedRows(
+          path,
+          "SELECT * FROM derived_status WHERE dataset = 'three'",
+        ),
+      });
+      const before = stored();
+      const paused = new Latch();
+      const resume = new Latch();
+      class Slow extends Versioned {
+        override async compute(inputs: readonly string[]) {
+          paused.open();
+          await resume.wait();
+          return super.compute(inputs);
+        }
+      }
+      let later: Promise<unknown> | undefined;
+      const between = new Versioned('between-1', async () => {
+        later ??= refreshOnce([
+          base,
+          one('one-2'),
+          middle,
+          computed('two', middle, new Slow('two-1')),
+          top,
+          three,
+        ]);
+        await Promise.race([paused.wait(), later]);
+      });
+
+      try {
+        await assert.rejects(
+          refreshOnce([
+            base,
+            one('one-1'),
+            ...(declares ? [middle, two, top] : []),
+            computed('between', base, between),
+            three,
+          ]),
+          (error) =>
+            error instanceof DerivedDatasetError &&
+            error.dataset === 'three' &&
+            error.cause instanceof TakenError &&
+            error.cause.dataset === 'one',
+        );
+        assert.deepEqual(stored(), before);
+      } finally {
+        resume.open();
+        await later;
+      }
+
+      assert.deepEqual(storedRows(path, 'SELECT loud FROM three ORDER BY id'), [
+        { loud: 'three-1 two-1 one-2 a' },
+        { loud: 'three-1 two-1 one-2 b' },
+      ]);
+      assert.equal(traced(path, 'three').complete, true);
+    }),
+);
+
+void test.each(
+  [
+    ['a dataset that failed for another reason', 'away', false],
+    ['a member of a composite that failed for another reason', 'away', true],
+    ['a dataset whose definition it could not tell', 'transient', false],
+  ] as const,
+  ([what, first, composite]) =>
+    test(`a watch gives the loss of ${what} once, also when the dataset fails for another reason after that`, async (t) => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const { into, path, table, computed } = notes(scratch.path);
+      let ids = ['a'];
+      const letters = () =>
+        new IterableSource({
+          identity: 'letters',
+          streams: {
+            letters: {
+              description: 'Some notes.',
+              jsonSchema: {
+                type: 'object',
+                description: 'A note.',
+                properties: { id: { type: 'string', description: 'Note id.' } },
+                required: ['id'],
+              },
+              primaryKey: ['id'],
+              snapshot: () => ids.map((id) => ({ id })),
+            },
+          },
+        });
+      const source = letters();
+      const program = (
+        derived: DeclaredDataset<SQLiteTable>,
+        from: typeof source,
+      ) =>
+        new Pipeline({
+          clock: globalThis,
+          history: new SQLiteSyncHistory(),
+          connections: [
+            new Connection({
+              name: 'letters',
+              source: from,
+              destination: into,
+              steps: [new Copy(from.streams.letters, table)],
+            }),
+          ],
+          derived: [derived],
+          admission: new SemaphoreSlim(1),
+        });
+      const takeOver = () =>
+        program(
+          computed('said', table, new Versioned('said-2')),
+          letters(),
+        ).run();
+      let asked = 0;
+      let away = first === 'away';
+      // The pipeline asks first, for the definition, and then the refresh does.
+      const older = new Versioned('said-1', async () => {
+        asked += 1;
+        if (away ? asked > 1 : first === 'transient' && asked === 1)
+          throw new Error('the store is away');
+        if (first === 'transient' && asked === 2) await takeOver();
+      });
+      let locked = false;
+      let refused = false;
+      const lineage = watched(path, async () => {
+        if (!locked) return;
+        refused = true;
+        throw new Error('the lineage is locked');
+      });
+      const said = computed('said', table, older, lineage);
+      class Together extends CompositeDataset<SQLiteTable> {
+        override readonly name = 'together';
+        override readonly members = [said] as const;
+      }
+      const pipeline = program(composite ? new Together() : said, source);
+      const failures: string[] = [];
+      const controller = new AbortController();
+      const watching = (async () => {
+        for await (const event of pipeline.watch({
+          signal: controller.signal,
+        })) {
+          if (event.kind !== 'refresh') continue;
+          let { error } = event;
+          while (error instanceof DerivedDatasetError) error = error.cause;
+          failures.push(error instanceof TakenError ? error.type : 'away');
+        }
+      })();
+      const wait = (ready: () => void) =>
+        waitFor(ready, { signal: t.signal, interval: 10 });
+      const pass = async () => {
+        const before = asked;
+        ids = [...ids, `n${ids.length}`];
+        source.changed(source.streams.letters);
+        await wait(() => assert.ok(asked > before));
+      };
+
+      try {
+        await wait(() => assert.ok(failures.length > 0));
+        if (first === 'away') await takeOver();
+        away = false;
+        // The next attempt starts once the one before it gave its failure.
+        await pass();
+        await pass();
+        locked = true;
+        await pass();
+        await wait(() => assert.equal(refused, true));
+        locked = false;
+        await pass();
+        await pass();
+      } finally {
+        controller.abort();
+        await watching;
+      }
+
+      assert.deepEqual(failures, [first, 'config']);
+    }),
+);
+
+test('a run does not publish a view that could not tell what it reads once a later run took the view below it at any moment', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  let lost = 0;
+
+  for (let reached = true, at = 1; reached; at += 1) {
+    const folder = join(scratch.path, String(at));
+    await mkdir(folder);
+    const { path, view } = notes(folder);
+    let called = 0;
+    const into = watched(path, async () => {
+      called += 1;
+      if (called !== at) return;
+      await refreshOnce([view('said', "SELECT 'later' AS id")]);
+      using database = open(path);
+      database.exec('CREATE TABLE host (id TEXT)');
+    });
+
+    // host is not there, so SQLite tells nothing of what heard reads.
+    const end = await refreshOnce([
+      view('said', "SELECT 'older' AS id", into),
+      view('heard', 'SELECT id FROM said UNION SELECT id FROM host', into),
+    ]).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    const where = `taken over at moment ${at} of ${called}`;
+    if (storedRows(path, 'SELECT id FROM said')[0]?.id === 'later') {
+      lost += 1;
+      assert.ok(end instanceof DerivedDatasetError, where);
+      assert.deepEqual(
+        storedRows(path, "SELECT 1 FROM sqlite_schema WHERE name = 'heard'"),
+        [],
+        where,
+      );
+    }
+    // A run that loses said ends there, before moments that another one reaches.
+    reached = called >= at;
+  }
+
+  assert.ok(lost > 0);
+});
+
+test('a run that lost a dataset to a later run fails that one alone and makes the ones that do not read it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  const beside = (version: string) =>
+    computed('beside', table, new Versioned(version));
+  const over = (sql: string) => [
+    view('said', sql),
+    view('heard', 'SELECT id FROM said'),
+  ];
+  await run([beside('beside-1'), ...over('SELECT id FROM notes')]);
+  let later: Promise<unknown> | undefined;
+  const between = new Versioned('between-1', async () => {
+    later ??= run([beside('beside-2')]);
+    await later;
+  });
+
+  await assert.rejects(
+    run([
+      beside('beside-1'),
+      computed('between', table, between),
+      ...over("SELECT id FROM notes WHERE id <> ''"),
+    ]),
+    (error) =>
+      error instanceof DerivedDatasetError &&
+      error.dataset === 'beside' &&
+      error.cause instanceof TakenError,
+  );
+
+  assert.equal(traced(path, 'heard').complete, true);
+});
+
+test('the claim of a dataset that makes no relation holds what its run took in the store, and that of a clear holds nothing', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { into, path, view, computed, clear } = notes(scratch.path);
+  const base = view('base', "SELECT 'a' AS id");
+  const said = (version: string) =>
+    computed('said', base, new Versioned(version));
+  const cleared: (readonly string[])[] = [];
+  let kept = true;
+  // As a kind that drops what a former version of it made.
+  class Former extends DerivedDataset<SQLiteTable> {
+    override readonly name = 'former';
+    override readonly relations = [];
+    override readonly into = into;
+    override async definition() {
+      return 'former';
+    }
+    override async reads(): Promise<Reads<SQLiteTable>> {
+      return { kind: 'known', datasets: [], names: [] };
+    }
+    override async refresh({ trigger }: { readonly trigger: RefreshTrigger }) {
+      if (trigger.kind === 'clear') {
+        cleared.push(trigger.claim.datasets);
+        return;
+      }
+      await refreshOnce([base, said('said-2')]);
+      using database = open(path);
+      holdClaim(database, trigger.claim);
+      kept = false;
+    }
+    override async skip() {}
+    override failureType() {
+      return 'config' as const;
+    }
+  }
+
+  await assert.rejects(
+    refreshOnce([base, said('said-1'), new Former()]),
+    (error) =>
+      error instanceof DerivedDatasetError &&
+      error.dataset === 'former' &&
+      error.cause instanceof TakenError &&
+      error.cause.dataset === 'said',
+  );
+  await clear([new Former()]);
+
+  assert.equal(kept, true);
+  assert.deepEqual(cleared, [[]]);
 });

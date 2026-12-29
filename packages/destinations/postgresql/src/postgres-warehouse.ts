@@ -4,6 +4,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import { readerCatalog } from '@eltjs/elt';
 
 import { literal } from './identifier.ts';
+import { derivedLineage } from './postgres-claim.ts';
 import { derivedStatus } from './postgres-derived-status.ts';
 import { historyPrefix } from './postgres-identifiers.ts';
 import { commits, epochs, loads, numbers } from './postgres-numbering.ts';
@@ -31,9 +32,6 @@ import type { PostgresView } from './postgres-views.ts';
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
 export const shapesTable = inWarehouse('_elt_shapes');
-// One row for each derived dataset of the database: what it was made from, which
-// readDerivedStatus gives.
-export const derivedLineage = inWarehouse('derived_lineage');
 // The chunks of the files of the copies (ADR 0010).
 export const filesTable = inWarehouse('_elt_files');
 
@@ -155,7 +153,9 @@ export const warehouse = new PostgresDeclaration(
     )`,
     `CREATE TABLE ${derivedLineage} (
       dataset text PRIMARY KEY, relations text[] NOT NULL, reads text[], fingerprint text,
-      CHECK (reads IS NOT NULL OR fingerprint IS NULL)
+      definition text, claim text,
+      CHECK (reads IS NOT NULL OR fingerprint IS NULL),
+      CHECK (claim IS NOT NULL OR definition IS NULL)
     )`,
     // How the database numbers its commits. The epoch names the numbering:
     // the first load of a database writes its row, so a database made again

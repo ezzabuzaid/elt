@@ -7,14 +7,17 @@ import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {
+  Claim,
   Connection,
   Copy,
+  DerivedDatasetError,
   IterableSource,
   type LoadedRow,
   Pipeline,
   Rule,
   type RuleResult,
   type RuleValues,
+  TakenError,
 } from '@eltjs/elt';
 
 import {
@@ -174,7 +177,12 @@ function refsImport(url: string) {
         (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
-      trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
+      trigger: {
+        kind: 'commit',
+        tried: new Set(),
+        claim: new Claim({ dataset: dataset.name, held: [] }),
+        leavesForeignRow: () => {},
+      },
     });
   };
   return { host, rule, pipeline, viewed, refresh };
@@ -361,7 +369,11 @@ test('a refresh whose load another program closed keeps no position, so the next
     await other.viewed.run();
     left = [...(await sql.unsafe(outputs))];
   });
-  await refs.pipeline.run();
+  await assert.rejects(
+    refs.pipeline.run(),
+    (error) =>
+      error instanceof DerivedDatasetError && error.cause instanceof TakenError,
+  );
 
   await refs.pipeline.run();
 

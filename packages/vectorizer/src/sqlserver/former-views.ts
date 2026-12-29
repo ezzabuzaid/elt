@@ -2,13 +2,16 @@ import {
   DerivedDataset,
   type FailureType,
   type Reads,
+  type RefreshTrigger,
   knownReads,
 } from '@eltjs/elt';
 import {
   type SqlServerDestination,
   type SqlServerTable,
   connectDestination,
+  holdClaim,
   inMarts,
+  marts,
   sameDatabase,
   withdrawView,
 } from '@eltjs/elt-sqlserver';
@@ -80,7 +83,11 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
     return this.into.failureType(error);
   }
 
-  override async refresh(): Promise<void> {
+  override async refresh({
+    trigger,
+  }: {
+    readonly trigger: RefreshTrigger;
+  }): Promise<void> {
     await using dataSource = connectDestination(this.into);
     for (const table of this.#tables) {
       // Read first: a base table stands at the name on every refresh after
@@ -90,7 +97,11 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
         `SELECT 1 AS [view] WHERE OBJECT_ID(@name, N'V') IS NOT NULL`,
         { name: inMarts(table) },
       );
-      if (views.length > 0) await withdrawView(dataSource, table);
+      if (views.length > 0)
+        await dataSource.transaction(async (transaction) => {
+          await holdClaim(transaction, trigger.claim, `${marts}.${table}`);
+          await withdrawView(transaction, table);
+        });
     }
   }
 }

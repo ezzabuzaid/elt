@@ -5,6 +5,7 @@ import { UnavailableError, open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   type LineageRow,
   LineageStore,
   type OpenLineage,
@@ -32,7 +33,7 @@ function lineageRows(database: DatabaseSync): LineageRow[] {
   );
   return database
     .prepare(
-      `SELECT coalesce(l."dataset", s."dataset") AS "dataset", s."kind", l."relations", l."reads", l."fingerprint"
+      `SELECT coalesce(l."dataset", s."dataset") AS "dataset", s."kind", l."relations", l."reads", l."fingerprint", l."definition", l."claim"
       FROM ${derivedLineage} l FULL JOIN ${derivedStatus} s ON l."dataset" = s."dataset"`,
     )
     .all()
@@ -46,6 +47,23 @@ export function recordedRelations(database: DatabaseSync): string[] {
   if (syncHistory.drift(database).drift !== 'fits') return [];
   return lineageRows(database).flatMap(
     ({ dataset, relations }) => relations ?? [dataset],
+  );
+}
+
+// Refuses the write that claim is for once another definition took the dataset,
+// or one below it: Claim.check on the rows that the file has now. Call it first
+// in an immediate transaction, since no other run can claim until that ends.
+export function holdClaim(database: DatabaseSync, claim: Claim): void {
+  const taken = database.prepare(
+    `SELECT "definition" FROM ${derivedLineage} WHERE "dataset" = ?`,
+  );
+  claim.check(
+    new Map(
+      claim.datasets.map((dataset) => {
+        const definition = taken.get(dataset)?.definition;
+        return [dataset, typeof definition === 'string' ? definition : null];
+      }),
+    ),
   );
 }
 
@@ -128,9 +146,9 @@ class OpenSQLiteLineage implements OpenLineage {
       database,
       () => {
         const write = database.prepare(
-          `INSERT OR REPLACE INTO ${derivedLineage} ("dataset", "relations", "reads", "fingerprint") VALUES (?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO ${derivedLineage} ("dataset", "relations", "reads", "fingerprint", "definition", "claim") VALUES (?, ?, ?, ?, ?, ?)`,
         );
-        for (const { dataset, relations, reads, fingerprint } of next(
+        for (const { dataset, relations, reads, fingerprint, taken } of next(
           lineageRows(database),
         ))
           write.run(
@@ -138,6 +156,8 @@ class OpenSQLiteLineage implements OpenLineage {
             JSON.stringify(relations),
             reads === null ? null : JSON.stringify(reads),
             fingerprint,
+            taken === null ? null : taken.definition,
+            taken === null ? null : taken.claim,
           );
       },
       { mode: 'immediate' },

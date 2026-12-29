@@ -35,6 +35,7 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  DerivedDatasetError,
   DocumentParser,
   Gauge,
   IterableSource,
@@ -44,6 +45,7 @@ import {
   Source,
   Stream,
   type StreamSchema,
+  TakenError,
   TextDocumentParser,
   type Upstream,
 } from '@eltjs/elt';
@@ -120,6 +122,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   chunking = 'none',
   before = [],
   from,
+  moment = async () => {},
 }: {
   readonly url: string;
   readonly name?: string;
@@ -138,12 +141,39 @@ function rowsPipeline<Schema extends StreamSchema>({
   readonly before?: readonly View[];
   // Where the vectorizer reads the rows, when not from the copy.
   readonly from?: View;
+  // Called after each read and each change of the lineage: before and after a
+  // member refreshes.
+  readonly moment?: () => Promise<void>;
 }) {
   const source = new IterableSource({
     identity: 'rows',
     streams: { rows: stream },
   });
-  const destination = new PostgresDestination({ url });
+  class Watched extends PostgresDestination {
+    override lineage() {
+      return new Proxy(super.lineage(), {
+        get: (store, member) =>
+          member === 'open'
+            ? async (signal: AbortSignal | undefined) => {
+                const open = await store.open(signal);
+                return {
+                  read: async (signal: AbortSignal | undefined) => {
+                    const rows = await open.read(signal);
+                    await moment();
+                    return rows;
+                  },
+                  change: async (...change: Parameters<typeof open.change>) => {
+                    await open.change(...change);
+                    await moment();
+                  },
+                  [Symbol.asyncDispose]: () => open[Symbol.asyncDispose](),
+                };
+              }
+            : (name: string) => store.key(name),
+      });
+    }
+  }
+  const destination = new Watched({ url });
   const target = destination.table('rows');
   const vectorizer = new Vectorizer({
     ...(from === undefined ? { into: destination, from: target } : { from }),
@@ -208,6 +238,7 @@ function tasksPipeline({
   readonly chunking?: ChunkingOptions;
   readonly before?: readonly View[];
   readonly from?: View;
+  readonly moment?: () => Promise<void>;
 }) {
   return rowsPipeline({
     url,
@@ -1425,4 +1456,61 @@ test('readDerivedStatus with of names what each member of a vectorizer reads', a
       ],
     },
   );
+});
+
+test('a keyword index that a run with another configuration takes over at any moment keeps the configuration, the passages and the status of the later run, and the older run rejects', async () => {
+  const rows = () => [task('a', 'red cars')];
+  const keywords = { configuration: 'simple' };
+  const left = async (url: string) => [
+    await rowsOf(
+      url,
+      "SELECT obj_description(to_regclass('_warehouse.raw_docs_keywords'), 'pg_class') AS declared",
+    ),
+    await rowsOf(url, 'SELECT * FROM _warehouse.raw_docs_keywords ORDER BY id'),
+    await rowsOf(
+      url,
+      "SELECT * FROM _warehouse.derived_status WHERE dataset IN ('_warehouse.raw_docs_keywords', 'marts.docs_passages') ORDER BY dataset",
+    ),
+  ];
+  let rejected = 0;
+
+  for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+    await using database = await databases.database();
+    const url = database.connectionString;
+    await tasksPipeline({ url, rows }).pipeline.run();
+    let called = 0;
+    let taken: Awaited<ReturnType<typeof left>> | undefined;
+    const { pipeline } = tasksPipeline({
+      url,
+      rows,
+      moment: async () => {
+        called += 1;
+        if (called !== at) return;
+        await tasksPipeline({ url, rows, keywords }).pipeline.run();
+        taken = await left(url);
+      },
+    });
+
+    const end = await pipeline.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert.deepEqual(
+      taken?.map((found) => found.length),
+      [1, 1, 2],
+      `moment ${at}`,
+    );
+    if (end !== undefined) {
+      rejected += 1;
+      assert.ok(end instanceof DerivedDatasetError);
+      let cause = end.cause;
+      while (cause instanceof DerivedDatasetError) cause = cause.cause;
+      assert.ok(cause instanceof TakenError, String(cause));
+      assert.deepEqual(await left(url), taken, `taken over at moment ${at}`);
+    }
+    calls = called;
+  }
+
+  assert.ok(rejected > 0);
 });

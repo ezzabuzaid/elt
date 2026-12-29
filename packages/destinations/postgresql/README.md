@@ -541,8 +541,9 @@ See [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declare
 
 A package can declare its own kind of derived dataset for a Postgres database, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-postgresql gives it the parts that its own kinds use:
 
-- `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
-- `recordSkipped(into, { dataset, kind, by, clock, signal })` writes the row of a dataset that the pipeline skipped, on a session of its own. It is all that the `skip` of a kind does.
+- `holdClaim(transaction, claim)` rejects with a `TakenError` once a run with another definition took the dataset. `claim` is the one of the `trigger` of `refresh`. Call it first in each transaction that changes a relation of the dataset, before that transaction takes any other lock. A run that takes the dataset then waits until the transaction ends.
+- `new PostgresDerivedStatus(sql, dataset, kind, clock, claim)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. Each write checks `claim`. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
+- `recordSkipped(into, { dataset, kind, by, claim, clock, signal })` writes the row of a dataset that the pipeline skipped, on a session of its own. It is all that the `skip` of a kind does.
 - `sameDatabase(destination, into)` tells whether a destination loads into the database of `into`: the same connection URL. Two URLs of one database, such as those of two users, count as two databases. Use it to find the copies whose tables are in the database, and as `sameStore` of `knownReads`.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
@@ -789,12 +790,17 @@ function readDerivedStatus(
 class PostgresSetupError extends Error {} // failure type config
 
 // For a kind of derived dataset in another package:
+function holdClaim(
+  sql: postgres.ISql, // a transaction
+  claim: Claim, // of the trigger of refresh
+): Promise<void>;
 class PostgresDerivedStatus extends DerivedStatus {
   constructor(
     sql: postgres.ISql, // a session, or a connection reserved from one
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
+    claim: Claim,
   );
   // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?), skipped(by)
 }
@@ -804,6 +810,7 @@ function recordSkipped(
     readonly dataset: string; // its view, such as marts.lengths
     readonly kind: 'view' | 'computed';
     readonly by: string; // the name of the dataset that failed
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal: AbortSignal | undefined;
   },
@@ -903,6 +910,7 @@ src/
   postgres-dependents.ts          the views over a table, made again over its change
   postgres-privileges.ts          the privileges of a relation, kept across its change
   postgres-derived-status.ts      PostgresDerivedStatus: the status that each derived dataset keeps of itself
+  postgres-claim.ts               holdClaim: whether this run may still write a derived dataset
   postgres-lineage.ts             PostgresLineage: what each derived dataset is made from
   postgres-skipped.ts             recordSkipped: the status of a dataset that the pipeline skipped
   postgres-checkpoint-session.ts  postgresSession, the port of @zukhruf/sql over a session

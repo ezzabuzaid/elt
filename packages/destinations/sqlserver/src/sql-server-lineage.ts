@@ -6,6 +6,7 @@ import {
 } from '@zukhruf/sql/sqlserver';
 
 import {
+  type Claim,
   type LineageRow,
   LineageStore,
   type OpenLineage,
@@ -13,7 +14,7 @@ import {
   lineageRow,
 } from '@eltjs/elt';
 
-import { takeLock } from './sql-server-connection.ts';
+import { lockOf, takeLock } from './sql-server-connection.ts';
 import { identifiers, rawTable } from './sql-server-identifiers.ts';
 import { inMarts, marts, warehouse as schema } from './sql-server-schemas.ts';
 import {
@@ -27,8 +28,9 @@ const raw = (relation: string) =>
 
 type Relations = { readonly lineage: string; readonly status: string };
 const tables: Relations = { lineage: derivedLineage, status: derivedStatus };
+// Which run took a dataset is no matter of a reader, so marts does not have it.
 const views: Relations = {
-  lineage: inMarts('derived_lineage'),
+  lineage: `(SELECT *, NULL AS [definition], NULL AS [claim] FROM ${inMarts('derived_lineage')})`,
   status: inMarts('derived_status'),
 };
 
@@ -41,7 +43,7 @@ async function lineageRows(
 ): Promise<LineageRow[]> {
   const key = (name: string) => identifiers.key(name);
   const rows = await queryable.query(
-    `SELECT COALESCE(l.[dataset], s.[dataset]) AS [dataset], s.[kind], l.[relations], l.[reads], l.[fingerprint]
+    `SELECT COALESCE(l.[dataset], s.[dataset]) AS [dataset], s.[kind], l.[relations], l.[reads], l.[fingerprint], l.[definition], l.[claim]
      FROM ${lineage} AS l FULL JOIN ${status} AS s ON s.[dataset] = l.[dataset]`,
     {},
     { signal },
@@ -75,6 +77,67 @@ export async function recordedRelations(
       return [];
     throw error;
   }
+}
+
+// Refuses the write that claim is for once another definition took dataset, or
+// one below it: Claim.check on the rows that the database has now. Call it first
+// in the transaction of the write, since no other run can claim dataset until
+// that ends.
+export async function holdClaim(
+  transaction: SqlServerQueryable,
+  claim: Claim,
+  dataset: string,
+): Promise<void> {
+  await check(transaction, claim, dataset, { sql: '', parameters: {} });
+}
+
+// holdClaim and takeLock of name, in one call: the definitions are the ones after
+// the wait for that lock. The row is locked before it, never the other way round:
+// a commit that waits for that lock can hold the row that a claim waits for.
+export async function holdClaimAndLock(
+  transaction: SqlServerQueryable,
+  claim: Claim,
+  dataset: string,
+  name: string,
+): Promise<void> {
+  await check(transaction, claim, dataset, lockOf(name));
+}
+
+// It locks the row of dataset only: a change writes its rows in no fixed order,
+// so a check that locked two could hold one that the change waits for and wait
+// for the other (error 1205).
+// A claim of a dataset below writes the row of dataset too, so it waits for this
+// lock, unless that row is not known: then the run that holds claim records no
+// fingerprint. The definitions are read by a statement of their own, since the
+// snapshot of one that waited for the lock is from before the wait.
+async function check(
+  transaction: SqlServerQueryable,
+  claim: Claim,
+  dataset: string,
+  {
+    sql,
+    parameters,
+  }: {
+    readonly sql: string;
+    readonly parameters: Readonly<Record<string, string>>;
+  },
+): Promise<void> {
+  const rows = await transaction.query(
+    `DECLARE @held int;
+     SELECT @held = 1 FROM ${derivedLineage} WITH (HOLDLOCK, ROWLOCK) WHERE [dataset] = CAST(@dataset AS nvarchar(300));
+     ${sql}
+     SELECT r.[value] AS [dataset], l.[definition] FROM OPENJSON(@datasets) AS r
+     JOIN ${derivedLineage} AS l ON l.[dataset] = CAST(r.[value] AS nvarchar(300)) COLLATE DATABASE_DEFAULT;`,
+    { ...parameters, dataset, datasets: JSON.stringify(claim.datasets) },
+  );
+  claim.check(
+    new Map(
+      rows.map(({ dataset: asked, definition }) => [
+        String(asked),
+        typeof definition === 'string' ? definition : null,
+      ]),
+    ),
+  );
 }
 
 // The derived_lineage of a database.
@@ -122,9 +185,10 @@ class OpenSqlServerLineage implements OpenLineage {
       await takeLock(transaction, derivedLineage);
       await transaction.query(
         `DELETE l FROM ${derivedLineage} AS l JOIN OPENJSON(@rows) WITH ([dataset] nvarchar(300)) AS r ON r.[dataset] = l.[dataset];
-         INSERT INTO ${derivedLineage} ([dataset], [relations], [reads], [fingerprint])
-         SELECT [dataset], [relations], [reads], [fingerprint] FROM OPENJSON(@rows)
-         WITH ([dataset] nvarchar(300), [relations] nvarchar(max) AS JSON, [reads] nvarchar(max) AS JSON, [fingerprint] char(64));`,
+         INSERT INTO ${derivedLineage} ([dataset], [relations], [reads], [fingerprint], [definition], [claim])
+         SELECT [dataset], [relations], [reads], [fingerprint], [definition], [claim] FROM OPENJSON(@rows)
+         WITH ([dataset] nvarchar(300), [relations] nvarchar(max) AS JSON, [reads] nvarchar(max) AS JSON, [fingerprint] char(64),
+           [definition] char(64) '$.taken.definition', [claim] char(36) '$.taken.claim');`,
         {
           rows: JSON.stringify(
             next(await lineageRows(tables, transaction, signal)),

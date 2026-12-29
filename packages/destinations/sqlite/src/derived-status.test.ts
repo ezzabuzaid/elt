@@ -8,6 +8,7 @@ import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
+  Claim,
   Connection,
   Copy,
   type DerivedDataset,
@@ -484,6 +485,7 @@ test('a warehouse of an elt-sqlite with no skipped datasets reads as not complet
     'shouted',
     'computed',
     globalThis,
+    new Claim({ dataset: 'shouted', held: [] }),
   ).skipped('chosen');
 
   assert.deepEqual(columns, []);

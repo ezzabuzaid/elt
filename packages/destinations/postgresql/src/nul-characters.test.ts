@@ -6,6 +6,7 @@ import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {
+  Claim,
   Connection,
   Copy,
   IterableSource,
@@ -132,7 +133,12 @@ test('a computed output whose text and error hold a NUL character is stored with
       (connection) => connection.configure(catalog).configured,
     ),
     clock: globalThis,
-    trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
+    trigger: {
+      kind: 'commit',
+      tried: new Set(),
+      claim: new Claim({ dataset: dataset.name, held: [] }),
+      leavesForeignRow: () => {},
+    },
   });
 
   assert.deepEqual(

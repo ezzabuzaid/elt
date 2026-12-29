@@ -4,17 +4,20 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
   type Reads,
+  type RefreshTrigger,
   knownReads,
 } from '@eltjs/elt';
 import {
   PostgresDerivedStatus,
   type PostgresDestination,
   type PostgresTable,
+  holdClaim,
   inWarehouse,
   postgresSession,
   rawTable,
@@ -115,10 +118,12 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
 
   override async skip({
     by,
+    claim,
     clock,
     signal,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
@@ -126,6 +131,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       dataset: this.qualifiedName,
       kind: 'computed',
       by,
+      claim,
       clock,
       signal,
     });
@@ -142,9 +148,11 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
   override async refresh({
     clock,
     signal,
+    trigger,
   }: {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
+    readonly trigger: RefreshTrigger;
   }): Promise<void> {
     await using stack = new AsyncDisposableStack();
     const sql = postgres(this.into.url, {
@@ -160,6 +168,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       this.qualifiedName,
       'computed',
       clock,
+      trigger.claim,
     );
     const table = inWarehouse(this.#table);
     const parts = this.#parts;
@@ -168,6 +177,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
         let counts: { readonly inputs: number; readonly computed: number };
         try {
           counts = await sql.begin(async (transaction) => {
+            await holdClaim(transaction, trigger.claim);
             // Two refreshes of one index take turns, so neither makes the table
             // while the other makes it.
             await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`elt:${this.qualifiedName}`}, 0))`;

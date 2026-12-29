@@ -11,6 +11,7 @@ import { open } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
+  Claim,
   Connection,
   Copy,
   FileContent,
@@ -235,7 +236,13 @@ const entries = [
     entry: 'the derived status of a dataset',
     call: async (destination: SQLiteDestination) => {
       using database = open(destination.path);
-      return new SQLiteDerivedStatus(database, 'lengths', 'view', globalThis);
+      return new SQLiteDerivedStatus(
+        database,
+        'lengths',
+        'view',
+        globalThis,
+        new Claim({ dataset: 'lengths', held: [] }),
+      );
     },
   },
 ] as const;

@@ -1,10 +1,16 @@
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
-import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
+import {
+  type Claim,
+  type NumberedStore,
+  type Numbering,
+  numbering,
+} from '@eltjs/elt';
 
 import { takeLock } from './sql-server-connection.ts';
 import { quote } from './sql-server-identifiers.ts';
-import { warehouse } from './sql-server-schemas.ts';
+import { holdClaimAndLock } from './sql-server-lineage.ts';
+import { marts, warehouse } from './sql-server-schemas.ts';
 import { SqlServerSetupError } from './sql-server-setup-error.ts';
 import { commits, epochs, loads } from './sql-server-warehouse.ts';
 
@@ -16,7 +22,8 @@ export const sqlServerDatabase: NumberedStore = {
 
 // What writes a load: a connection's pass, or a refresh of a derived dataset.
 export type LoadOwner =
-  { readonly connector: string } | { readonly dataset: string };
+  | { readonly connector: string }
+  | { readonly dataset: string; readonly claim: Claim };
 
 function owned(owner: LoadOwner): readonly ['connector' | 'dataset', string] {
   return 'connector' in owner
@@ -127,20 +134,30 @@ export async function grantReading(
 // _elt_loads with an update lock, as an nvarchar(max) owner has no index, so
 // two opens that each held the row they inserted would wait for each other
 // until SQL Server killed one (error 1205). The open takes the lock of
-// _elt_loads before it inserts, so two opens run one at a time.
+// _elt_loads before it inserts, so two opens run one at a time. A dataset
+// compares as in committedSince, and the open checks its claim first, so it never
+// closes the load of the run that took the dataset.
 export async function openLoad(
   connection: SqlServerQueryable,
   owner: LoadOwner,
   openedAt: Date,
 ): Promise<string> {
   const [column, name] = owned(owner);
+  const lock = `${warehouse}._elt_loads`;
   const [load] = await connection.transaction(async (transaction) => {
-    await takeLock(transaction, `${warehouse}._elt_loads`);
+    if ('claim' in owner)
+      await holdClaimAndLock(
+        transaction,
+        owner.claim,
+        `${marts}.${owner.dataset}`,
+        lock,
+      );
+    else await takeLock(transaction, lock);
     return transaction.query(
       `DECLARE @load table ([id] bigint);
        INSERT INTO ${loads} ([${column}], [opened_at]) OUTPUT inserted.[id] INTO @load VALUES (@name, CAST(@at AS datetimeoffset(3)));
        UPDATE ${loads} SET [closed_at] = CAST(@at AS datetimeoffset(3))
-         WHERE [${column}] = @name AND [closed_at] IS NULL AND [id] <> (SELECT [id] FROM @load);
+         WHERE [${column}]${'claim' in owner ? ' COLLATE DATABASE_DEFAULT' : ''} = @name AND [closed_at] IS NULL AND [id] <> (SELECT [id] FROM @load);
        SELECT CONVERT(nvarchar(20), [id]) AS [id] FROM @load;`,
       { name, at: openedAt.toISOString() },
     );

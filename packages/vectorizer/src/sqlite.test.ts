@@ -49,6 +49,7 @@ import {
   PipelineError,
   Source,
   Stream,
+  TakenError,
   TextDocumentParser,
   type Upstream,
 } from '@eltjs/elt';
@@ -115,6 +116,7 @@ function tasksPipeline({
   incremental = false,
   keywords,
   after = () => [],
+  moment = async () => {},
 }: {
   readonly directory: string;
   readonly rows: () => readonly Task[];
@@ -131,6 +133,9 @@ function tasksPipeline({
   readonly after?: (
     destination: SQLiteDestination,
   ) => readonly (View | Vectorizer)[];
+  // Called after each read and each change of the lineage: before and after a
+  // member refreshes.
+  readonly moment?: () => Promise<void>;
 }) {
   const path = join(directory, 'tasks.sqlite');
   const source = new IterableSource({
@@ -145,7 +150,31 @@ function tasksPipeline({
       },
     },
   });
-  const destination = withWarehouse(new SQLiteDestination({ path }));
+  class Watched extends SQLiteDestination {
+    override lineage() {
+      return new Proxy(super.lineage(), {
+        get: (store, member) =>
+          member === 'open'
+            ? async () => {
+                const open = await store.open();
+                return {
+                  read: async (signal: AbortSignal | undefined) => {
+                    const rows = await open.read(signal);
+                    await moment();
+                    return rows;
+                  },
+                  change: async (...change: Parameters<typeof open.change>) => {
+                    await open.change(...change);
+                    await moment();
+                  },
+                  [Symbol.asyncDispose]: () => open[Symbol.asyncDispose](),
+                };
+              }
+            : (name: string) => store.key(name),
+      });
+    }
+  }
+  const destination = withWarehouse(new Watched({ path }));
   const target = destination.table('tasks');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -2133,4 +2162,53 @@ test('a view over the index of a vectorizer that only an older elt refreshed has
   await over();
 
   assert.deepEqual([former, complete()], [false, true]);
+});
+
+test('a keyword index that a run with another tokenizer takes over at any moment keeps the tokenizer, the passages and the status of the later run, and the older run rejects', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const rows = () => [task('a', 'red car')];
+  const keywords = { tokenize: 'porter unicode61' };
+  const left = (path: string) =>
+    [
+      `SELECT sql FROM sqlite_schema WHERE name IN ('docs_keywords', 'docs_passages_fts') ORDER BY name`,
+      'SELECT * FROM docs_keywords',
+      `SELECT * FROM derived_status WHERE dataset IN ('docs_keywords', 'docs_passages') ORDER BY dataset`,
+    ].map((sql) => rowsOf(path, sql));
+  let rejected = 0;
+
+  for (let calls = Infinity, at = 1; at <= calls; at += 1) {
+    const directory = join(scratch.path, String(at));
+    await mkdir(directory);
+    await tasksPipeline({ directory, rows }).pipeline.run();
+    let called = 0;
+    let taken: ReturnType<typeof left> | undefined;
+    const { path, pipeline } = tasksPipeline({
+      directory,
+      rows,
+      moment: async () => {
+        called += 1;
+        if (called !== at) return;
+        await tasksPipeline({ directory, rows, keywords }).pipeline.run();
+        taken = left(path);
+      },
+    });
+
+    const end = await pipeline.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert.notEqual(taken, undefined, `never reached moment ${at}`);
+    if (end !== undefined) {
+      rejected += 1;
+      assert.ok(end instanceof DerivedDatasetError);
+      let cause = end.cause;
+      while (cause instanceof DerivedDatasetError) cause = cause.cause;
+      assert.ok(cause instanceof TakenError, String(cause));
+      assert.deepEqual(left(path), taken, `taken over at moment ${at}`);
+    }
+    calls = called;
+  }
+
+  assert.ok(rejected > 0);
 });

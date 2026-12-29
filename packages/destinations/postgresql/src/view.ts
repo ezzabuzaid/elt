@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -12,6 +13,7 @@ import {
 } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
+import { holdClaim } from './postgres-claim.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import {
   type PostgresDestination,
@@ -151,10 +153,12 @@ export class View extends DerivedDataset<PostgresTable> {
 
   override async skip({
     by,
+    claim,
     clock,
     signal,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
@@ -162,6 +166,7 @@ export class View extends DerivedDataset<PostgresTable> {
       dataset: this.qualifiedName,
       kind: 'view',
       by,
+      claim,
       clock,
       signal,
     });
@@ -202,22 +207,29 @@ export class View extends DerivedDataset<PostgresTable> {
     // host applied.
     await declaration.check(postgresSession(session.sql), { signal });
     unreached.delete(this.into.url);
+    const { claim } = trigger;
+    const change = async (
+      work: (transaction: postgres.TransactionSql) => Promise<void>,
+    ) => {
+      await session.sql.begin(async (transaction) => {
+        await holdClaim(new Stopping(transaction, signal), claim);
+        await work(transaction);
+      });
+    };
     await refreshView({
-      publish: async () => {
-        await session.sql.begin((transaction) =>
+      publish: () =>
+        change((transaction) =>
           publishPostgresViews(transaction, [this.#view], signal),
-        );
-      },
+        ),
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
         ...earlier.flatMap(({ relations }) => relations),
       ]),
-      withdraw: async () => {
-        await session.sql.begin((transaction) =>
+      withdraw: () =>
+        change((transaction) =>
           withdrawPostgresView(transaction, this.name, signal),
-        );
-      },
+        ),
       // Its writes stop too, so a stopped refresh records no status (ADR
       // 0025).
       status: new PostgresDerivedStatus(
@@ -225,6 +237,7 @@ export class View extends DerivedDataset<PostgresTable> {
         this.qualifiedName,
         'view',
         clock,
+        claim,
       ),
       signal,
     });

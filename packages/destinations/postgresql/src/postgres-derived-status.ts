@@ -1,7 +1,8 @@
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
-import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
+import { type Claim, DerivedStatus, type PipelineClock } from '@eltjs/elt';
 
+import { insertHeld } from './postgres-claim.ts';
 import { warehouse } from './postgres-schemas.ts';
 import type { Queries } from './postgres-session.ts';
 
@@ -16,6 +17,7 @@ export class PostgresDerivedStatus extends DerivedStatus {
   readonly #sql: Queries;
   readonly #dataset: string;
   readonly #kind: 'view' | 'computed';
+  readonly #claim: Claim;
 
   // sql is a session outside any transaction, between the dataset's own.
   constructor(
@@ -23,11 +25,13 @@ export class PostgresDerivedStatus extends DerivedStatus {
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
+    claim: Claim,
   ) {
     super(clock);
     this.#sql = sql;
     this.#dataset = dataset;
     this.#kind = kind;
+    this.#claim = claim;
   }
 
   // Inside the transaction of a commit that settled count inputs.
@@ -49,8 +53,11 @@ export class PostgresDerivedStatus extends DerivedStatus {
     const assignments = columns
       .slice(1)
       .map((column) => `${column} = excluded.${column}`);
-    await this.#sql.unsafe(
-      `INSERT INTO ${derivedStatus} (${columns.join(', ')}) VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) ON CONFLICT (dataset) DO UPDATE SET ${assignments.join(', ')}`,
+    await insertHeld(
+      this.#sql,
+      this.#claim,
+      (condition) =>
+        `INSERT INTO ${derivedStatus} (${columns.join(', ')}) SELECT ${columns.map((_, index) => `$${index + 1}`).join(', ')} WHERE ${condition} ON CONFLICT (dataset) DO UPDATE SET ${assignments.join(', ')}`,
       Object.values(row),
     );
   }

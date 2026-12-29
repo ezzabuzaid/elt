@@ -54,6 +54,7 @@ export {
   LineageStore,
   type OpenLineage,
   type RecordedLineage,
+  type Taken,
   lineageRow,
   storedLineage,
 } from './core/derived-lineage.ts';
@@ -62,6 +63,8 @@ export { type DocumentFile, DocumentParser } from './core/document-parser.ts';
 export { TextDocumentParser } from './core/text-document-parser.ts';
 export { DocumentText } from './core/document-text.ts';
 export { EscalatedFailure } from './core/escalated-failure.ts';
+export { Claim } from './core/claim.ts';
+export { TakenError } from './core/taken-error.ts';
 export {
   type LoadedRow,
   Rule,

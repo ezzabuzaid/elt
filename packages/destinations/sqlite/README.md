@@ -122,6 +122,7 @@ import { warehouse } from '@eltjs/elt-sqlite';
 - Give `rows: 'keep'`: the sync history, the numbering and the checkpoints are progress. With `'keep'`, `apply` rebuilds a stale table and keeps the rows of the columns that both shapes have. An object whose stored text is the declared one is not touched.
 - The declaration also holds `_elt_shapes`, the table of the [recorded shapes](./CONTEXT.md). A file from a version of elt-sqlite without this table refuses each load with a `SchemaDriftError` that names `_elt_shapes`, until the host applies `warehouse` again. That apply, with `rows: 'keep'`, keeps the rows and the sync history (`src/warehouse.test.ts`, #10098).
 - The apply records no shape for a list that such a file already stores. Thus each load of its copy fails with a `StoredRowsRefusedError` until you clear the copy, for example `column parts is TEXT with no recorded shape in the table, and is text[] in the stream`. No clear is necessary when the list is `NULL` in every row, when the copy overwrites its table, when an `append_dedup` load finds an open [reload](../../elt/README.md#resets), or when the stream declares `listsEveryRow` and the copy does not use `append`: see [a changed shape](#columns) (`src/nested-values.test.ts`; for the open reload, [a run](#kept-columns)).
+- The columns `definition` and `claim` of `_elt_derived_lineage` are of the declaration too. A file without them refuses each pass with a `SchemaDriftError` that names `_elt_derived_lineage`. Stop the processes of the old version before you apply: see [ADR 0067 of @eltjs/elt](../../elt/docs/adr/0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md) in elt.
 - The tables, views and indexes of each stream are not in the declaration. A load makes them, and a refresh makes the tables of a computed dataset.
 - A `:memory:` destination cannot load, since each open is a new database that no host applied to.
 
@@ -498,8 +499,9 @@ A computed dataset whose rule is a `TableRule` keeps two tables. `raw_<name>` ha
 A package can declare its own kind of derived dataset for a SQLite file, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlite gives it the parts that its own kinds use:
 
 - `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open` opens the file to write, with a write-ahead log. The timeout lets the refresh wait for the commit of a load, as each writer of the destination waits 30 seconds.
-- `new SQLiteDerivedStatus(database, dataset, kind, clock)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
-- `recordSkipped(into, { dataset, kind, by, clock })` writes the row of a dataset that the pipeline skipped: it opens the file of `into` and calls `skipped(by)` of a `SQLiteDerivedStatus`. It is all that the `skip` of a kind does.
+- `holdClaim(database, claim)` throws a `TakenError` once a run with another definition took the dataset. `claim` is the one of the `trigger` of `refresh`. Call it first in each `BEGIN IMMEDIATE` transaction that changes a relation of the dataset.
+- `new SQLiteDerivedStatus(database, dataset, kind, clock, claim)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
+- `recordSkipped(into, { dataset, kind, by, claim, clock })` writes the row of a dataset that the pipeline skipped: it opens the file of `into` and calls `skipped(by)` of a `SQLiteDerivedStatus`. It is all that the `skip` of a kind does.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quoteIdentifier(name)` of `@zukhruf/sql/sqlite` quotes a name for SQL, as elt-sqlite quotes its own: in double quotes, with each double quote inside doubled. A name that holds a NUL throws a `RangeError`, as SQLite ends the SQL text at a NUL.
 - `sameFile(destination, into)` tells whether a destination writes the file of `into`. Use it to find the copies whose tables are in the file, and as `sameStore` of `knownReads`.
@@ -623,14 +625,17 @@ class SQLiteDerivedStatus extends DerivedStatus {
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
+    claim: Claim, // of @eltjs/elt
   );
 }
+function holdClaim(database: DatabaseSync, claim: Claim): void;
 function recordSkipped(
   into: SQLiteDestination,
   skipped: {
     readonly dataset: string; // its view, such as lengths
     readonly kind: 'view' | 'computed';
     readonly by: string; // the name of the dataset that failed
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   },
 ): Promise<void>;
@@ -764,7 +769,7 @@ src/
   computed-dataset.ts        ComputedDataset: one output row for each key
   sqlite-views.ts            publishSQLiteViews: makes described views and checks their columns
   sqlite-reads.ts            directReads: the relations that a query reads; standIn: the TEMP table of one
-  sqlite-lineage.ts          SQLiteLineage: what each derived dataset is made from
+  sqlite-lineage.ts          SQLiteLineage: what each derived dataset is made from; holdClaim: whether this run may still write one
   view.test.ts               the tests of View
   derived-order.test.ts      the tests of the order of the refreshes
   derived-lineage.test.ts    the tests of what each derived dataset is made from

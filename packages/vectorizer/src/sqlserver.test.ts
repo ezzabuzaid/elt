@@ -30,6 +30,7 @@ import {
   IterableSource,
   Pipeline,
   PipelineError,
+  TakenError,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -38,6 +39,7 @@ import {
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
+  type SqlServerTable,
   View,
   connectDestination,
   diskAnn,
@@ -134,6 +136,7 @@ function tasksPipeline({
   vectors = 'none',
   before = [],
   from,
+  claimed = async () => {},
 }: {
   readonly login: SqlServerLogin;
   readonly rows: () => readonly Task[];
@@ -144,6 +147,9 @@ function tasksPipeline({
   readonly before?: readonly View[];
   // Where the vectorizer reads the tasks, when not from the copy.
   readonly from?: View;
+  // Called after each change of the lineage, with the dataset that it is for: the
+  // first one of a member claims it, before its refresh.
+  readonly claimed?: (dataset: string | undefined) => Promise<void>;
 }) {
   const source = new IterableSource({
     identity: 'tasks',
@@ -156,7 +162,34 @@ function tasksPipeline({
       },
     },
   });
-  const destination = new SqlServerDestination({ login });
+  class Watched extends SqlServerDestination {
+    override lineage() {
+      return new Proxy(super.lineage(), {
+        get: (store, member) =>
+          member === 'open'
+            ? async () => {
+                const open = await store.open();
+                return {
+                  read: (signal: AbortSignal | undefined) => open.read(signal),
+                  change: async (
+                    ...[next, signal]: Parameters<typeof open.change>
+                  ) => {
+                    let dataset: string | undefined;
+                    await open.change((rows) => {
+                      const changed = next(rows);
+                      dataset = changed[0]?.dataset;
+                      return changed;
+                    }, signal);
+                    await claimed(dataset);
+                  },
+                  [Symbol.asyncDispose]: () => open[Symbol.asyncDispose](),
+                };
+              }
+            : (name: string) => store.key(name),
+      });
+    }
+  }
+  const destination = new Watched({ login });
   const target = destination.table('tasks');
   const vectorizer = new Vectorizer({
     ...(from === undefined ? { into: destination, from: target } : { from }),
@@ -1422,6 +1455,128 @@ test(
         'marts.docs_passage_vectors': ['marts.docs_embeddings'],
         'marts.docs_passages': ['_warehouse.raw_tasks', 'marts.docs_chunks'],
       },
+    );
+  },
+);
+
+// The TakenError that run rejects with, below the failure of the composite.
+async function refusedBy(run: Promise<unknown>) {
+  const end = await run.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  let cause = end;
+  while (cause instanceof DerivedDatasetError) cause = cause.cause;
+  assert.ok(cause instanceof TakenError, String(end));
+  return cause;
+}
+
+test(
+  'the passages that a run with another language takes after the claim of the older run keep the language, the rows and the status of the later run, and the older run rejects',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    const rows = () => [task('a', 'red car')];
+    const left = async () =>
+      Promise.all(
+        [
+          "SELECT [object_id], [language_id] FROM sys.fulltext_index_columns WHERE [object_id] = OBJECT_ID(N'marts.docs_passages')",
+          'SELECT * FROM marts.docs_passages',
+          "SELECT * FROM _warehouse.derived_status WHERE [dataset] = N'marts.docs_passages'",
+        ].map(async (sql) =>
+          (await database.rows(sql)).map((row) => ({ ...row })),
+        ),
+      );
+    let taken: Awaited<ReturnType<typeof left>> | undefined;
+    const { pipeline } = tasksPipeline({
+      login,
+      rows,
+      claimed: async (dataset) => {
+        if (dataset !== 'marts.docs_passages' || taken !== undefined) return;
+        await tasksPipeline({ login, rows, language: 1031 }).pipeline.run();
+        taken = await left();
+      },
+    });
+
+    await refusedBy(pipeline.run());
+
+    assert.equal(taken?.[0]?.[0]?.language_id, 1031);
+    assert.deepEqual(await left(), taken);
+  },
+);
+
+test(
+  'a run makes no passage vectors once another definition took them after its claim, and rejects',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { pipeline } = tasksPipeline({
+      login: database.login,
+      rows: () => [task('a', 'red car')],
+      claimed: async (dataset) => {
+        if (dataset === 'marts.docs_passage_vectors')
+          await database.rows(
+            "UPDATE _warehouse.derived_lineage SET [definition] = REPLICATE('0', 64), [claim] = 'another' WHERE [dataset] = N'marts.docs_passage_vectors'",
+          );
+      },
+    });
+
+    const { dataset } = await refusedBy(pipeline.run());
+
+    assert.equal(dataset, 'docs_passage_vectors');
+    assert.deepEqual(
+      await database.rows(
+        "SELECT [name] FROM sys.objects WHERE [object_id] = OBJECT_ID(N'marts.docs_passage_vectors')",
+      ),
+      [],
+    );
+  },
+);
+
+test(
+  'a view that a later run declares at the name of the passages, and that takes them after the claim of a vectorizer, stays when that vectorizer refreshes again',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    await database.rows("CREATE VIEW marts.host AS SELECT N'a' AS id");
+    const view = new View({
+      into: new SqlServerDestination({ login }),
+      name: 'docs_passages',
+      description: 'Some passages.',
+      columns: { id: 'Id of the passage.' },
+      sql: 'SELECT id FROM marts.host',
+    });
+    let later: Promise<unknown> | undefined;
+    const { pipeline } = tasksPipeline({
+      login,
+      rows: () => [task('a', 'red car')],
+      claimed: async (dataset) => {
+        if (dataset !== 'marts.docs_passages') return;
+        later ??= new Pipeline<SqlServerTable>({
+          clock: globalThis,
+          history: new SqlServerSyncHistory({ login }),
+          connections: [],
+          derived: [view],
+          admission: new SemaphoreSlim(1),
+        }).run();
+        await later;
+      },
+    });
+
+    await refusedBy(pipeline.run());
+
+    assert.deepEqual(
+      (await database.rows('SELECT id FROM marts.docs_passages')).map(
+        ({ id }) => id,
+      ),
+      ['a'],
+    );
+    assert.equal(
+      (await readDerivedStatus(login, { of: ['marts.docs_passages'] }))
+        .complete,
+      true,
     );
   },
 );

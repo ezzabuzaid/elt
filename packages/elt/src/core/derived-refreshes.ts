@@ -1,5 +1,6 @@
 import { type Backoff, Cond, Latch, delay } from '@zukhruf/async';
 
+import type { Claim } from './claim.ts';
 import type { PipelineClock } from './clock.ts';
 import { type DeclaredDataset, declaredMembers } from './composite-dataset.ts';
 import type { ConnectionCopy } from './configured-copy.ts';
@@ -10,9 +11,11 @@ import {
   type MakingTrigger,
 } from './derived-dataset.ts';
 import { type DerivedGraph, told } from './derived-graph.ts';
+import type { Taken } from './derived-lineage.ts';
 import { warnUnrecorded } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { LineageRecorder } from './lineage-recorder.ts';
+import { TakenError } from './taken-error.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
 // No refresh runs, and no dataset waits for a retry.
@@ -103,18 +106,29 @@ export class DerivedRefreshes<
       readonly kind: Kind;
     }
   >();
-  // Each dataset whose own last refresh failed, of a composite the member. A
-  // composite still fails while a retry of it goes on past that member.
-  readonly #broken = new Set<DerivedDataset<Target>>();
-  // Each dataset that the last refresh skipped: by, the name of the failed
-  // dataset that is the cause, also through other skipped ones, as dbt names it;
+  // What each dataset was taken as by its last claim here, until the run or the
+  // watch ends, so none is taken back from a later run.
+  readonly #taken = new Map<DerivedDataset<Target>, Taken>();
+  // Each dataset whose own last refresh failed, of a composite the member, and
+  // its error. A composite still fails while a retry of it goes on past that
+  // member.
+  readonly #broken = new Map<DerivedDataset<Target>, unknown>();
+  // Each dataset, of a composite the member, whose loss to another definition
+  // #started got, and that did not succeed since.
+  readonly #lost = new Set<DerivedDataset<Target>>();
+  // Each dataset that the last refresh skipped: by, the failed dataset that is
+  // the cause, also through other skipped ones, as dbt names it;
   // kind, 'pass' once a refresh of that kind skipped it, so the refresh that
   // follows the recovery does what it missed; recorded, whether its derived
   // status tells so. It is no failure: a commit refresh does not pass over it,
   // no run rejects with it and no watch gives it.
   readonly #skipped = new Map<
     DerivedDataset<Target>,
-    { readonly by: string; readonly kind: Kind; readonly recorded: boolean }
+    {
+      readonly by: DerivedDataset<Target>;
+      readonly kind: Kind;
+      readonly recorded: boolean;
+    }
   >();
   // Each dataset that failed and did not succeed since: how many times in a row
   // it failed for a transient reason, 0 once it waits for the next pass. A skip
@@ -126,7 +140,8 @@ export class DerivedRefreshes<
   // keeps. A copy of the watch's retries (docs/copied-retry-deadlines.md).
   readonly #retryAt = new Map<DeclaredDataset<Target>, number>();
   // Each dataset that started to fail, until failures() gives it: one for
-  // each run of failures, as the watch records a failed change signal once.
+  // each run of failures, as the watch records a failed change signal once. A
+  // loss to another definition is one more, since no status tells it.
   readonly #started: DatasetFailure[] = [];
   readonly #failed = new Cond();
   // Wakes each wait of refresh() once the state changed.
@@ -244,9 +259,11 @@ export class DerivedRefreshes<
           failed = member;
           continue;
         }
-        const by = this.#cause(told(reads), before) ?? failed?.name;
+        const by = this.#cause(told(reads), before) ?? failed;
         if (by !== undefined) {
-          await this.#skip(dataset, member, by, turn ?? kind);
+          await this.#skip(dataset, member, by, turn ?? kind, (skip) =>
+            lineage.skip(member, { answer: reads, earlier: before }, skip),
+          );
           if (this.#signal?.aborted === true) return;
           continue;
         }
@@ -258,14 +275,17 @@ export class DerivedRefreshes<
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
         try {
-          await lineage.refresh(member, reads, (leavesForeignRow) =>
-            member.refresh({
-              copies: this.#copies,
-              clock: this.#clock,
-              earlier: before,
-              signal: this.#signal,
-              trigger: { kind: as, tried, leavesForeignRow },
-            }),
+          await lineage.refresh(
+            member,
+            { answer: reads, earlier: before },
+            (claim, leavesForeignRow) =>
+              member.refresh({
+                copies: this.#copies,
+                clock: this.#clock,
+                earlier: before,
+                signal: this.#signal,
+                trigger: { kind: as, tried, claim, leavesForeignRow },
+              }),
           );
         } catch (error) {
           // A stop is not the dataset's failure.
@@ -280,6 +300,7 @@ export class DerivedRefreshes<
         }
         if (this.#signal?.aborted === true) return;
         this.#broken.delete(member);
+        this.#lost.delete(member);
         this.#skipped.delete(member);
         // The passes it followed ended, and their memory with them.
         if (as === 'pass') this.#tried.delete(member);
@@ -311,17 +332,17 @@ export class DerivedRefreshes<
       : failing.kind;
   }
 
-  // The name of the failed dataset that skips a dataset that told that it reads
-  // reads, or undefined when none does. Only a read that the order gave before
-  // counts: else the datasets of a circle, which a link too many can make, would
-  // skip each other for ever.
+  // The failed dataset that skips a dataset that told that it reads reads, or
+  // undefined when none does. Only a read that the order gave before counts: else
+  // the datasets of a circle, which a link too many can make, would skip each
+  // other for ever.
   #cause(
     reads: readonly DerivedDataset<Target>[],
     before: readonly DerivedDataset<Target>[],
-  ): string | undefined {
+  ): DerivedDataset<Target> | undefined {
     for (const read of reads) {
       if (!before.includes(read)) continue;
-      if (this.#broken.has(read)) return read.name;
+      if (this.#broken.has(read)) return read;
       const skipped = this.#skipped.get(read);
       if (skipped !== undefined) return skipped.by;
     }
@@ -332,12 +353,14 @@ export class DerivedRefreshes<
   // another cause than before. When its store refused that, a pass refresh tries
   // it again: a commit refresh would wait for a store that gives no answer once
   // for each skipped dataset. A member that failed is tried again now, so its
-  // status tells what the pipeline waits for.
+  // status tells what the pipeline waits for. When a later run took by, the
+  // status of member can be of that run, so it records nothing.
   async #skip(
     dataset: DeclaredDataset<Target>,
     member: DerivedDataset<Target>,
-    by: string,
+    by: DerivedDataset<Target>,
     kind: Kind,
+    withClaim: (skip: (claim: Claim) => Promise<void>) => Promise<void>,
   ): Promise<void> {
     const failed = this.#broken.delete(member)
       ? this.#failing.get(dataset)?.kind
@@ -352,9 +375,19 @@ export class DerivedRefreshes<
       ? 'pass'
       : 'commit';
     let recorded = before?.by === by && before.recorded;
-    if (before?.by !== by || (!recorded && kind === 'pass'))
+    if (
+      !(this.#broken.get(by) instanceof TakenError) &&
+      (before?.by !== by || (!recorded && kind === 'pass'))
+    )
       try {
-        await member.skip({ by, clock: this.#clock, signal: this.#signal });
+        await withClaim((claim) =>
+          member.skip({
+            by: by.name,
+            claim,
+            clock: this.#clock,
+            signal: this.#signal,
+          }),
+        );
         recorded = true;
       } catch (error) {
         if (this.#signal?.aborted === true) return;
@@ -376,20 +409,28 @@ export class DerivedRefreshes<
     },
     retryAt: Map<number, number>,
   ): void {
-    const type = member.failureType(failure.error);
+    const type =
+      failure.error instanceof TakenError
+        ? failure.error.type
+        : member.failureType(failure.error);
     const error =
       member === dataset
         ? failure.error
         : new DerivedDatasetError(member.name, failure.error, undefined);
     const before = this.#failures.get(dataset);
-    if (before === undefined) {
+    const loses =
+      failure.error instanceof TakenError &&
+      type === 'config' &&
+      !this.#lost.has(member);
+    if (loses) this.#lost.add(member);
+    if (before === undefined || loses) {
       this.#started.push({ kind: 'refresh', dataset: dataset.name, error });
       this.#failed.broadcast();
     }
     this.#skipped.delete(member);
     // The members after it wait for it now, also one that failed before.
     for (const other of declaredMembers(dataset)) this.#broken.delete(other);
-    this.#broken.add(member);
+    this.#broken.set(member, failure.error);
     this.#failing.set(dataset, {
       error: new DerivedDatasetError(dataset.name, error, failure.circle),
       kind: as,
@@ -422,6 +463,7 @@ export class DerivedRefreshes<
       ) {
         await using lineage = new LineageRecorder({
           datasets: this.#graph.datasets.flatMap(declaredMembers),
+          taken: this.#taken,
           signal: this.#signal,
         });
         for (

@@ -1,10 +1,18 @@
 import type { CheckpointStore, Write } from '@zukhruf/checkpoint';
 
-import type { ChangeLog, InputLog, InputMark, OutputLog } from '@eltjs/elt';
+import type {
+  ChangeLog,
+  Claim,
+  InputLog,
+  InputMark,
+  OutputLog,
+} from '@eltjs/elt';
 
+import { holdClaim } from './sql-server-lineage.ts';
 import type { SqlServerLoad } from './sql-server-load.ts';
 import { committedSince, isOpen, settledMark } from './sql-server-numbering.ts';
 import { identityOf } from './sql-server-relations.ts';
+import { marts } from './sql-server-schemas.ts';
 import { epochs } from './sql-server-warehouse.ts';
 
 // A table of from as its log keeps it: the raw table that names the commit of
@@ -28,6 +36,7 @@ export class SqlServerChangeLog implements ChangeLog<
   readonly declaration: string;
   readonly store: CheckpointStore<'sqlserver'>;
   readonly #load: SqlServerLoad;
+  readonly #claim: Claim;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -39,6 +48,7 @@ export class SqlServerChangeLog implements ChangeLog<
     declaration,
     store,
     load,
+    claim,
     tables,
     outputs,
     output,
@@ -47,6 +57,7 @@ export class SqlServerChangeLog implements ChangeLog<
     readonly declaration: string;
     readonly store: CheckpointStore<'sqlserver'>;
     readonly load: SqlServerLoad;
+    readonly claim: Claim;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -55,6 +66,7 @@ export class SqlServerChangeLog implements ChangeLog<
     this.declaration = declaration;
     this.store = store;
     this.#load = load;
+    this.#claim = claim;
     this.#tables = tables;
     this.#outputs = outputs;
     this.#output = output;
@@ -109,6 +121,7 @@ export class SqlServerChangeLog implements ChangeLog<
 
   whileOpen(closed: Error): Write<'sqlserver'> {
     return async ({ queryable }) => {
+      await holdClaim(queryable, this.#claim, `${marts}.${this.dataset}`);
       if (!(await isOpen(queryable, this.#load.id))) throw closed;
     };
   }

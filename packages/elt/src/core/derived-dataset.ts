@@ -1,6 +1,7 @@
 import type { Engine } from '@zukhruf/checkpoint';
 
 import { errorMessage } from '../state/sync-history.ts';
+import type { Claim } from './claim.ts';
 import type { PipelineClock } from './clock.ts';
 import type { ConfiguredCopy, ConnectionCopy } from './configured-copy.ts';
 import type { LineageStore } from './derived-lineage.ts';
@@ -21,7 +22,9 @@ import type { Target as DestinationTarget } from './target.ts';
 // A refresh calls leavesForeignRow when it leaves a stored row that another
 // definition of the dataset may have made, so the pipeline records no
 // fingerprint of the dataset (ADR 0065).
-export type RefreshTrigger =
+// Each write of a refresh checks claim in its own transaction. The claim of a
+// clear holds nothing, since a clear takes no dataset.
+export type RefreshTrigger = { readonly claim: Claim } & (
   | {
       readonly kind: 'commit';
       readonly tried: Set<string>;
@@ -32,7 +35,8 @@ export type RefreshTrigger =
       readonly tried: ReadonlySet<string>;
       readonly leavesForeignRow: () => void;
     }
-  | { readonly kind: 'clear' };
+  | { readonly kind: 'clear' }
+);
 
 // Why a refresh makes data: every reason but a clear, which only removes.
 export type MakingTrigger = Exclude<RefreshTrigger, { readonly kind: 'clear' }>;
@@ -262,9 +266,11 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
   // refresh it, since by, the name of a dataset, failed and this one reads it,
   // also through others (ADR 0061). It leaves the data as the last refresh left
   // it. The pipeline calls it once for a cause, and again at the next refresh
-  // when it rejected, which fails nothing.
+  // when it rejected, which fails nothing. The write checks claim, as each write
+  // of a refresh does.
   abstract skip(options: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void>;

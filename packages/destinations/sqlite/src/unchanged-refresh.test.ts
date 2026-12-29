@@ -7,6 +7,7 @@ import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
+  Claim,
   Connection,
   Copy,
   IterableSource,
@@ -160,7 +161,12 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
         (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
-      trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
+      trigger: {
+        kind: 'commit',
+        tried: new Set(),
+        claim: new Claim({ dataset: dataset.name, held: [] }),
+        leavesForeignRow: () => {},
+      },
     });
   };
   // The rows of sql, each as a plain object.

@@ -1,6 +1,10 @@
-import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
+import {
+  type SqlServerQueryable,
+  SqlServerTableDoesNotExistError,
+} from '@zukhruf/sql/sqlserver';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -19,7 +23,7 @@ import {
 } from './sql-server-destination.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { identifiers } from './sql-server-identifiers.ts';
-import { recordedRelations } from './sql-server-lineage.ts';
+import { holdClaimAndLock, recordedRelations } from './sql-server-lineage.ts';
 import { marts, warehouse } from './sql-server-schemas.ts';
 import { recordSkipped } from './sql-server-skipped.ts';
 import { syncHistoryViews } from './sql-server-sync-history-schema.ts';
@@ -147,15 +151,18 @@ export class View extends DerivedDataset<SqlServerTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.qualifiedName,
       kind: 'view',
       by,
+      claim,
       clock,
     });
   }
@@ -187,11 +194,15 @@ export class View extends DerivedDataset<SqlServerTable> {
     await declaration.check(dataSource);
     for (const into of unreached)
       if (sameDatabase(into, this.into)) unreached.delete(into);
+    const { claim } = trigger;
+    const change = (work: (transaction: SqlServerQueryable) => Promise<void>) =>
+      dataSource.transaction(async (transaction) => {
+        await holdClaimAndLock(transaction, claim, this.qualifiedName, marts);
+        await work(transaction);
+      });
     await refreshView({
       publish: () =>
-        dataSource.transaction((transaction) =>
-          publishViews(transaction, [this.#view]),
-        ),
+        change((transaction) => publishViews(transaction, [this.#view])),
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
@@ -199,12 +210,14 @@ export class View extends DerivedDataset<SqlServerTable> {
           .flatMap(({ relations }) => relations)
           .map((relation) => identifiers.key(relation)),
       ]),
-      withdraw: () => withdrawView(dataSource, this.name),
+      withdraw: () =>
+        change((transaction) => withdrawView(transaction, this.name)),
       status: new SqlServerDerivedStatus(
         dataSource,
         this.qualifiedName,
         'view',
         clock,
+        claim,
       ),
       signal,
     });

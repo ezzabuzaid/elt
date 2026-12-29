@@ -1,4 +1,4 @@
-import type { PipelineClock } from '@eltjs/elt';
+import type { Claim, PipelineClock } from '@eltjs/elt';
 
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import {
@@ -17,17 +17,23 @@ export async function recordSkipped(
     dataset,
     kind,
     by,
+    claim,
     clock,
   }: {
     readonly dataset: string;
     readonly kind: 'view' | 'computed';
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   },
 ): Promise<void> {
   await using dataSource = connectDestination(into);
   await warehouse.check(dataSource);
-  await new SqlServerDerivedStatus(dataSource, dataset, kind, clock).skipped(
-    by,
-  );
+  await new SqlServerDerivedStatus(
+    dataSource,
+    dataset,
+    kind,
+    clock,
+    claim,
+  ).skipped(by);
 }

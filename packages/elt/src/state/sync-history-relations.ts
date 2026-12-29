@@ -160,6 +160,6 @@ export const derivedLineageRelation = {
     reads:
       'Names of the relations that the dataset reads itself: a derived dataset by its name in this relation, and any other name is a table or view that a copy or the host made. NULL while that is not known: a refresh runs or failed since the dataset changed, or the store cannot tell. An empty list is a dataset that reads nothing.',
     fingerprint:
-      'SHA-256 of the definition of the dataset, its SQL or its rule with what the rule reads, and of each name in reads with its own fingerprint, so it covers all that is below. NULL while something below is not known.',
+      'SHA-256 of the definition of the dataset, its SQL or its rule with what the rule reads, and of each name in reads with its own fingerprint, so it covers all that is below. NULL while something below is not known, or while the dataset keeps a row that another definition may have made.',
   },
 } as const satisfies ReaderRelation;

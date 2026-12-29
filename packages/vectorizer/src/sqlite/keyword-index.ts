@@ -5,6 +5,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   type ConnectionCopy,
   DerivedDataset,
   type FailureType,
@@ -17,6 +18,7 @@ import {
   SQLiteDerivedStatus,
   type SQLiteDestination,
   type SQLiteTable,
+  holdClaim,
   recordSkipped,
   sameFile,
 } from '@eltjs/elt-sqlite';
@@ -142,15 +144,18 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
 
   override async skip({
     by,
+    claim,
     clock,
   }: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   }): Promise<void> {
     await recordSkipped(this.into, {
       dataset: this.name,
       kind: 'computed',
       by,
+      claim,
       clock,
     });
   }
@@ -178,6 +183,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       this.name,
       'computed',
       clock,
+      trigger.claim,
     );
     const table = quoteIdentifier(this.name);
     const index = quoteIdentifier(this.index);
@@ -189,6 +195,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
           counts = transaction(
             database,
             () => {
+              holdClaim(database, trigger.claim);
               this.#make(database);
               // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
               // a WHERE.

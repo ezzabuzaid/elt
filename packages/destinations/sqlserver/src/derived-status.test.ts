@@ -7,6 +7,7 @@ import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
+  Claim,
   Connection,
   Copy,
   IterableSource,
@@ -292,6 +293,7 @@ test(
       'marts.kept',
       'computed',
       globalThis,
+      new Claim({ dataset: 'kept', held: [] }),
     ).skipped('broken');
 
     assert.ok(stale instanceof SchemaDriftError, String(stale));

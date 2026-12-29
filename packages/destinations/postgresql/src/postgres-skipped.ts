@@ -1,4 +1,4 @@
-import type { PipelineClock } from '@eltjs/elt';
+import type { Claim, PipelineClock } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
@@ -16,12 +16,14 @@ export async function recordSkipped(
     dataset,
     kind,
     by,
+    claim,
     clock,
     signal,
   }: {
     readonly dataset: string;
     readonly kind: 'view' | 'computed';
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal: AbortSignal | undefined;
   },
@@ -33,5 +35,6 @@ export async function recordSkipped(
     dataset,
     kind,
     clock,
+    claim,
   ).skipped(by);
 }

@@ -3,6 +3,7 @@ import { SqlServerDatabase as CheckpointDatabase } from '@zukhruf/database/sqlse
 import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 
 import {
+  type Claim,
   type CopyConfiguration,
   Destination,
   type Destinations,
@@ -247,11 +248,15 @@ export function sameDatabase(
 // index does not export it, so another package gets a data source only.
 export function openDatasetLoad(
   destination: SqlServerDestination,
-  { dataset, clock }: { dataset: string; clock: PipelineClock },
+  {
+    dataset,
+    claim,
+    clock,
+  }: { dataset: string; claim: Claim; clock: PipelineClock },
 ): Promise<SqlServerLoad> {
   return openSqlServerLoad(
     bridge.database(destination),
-    { dataset },
+    { dataset, claim },
     { clock, retention: destination.retention },
   );
 }

@@ -135,6 +135,21 @@ class Wire implements AsyncDisposable {
     );
   }
 
+  // The texts of all that each connection ran, by the flight that sent them.
+  flights(): string[][][] {
+    return this.#connections.map((sent) =>
+      Map.groupBy(
+        sent.flatMap((message) =>
+          message.type === 'B' || message.type === 'Q' ? [message] : [],
+        ),
+        ({ flight }) => flight,
+      )
+        .values()
+        .map((messages) => messages.map(({ text }) => text))
+        .toArray(),
+    );
+  }
+
   async [Symbol.asyncDispose](): Promise<void> {
     await this.#serving[Symbol.asyncDispose]();
   }
@@ -518,6 +533,76 @@ test('a refresh whose group commit writes 40 computed rows runs as many statemen
   );
 
   assert.deepEqual({ forty }, { forty: one });
+});
+
+test('a refresh of a computed dataset in which nothing changed asks for its claim where it opens its load and where it writes its status, and waits for neither alone', async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  const source = new IterableSource({
+    identity: 'rows',
+    streams: {
+      rows: {
+        description: 'The rows of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A row.',
+          properties: { id: { type: 'string', description: 'Row id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => [{ id: 'a' }],
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url: wire.url });
+  const target = destination.table('rows');
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({
+        name: 'rows',
+        source,
+        destination,
+        steps: [new Copy(source.streams.rows, target)],
+      }),
+    ],
+    derived: [
+      new ComputedDataset({
+        into: destination,
+        name: 'lengths',
+        description: 'The length of each row.',
+        from: [target],
+        compute: new Lengths(),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  await pipeline.run();
+  const before = wire.flights().length;
+
+  await pipeline.run();
+
+  const refreshes = wire
+    .flights()
+    .slice(before)
+    .filter((flights) =>
+      flights.flat().some((text) => /_elt_loads.*dataset/.test(text)),
+    );
+  // The relation that each statement reads or writes first, of each flight that
+  // asks for the claim.
+  const asking = refreshes.map((flights) =>
+    flights
+      .filter((texts) => texts.some((text) => text.includes('FOR SHARE')))
+      .map((texts) =>
+        texts.map((text) => /(?:FROM|INTO) (\S+)/.exec(text)?.[1]),
+      ),
+  );
+  const asked = [
+    ['"_warehouse"."derived_lineage"', '_warehouse."_elt_epoch"'],
+    ['_warehouse.derived_status'],
+  ];
+  assert.deepEqual(asking, [asked, asked]);
 });
 
 // A rule over the ref of each row, which reads no other column.

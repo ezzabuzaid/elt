@@ -297,15 +297,23 @@ One derived dataset of a composite dataset. It has its own name, its own relatio
 _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row of a table rule)
 
 **Lineage**:
-What a derived dataset was made from when its last refresh ended: the names of the relations that it reads itself, and a fingerprint of its definition and of all that is below it. The pipeline records it. It is not known while a refresh of a changed dataset has not ended, and when the store cannot tell. The fingerprint alone is not known while the dataset keeps a row that another definition may have made.
+What a derived dataset was made from when its last refresh ended: the names of the relations that it reads itself, and a fingerprint of its definition and of all that is below it. The pipeline records it. It is not known while a refresh of a changed dataset has not ended, and when the store cannot tell. The fingerprint alone is not known while the dataset keeps a row that another definition may have made. The lineage also keeps which definition last took the dataset to make it, and the id of its claim, which readers do not see.
 _Avoid_: Status (the status tells how the last refresh ended), dependency list
+
+**Claim**:
+The right of a run to write one derived dataset, from its first refresh of the dataset until the run ends or another definition takes the dataset, or one below it that the run claimed too. Each transaction that writes the dataset checks it first. A refresh gets it as `trigger.claim`, of the class `Claim`. The claim of a partition of a checkpoint stream is another one: see Fenced.
+_Avoid_: Lock (nothing is held between two transactions), lease (a claim has no time limit)
+
+**Taken dataset**:
+A derived dataset that a later run with another definition claimed after this run did. The later run wins: this one writes no more to it and does not take it back, and fails the dataset with a `TakenError`, which no derived status tells. Runs of one definition take nothing from each other.
+_Avoid_: Lost, locked, conflict, fenced (a copy is fenced)
 
 **Refresh**:
 The pipeline brings one derived dataset in step with the commits, after the derived datasets that it reads. Each commit of a copy asks for one, so a refresh can run while a copy loads, and it reads only what committed. A refresh makes again only what changed. A clear also asks for one, which makes nothing: it only removes what the dataset made of the rows that went.
 _Avoid_: Rebuild, recompute, sync, update
 
 **Skip**:
-The pipeline does not refresh a derived dataset, because a dataset that it reads failed, directly or through other skipped ones. The dataset keeps its data, its derived status names the failed dataset, and it refreshes when that one recovers. It is no dataset failure.
+The pipeline does not refresh a derived dataset, because a dataset that it reads failed, directly or through other skipped ones. The dataset keeps its data, its derived status names the failed dataset, and it refreshes when that one recovers. When the failed dataset is a taken one, the derived status stays as it is. It is no dataset failure.
 _Avoid_: Wait (a dataset waits for a relation that is not there yet), fail, pass over (a refresh for a commit passes over a failed dataset)
 
 **Derived status**:
@@ -313,7 +321,7 @@ What the refreshes of one derived dataset left, which readers see in `derived_st
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:
-A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed. A clear rejects with the same errors, but skips no dataset and tries none again.
+A failure of a derived dataset itself, for example SQL that its store refuses. It fails only its dataset: the derived status shows `failed`, except of a taken dataset, the datasets that read it are skipped, the others still refresh, and the refresh after the next pass tries it again. A watch gives it as a `DatasetFailure` when the dataset starts to fail, and once more when the dataset is taken. A run rejects with it at its end, as itself: a `DerivedDatasetError`, or a `DerivedDatasetsError` when more than one dataset failed. A clear rejects with the same errors, but skips no dataset and tries none again.
 _Avoid_: Crash, error (a rule failure is also an error)
 
 **Escalated failure**:

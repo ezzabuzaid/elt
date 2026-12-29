@@ -560,12 +560,13 @@ A package can declare its own kind of derived dataset for a SQL Server database,
 
 - `connectDestination(destination)` gives a `SqlServerDataSource` of the database of the destination, with `XACT_ABORT ON`, as each writer of the destination uses. The caller disposes it (`await using`). The login stays private.
 - `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same login, part for part. Two logins of one database, such as those of two users, count as two databases. `View` and `ComputedDataset` use it to find the copies that make their relations, and it is `sameStore` of `knownReads`.
-- `new SqlServerDerivedStatus(session, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`. `dataset` is the relation with its schema, for example `marts.docs_passages`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`, outside a transaction of the session. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
-- `recordSkipped(into, { dataset, kind, by, clock })` writes the row of a dataset that the pipeline skipped, on a session of its own. It is all that the `skip` of a kind does.
+- `holdClaim(transaction, claim, dataset)` rejects with a `TakenError` once a run with another definition took the dataset. `claim` is the one of the `trigger` of `refresh`, and `dataset` is the relation with its schema, for example `marts.docs_passages`. Call it first in each transaction that changes a relation of the dataset: no other run can take the dataset until that transaction ends. A kind that holds a session lock for its whole refresh, as the passages of `@eltjs/vectorizer` do, calls it once, after it gets that lock.
+- `new SqlServerDerivedStatus(session, dataset, kind, clock, claim)` writes the row of the dataset in `_warehouse.derived_status`. `dataset` is the relation with its schema, for example `marts.docs_passages`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`, outside a transaction of the session. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
+- `recordSkipped(into, { dataset, kind, by, claim, clock })` writes the row of a dataset that the pipeline skipped, on a session of its own. It is all that the `skip` of a kind does.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](../../elt/README.md#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quote(name)` quotes a name for T-SQL: in brackets, with each `]` inside doubled.
 - `literal(text)` gives a Unicode string literal of T-SQL: in `N''`, with each `'` inside doubled, for text that a statement cannot take as a parameter, such as the text of a view or of `EXEC`.
-- `withdrawView(session, name)` removes the view `marts.<name>` and every view over it, deepest first, in a transaction of its own under the lock of `marts`, as a `View` does when its inputs are gone. Call it outside a transaction of the session. A kind that keeps a base table in `marts` calls it when a view stands at the name of its table, for example the `View` that a host declared before the passages of `@eltjs/vectorizer`: `DROP TABLE` of a view fails with error 3705.
+- `withdrawView(transaction, name)` removes the view `marts.<name>` and every view over it, deepest first, under the lock of `marts`, as a `View` does when its inputs are gone. Call it in a transaction. A kind that keeps a base table in `marts` calls it when a view stands at the name of its table, for example the `View` that a host declared before the passages of `@eltjs/vectorizer`: `DROP TABLE` of a view fails with error 3705.
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `[marts].[docs_passages]`.
 
 A relation that the kind makes for readers is in `marts`. The `into` of the kind is the `SqlServerDestination` of its database. Its `relations` name each relation that it makes there, with its schema and without brackets, for example `marts.docs_passages`. A `View` after it that reads one waits while it is missing.
@@ -799,11 +800,10 @@ class TableIndexes {
   reconcile(connection: SqlServerQueryable): Promise<void>;
 }
 
-// Removes the view marts.<name> and every view over it, deepest first, in a
-// transaction of its own under the lock of marts. connection is outside any
-// transaction.
+// Removes the view marts.<name> and every view over it, deepest first, inside
+// the transaction, under the lock of marts.
 function withdrawView(
-  connection: SqlServerQueryable,
+  transaction: SqlServerQueryable,
   name: string,
 ): Promise<void>;
 
@@ -849,12 +849,19 @@ function sameDatabase(
   destination: Destinations<SqlServerTable>[Engine], // a destination of a connection
   into: SqlServerDestination,
 ): boolean;
+// Rejects with TakenError once a run with another definition took the dataset.
+function holdClaim(
+  transaction: SqlServerQueryable,
+  claim: Claim, // of @eltjs/elt
+  dataset: string, // its relation, such as marts.lengths
+): Promise<void>;
 class SqlServerDerivedStatus extends DerivedStatus {
   constructor(
     queryable: SqlServerQueryable, // outside any transaction
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
+    claim: Claim,
   );
   settled(transaction: SqlServerQueryable, count: number): Promise<void>;
   // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?), skipped(by)
@@ -865,6 +872,7 @@ function recordSkipped(
     readonly dataset: string; // its view, such as marts.lengths
     readonly kind: 'view' | 'computed';
     readonly by: string; // the name of the dataset that failed
+    readonly claim: Claim;
     readonly clock: PipelineClock;
   },
 ): Promise<void>;

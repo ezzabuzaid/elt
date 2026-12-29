@@ -1473,7 +1473,7 @@ The contract:
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
 - A pass ends `succeeded`, `partial`, `failed` or, when the signal of its run stopped it, `cancelled`.
 - A history does not read a clock. `at` is the time of the event, which the pipeline reads from its clock: the start of a pass, its end, or the install. A history records `at`, not the time of its database, so the times of a pass and of a check come from one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
-- A subclass implements `failureType(error)`: the type of an error that the history threw. Only the history knows which errors of its store mean that a person must change the setup. The histories of elt give what their destination gives, and `config` also for a table or a column of the history that is not there. A watch stops at a `config` failure, and a `system` failure fails only the pass or the check that met it. See [When a watch stops](#when-a-watch-stops) and [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
+- A subclass implements `failureType(error)`: the type of an error that the history threw. Only the history knows which errors of its store mean that a person must change the setup. The histories of elt give what their destination gives, and `config` also for a table or a column of the history that is not there. A watch stops at a `config` failure, and a `system` failure fails only the pass or the check that met it. See [When a watch stops](#watch-for-changes) and [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - A subclass implements `recordChecks(connection, checks, { signal, clock })`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at, upstream }`, with what the source answers then. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
 - Readers see the history through the relations of `syncHistoryRelations`, which the history of each SQL destination publishes with these descriptions (elt-postgresql adds to three of them how it reads an attempt whose session ended): `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`. The history of the Parquet destination publishes the first four, with no descriptions. A pass that succeeded says nothing of the derived data: each view and computed dataset writes its own row of `derived_status` at each refresh, with its state, the time that its data is as of, and for a computed dataset how many inputs it has still to compute. See [ADR 0025](./docs/adr/0025-each-derived-dataset-tells-readers-how-current-it-is.md).
 - The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that each history stores. `checkedUpstream(check)` and `passUpstreams(outcomes, upstreams, startedAt)` make the `RecordedUpstream` rows: the time that the stream is current as of, which is null for a stream that did not load completely, and the answer. A history keeps the later of the stored time and the new one, and replaces the rest. `errorMessage` gives the message of a thrown value: its `message` when that is a string, also of a copy that a driver made of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
@@ -1854,7 +1854,7 @@ A rule gives one output row for each key. When the output of a dataset is not on
 | `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed                                                                                                                                                  |
 | `reads({ among, signal })`                             | the derived datasets of `among` that this one reads, and the name of each relation that it reads itself, as far as its store can tell now                                                                                                  |
 | `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat. For the trigger `clear` it only removes, and asks no model                                                                                                   |
-| `skip({ by, clock, signal })`                          | records in `derived_status` that the pipeline did not refresh the dataset, because the dataset `by` failed. It changes no data                                                                                                             |
+| `skip({ by, claim, clock, signal })`                   | records in `derived_status` that the pipeline did not refresh the dataset, because the dataset `by` failed. It changes no data                                                                                                             |
 | `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells                                                                                                                                                  |
 
 The pipeline calls `validate` at the start of each run and each watch, also when a source cannot describe its streams:
@@ -1879,13 +1879,14 @@ The arguments of `refresh`:
 - `clock` is the clock of the pipeline. It gives the time of each change that the refresh makes.
 - `earlier` holds the derived datasets that this refresh follows, in the order they refreshed in. Thus a dataset that reads one of their `relations` can tell an input that still waits from an input that the pipeline never makes.
 - `signal` is the signal of the run or the watch. A refresh that a stop ended is not a failure.
-- `trigger` is a `RefreshTrigger`, why the pipeline refreshes: `{ kind: 'commit', tried, leavesForeignRow }` after a commit of a copy, `{ kind: 'pass', tried, leavesForeignRow }` after the passes, or `{ kind: 'clear' }` after a clear. `tried` holds the keys that the commit refreshes of these passes tried. A commit refresh adds to it. A pass refresh tries again what failed, except these keys, which wait for the next pass. Thus a failing input is tried at most once for each pass. A kind with no keys does not read `tried`. A refresh calls `leavesForeignRow()` when it leaves a stored row that another definition of the dataset may have made, so the pipeline records no `fingerprint` of the dataset. For `clear`, the kind only removes what it made of the rows that went, also from its history. It makes nothing and calls no model. Thus a kind that calls a model or keeps old rows must test for `clear`. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
+- `trigger` is a `RefreshTrigger`, why the pipeline refreshes: `{ kind: 'commit', tried, claim, leavesForeignRow }` after a commit of a copy, `{ kind: 'pass', tried, claim, leavesForeignRow }` after the passes, or `{ kind: 'clear', claim }` after a clear. `tried` holds the keys that the commit refreshes of these passes tried. A commit refresh adds to it. A pass refresh tries again what failed, except these keys, which wait for the next pass. Thus a failing input is tried at most once for each pass. A kind with no keys does not read `tried`. A refresh calls `leavesForeignRow()` when it leaves a stored row that another definition of the dataset may have made, so the pipeline records no `fingerprint` of the dataset. `claim` is the `Claim` of this run: each transaction of the refresh that writes a row, a view, the status or the position of the dataset checks it first, and throws a `TakenError` once a run with another definition took the dataset. For `clear`, the kind only removes what it made of the rows that went, also from its history. It makes nothing and calls no model. Thus a kind that calls a model or keeps old rows must test for `clear`. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
 
-The pipeline calls `skip` in place of `refresh` when a dataset that this one [told](#when-the-pipeline-refreshes) that it reads failed or was skipped. `by` is the name of the failed dataset. The kind writes it with `skipped(by)` of its `DerivedStatus`, and each destination gives `recordSkipped`, which does that for a dataset of its store. The pipeline calls `skip` once for a cause, not at each refresh. When `skip` rejects, nothing fails: the process warning `ELT_UNRECORDED_REFRESH` says why, and the refresh after the next pass calls it again.
+The pipeline calls `skip` in place of `refresh` when a dataset that this one [told](#when-the-pipeline-refreshes) that it reads failed or was skipped. `by` is the name of the failed dataset, and `claim` is a `Claim` as in `trigger`. The kind writes it with `skipped(by)` of its `DerivedStatus`, and each destination gives `recordSkipped`, which does that for a dataset of its store. The pipeline calls `skip` once for a cause, not at each refresh. When `skip` rejects, nothing fails: the process warning `ELT_UNRECORDED_REFRESH` says why, and the refresh after the next pass calls it again.
 
 The rules of a kind:
 
-- When a relation that the kind reads is not there, the dataset waits and keeps what it made. If the kind reads it as no rows, it deletes its outputs, and the next refresh pays for each of them again. Only for the trigger `clear` does a computed dataset remove all its rows then, because nothing tells what they were made of ([ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md)).
+- Each transaction that changes a relation of the dataset checks `trigger.claim` first, with `holdClaim` of its destination, and the `DerivedStatus` gets the same claim. Without the check, an older version of the program writes over the rows of a newer one ([ADR 0067](./docs/adr/0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md)).
+- When a relation that the kind reads is not there, the dataset waits and keeps what it made, and the refresh calls `trigger.leavesForeignRow()`, because another definition may have made those rows. If the kind reads it as no rows, it deletes its outputs, and the next refresh pays for each of them again. Only for the trigger `clear` does a computed dataset remove all its rows then, because nothing tells what they were made of ([ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md)).
 - A refresh can run while a copy loads, so it reads only what committed.
 - An error that `refresh` throws is a [dataset failure](#when-a-derived-dataset-fails). The kind runs its refresh in `record(refresh, { signal })` of its `DerivedStatus`, which writes `failed` in the row of the dataset in `derived_status` when the refresh throws. Inside it, the kind writes `refreshing`, `current` or `waiting`. Each destination gives the parts that its own kinds use, such as the writer of that row: see [elt-sqlite](../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package), [elt-postgresql](../destinations/postgresql/README.md#write-a-kind-of-derived-dataset-in-another-package) and [elt-sqlserver](../destinations/sqlserver/README.md#write-a-kind-of-derived-dataset-in-another-package).
 - The pipeline takes a kind in `derived`, beside views, computed datasets and composite datasets. The type of each item of `derived` is `DeclaredDataset<Target>`: a `DerivedDataset` or a `CompositeDataset`.
@@ -1897,10 +1898,12 @@ The recipe [Write a kind of derived dataset whose output is not one row for each
 - **A rule failure** is the output of its input: the status `failed` and the reason. The load and the run continue, and the next refresh tries the input again. See [ADR 0004](./docs/adr/0004-a-rule-failure-stays-on-its-output.md).
 - **A refused value** is a rule failure too: when the store refuses a value of one output, which `refused(error)` of the destination's `PreparedOutputs` names (Postgres: SQLSTATE class 22 and 54000), the refresh writes the rows of that batch one at a time, and only the refused row is `failed`, with the store's error. A batch is one statement, so without this one bad value would fail every row of it, as a poison message stops a queue. Any other error of the store is a dataset failure.
 - **A dataset failure**, for example SQL that SQLite refuses or a rule that cannot give its fingerprint, fails only its dataset. The dataset records `failed` and the error in `derived_status`. When it cannot be recorded there, for example on a full disk, the run still rejects with the error of the dataset, and the process warning `ELT_UNRECORDED_REFRESH` says why the status is missing. The datasets that read the failed one, also through others, are [skipped](#when-the-pipeline-refreshes): they keep their data, and no failure is given for them. The other datasets still refresh, and the passes go on. No sync history records a dataset failure. See [ADR 0031](./docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
-  - A watch yields a `DatasetFailure`, `{ kind: 'refresh', dataset, error }`, when the dataset starts to fail. `dataset` is its name, and `error` is its own error, for example the error of the store. While the dataset keeps failing, the watch yields no more failures for it. After a refresh of it ends with no failure, a new failure is yielded again.
+  - A watch yields a `DatasetFailure`, `{ kind: 'refresh', dataset, error }`, when the dataset starts to fail. `dataset` is its name, and `error` is its own error, for example the error of the store. While the dataset keeps failing, the watch yields no more failures for it, except one when a later run took the dataset. After a refresh of it ends with no failure, a new failure is yielded again.
   - A run rejects after its last refresh when the last refresh of a dataset failed. When one dataset failed, the run rejects with its `DerivedDatasetError`: its `dataset` names the dataset, and its `cause` is the error of the store. When more than one failed, the run rejects with a `DerivedDatasetsError`, an `AggregateError` whose `errors` holds the `DerivedDatasetError` of each, in the order of the list. A dataset failure comes before a `PipelineError`: no sync history records it, so the run rejects with it also when copies failed. Its message then starts with the copies that failed, as a `PipelineError` names them, since one of them can be why: `The following copies did not load completely: notes: the store is not there. Derived dataset top failed: no such table: middle`. The sync history still records those copies.
   - A dataset that failed for a `transient` reason, by the type that its `failureType` gives, is tried again once its retry is due, on the delays of a watch's retries, also while no pass comes: in a run until 5 failures in a row, and in a watch for as long as it runs. A run settles only after its last retry. A dataset that failed for another reason waits for the refresh after the next pass. A composite asks the member that failed. When `failureType` itself throws, no more refreshes run, and the run or the watch rejects with that error. See [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md).
   - A refresh that the stop of a run or a watch ended is not a failure.
+- **A taken dataset** is one that a later run with another definition took, such as a new version of the program that started while the old one runs. The run whose first claim of the dataset is later wins. The older run writes nothing more to the dataset, not even its status, and does not refresh the datasets that read it. Its other datasets go on. It rejects as for each other dataset failure, and a watch gives the loss one time as a `DatasetFailure`, also when the dataset failed for another reason before, and does not take the dataset back. To find the `TakenError`, walk `cause` while it is a `DerivedDatasetError`, from the error of the run, from each of `errors` of a `DerivedDatasetsError`, or from the `error` of the `DatasetFailure`: for a member of a composite it is one level deeper. `derived_status` tells nothing of the loss, so a host that reads only the status does not see it. Two runs of one definition take nothing from each other. See [ADR 0067](./docs/adr/0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md).
+- **One store takes one version of a program at a time.** To change the version of your program, stop the old process before you start the new one, also when each applies its warehouse declaration at its start: the apply does not stop the other process.
 - **A copy that failed** keeps its last committed rows. The derived data of those rows stays as it was.
 
 ## When a failure escalates
@@ -1945,7 +1948,7 @@ Each SQL destination keeps its own `View` and `ComputedDataset`, and drives thre
 - For the trigger `clear`, `refreshComputed` calls only `rows` and `forget(inputs)` of the destination, and nothing of the rule but `read`. `inputs` has the hash of each input by its key. In one commit, `forget` removes each row, with its parts, that was not made of one of them, expires each position before that commit, and empties the history of the dataset. It gives how many rows of each status stay, or `null` when no refresh made the dataset yet. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
 - `refreshComputed` also takes `log`, the `ChangeLog` of the inputs, or `null` while an input keeps no log of its changes, such as a view. With a log, a refresh that read the inputs, ended `current` and left no row that another rule may have made commits a position `{ fingerprint, reads, inputs, outputs }` to the destination's checkpoint store, in the consumer group of the dataset's name, the stream of its declaration and the partition `'0'`. The next refresh ends `current` at once, with no counts, while the fingerprint, the `reads` of the rule, the identity of each relation of the dataset, and the identity and epoch of each input are the same, no mark is before its `min_valid`, no input committed or replaced a row after its mark, no refresh of the dataset, of any program, committed after the mark of the outputs, and it is no refresh after the passes with a failed row. The destination gives only the facts of its storage, as a `ChangeLog<Input>`: `store`, `inputs()`, `outputs()`, `changedSince(inputs, outputsMark)`, `whileOpen(closed)` and `failed()`. Each `InputLog` of `inputs()` gives its own `mark()`, taken before the reads, and `changedSince` takes an `InputMark` for each input, the input with the mark that the position kept for it, and `outputsMark`, the mark of the outputs in the position. `whileOpen` gives what the commit of the position runs in its transaction: it throws `closed` when a later refresh closed the load of this one. See [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md).
 - `refreshView({ publish, missing, awaited, withdraw, status, signal })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
-- `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, the counts and the fingerprint of the rule, which is null when no rule makes the rows, `failed`, and `skipped` with the name of the failed dataset. After a clear, `cleared(counts)` gives `current` with the inputs that have no row yet as `pending`. `record(refresh, { signal })` runs a refresh and is the one place that writes `failed`: it rejects with the error of the refresh also when the status cannot be written, and it records nothing for a stop or an [escalated failure](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md). A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
+- `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, the counts and the fingerprint of the rule, which is null when no rule makes the rows, `failed`, and `skipped` with the name of the failed dataset. After a clear, `cleared(counts)` gives `current` with the inputs that have no row yet as `pending`. `record(refresh, { signal })` runs a refresh and is the one place that writes `failed`: it rejects with the error of the refresh also when the status cannot be written, and it records nothing for a stop, an [escalated failure](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md) or a `TakenError`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
 - `DatasetIndex<Ordinary, Build>` is the type of an index that a computed dataset declares on one of its tables, which its destination makes at each refresh and drops when the declaration no longer has it: `{ type: Ordinary, columns }`, an ordinary index over key columns, or `{ type: 'vector', column, metric } & Build`, the index of the approximate search of one vector column. `metric` is a `VectorMetric`: `cosine`, `euclidean` or `dot`. Each destination gives the name of its ordinary index and the options of the build of its vector index: elt-sqlserver's computed dataset takes `SqlServerIndex`, ordinary indexes only, while a vector index with `diskAnn()` as its build (`SqlServerTableIndex = DatasetIndex<'nonclustered', { build: DiskAnn }>`) is kept on a base table in `marts` by its owner through `TableIndexes` ([elt-sqlserver ADR 0019](../destinations/sqlserver/docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)), and elt-postgresql takes `DatasetIndex<'btree', { build: Hnsw }>`. Each destination refuses, names and reconciles its indexes itself ([elt-sqlserver ADR 0013](../destinations/sqlserver/docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md), [elt-postgresql ADR 0011](../destinations/postgresql/docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md)).
 - `partsView({ dataset, description, rule })` gives the view that readers query the parts of a table rule through: its name `<dataset>_parts`, its description, and each column in table order with its description: the key, `seq`, the content columns and the place columns.
@@ -1984,6 +1987,7 @@ The names are those of `derived_status`, so on Postgres and SQL Server they have
 | `WatchError`, an `AggregateError`           | `watch()` rejects with it when each connection stopped, or the signal aborted, and connections stopped. Each error has the error that stopped its connection as its `cause`. See [Watch for changes](#watch-for-changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `DerivedDatasetError`                       | `run()` rejects with it when the last refresh of one derived dataset failed, also when copies failed. `clear()` rejects with it when one derived dataset could not remove what it made of the rows that went. `dataset` names the dataset, and `cause` is its own error, such as the error of the store. When copies failed too, the message starts with them, as the message of a `PipelineError` does. When the datasets read each other, as far as elt can tell, `circle` holds their names and the message ends with them: `Derived dataset a failed: no such table: b. The datasets read each other in a circle: a -> b -> a`. A watch does not reject: it yields a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails). |
 | `EscalatedFailure`                          | `run()` and `watch()` reject with it as itself when a side, such as a document parser, escalated a failure. `cause` is the error of the side. No row, dataset or copy records it as failed. See [When a failure escalates](#when-a-failure-escalates).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `TakenError`                                | The `cause` of a `DerivedDatasetError`, of a composite the `cause` of that of the member: a later run with another definition took the dataset, or one that it reads or can read, so this run writes no more to it. The run whose first refresh of the dataset came later wins. No status records it, the datasets above it are not refreshed and keep their status, and it is not tried again before the next pass, except while this run could not tell its own definition. To take the dataset back, start this version again.                                                                                                                                                                                                                             |
 | `DerivedDatasetsError`, an `AggregateError` | `run()` rejects with it when the last refresh of more than one derived dataset failed, also when copies failed. `clear()` rejects with it when more than one could not remove its rows. `errors` holds the `DerivedDatasetError` of each, in the order of the list. When copies failed too, the message starts with them, as for one dataset.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `StoredFileMissingError`                    | `open(ref)` or `head(ref, length)` of a file storage, for a ref that the storage does not hold. `DocumentText` makes it a rule failure of its row, unless the row has a text that the same parser made. The message is the storage's, for example that you must reload the copy that stored the file. See [Files in the database](#files-in-the-database).                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SuppressedError`                           | `run()` or `watch()` rejects with it when the sync history cannot record a failure. Its `error` is the error of the history, and its `suppressed` is the failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -2803,6 +2807,7 @@ abstract class DerivedDataset<Target extends DestinationTarget> {
   }): Promise<void>;
   abstract skip(options: {
     readonly by: string;
+    readonly claim: Claim;
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void>;
@@ -2852,9 +2857,13 @@ type DerivedDestination<Target> = Destinations<Target>[Engine] & {
 type DerivedLineage =
   | { readonly reads: readonly string[]; readonly fingerprint: string | null }
   | { readonly reads: null; readonly fingerprint: null };
+// Which definition last took a dataset to make it, by its SHA-256, and the id of that claim.
+type Taken = { readonly definition: string | null; readonly claim: string };
 type RecordedLineage = DerivedLineage & {
   readonly dataset: string;
   readonly relations: readonly string[];
+  // null while no refresh took the dataset since the store has the columns of it.
+  readonly taken: Taken | null;
 };
 // One that only derived_status knows has no lineage, and relations is null while
 // the store cannot tell what it makes.
@@ -2865,6 +2874,7 @@ type LineageRow =
       readonly relations: readonly string[] | null;
       readonly reads: null;
       readonly fingerprint: null;
+      readonly taken: null;
     };
 // The derived_lineage of one store, which a destination package implements.
 abstract class LineageStore {
@@ -2883,7 +2893,7 @@ interface OpenLineage extends AsyncDisposable {
   ): Promise<void>;
 }
 function lineageRow(
-  // With dataset, kind, relations, reads and fingerprint.
+  // With dataset, kind, relations, reads, fingerprint, definition and claim.
   row: Readonly<Record<string, unknown>>,
   options: {
     readonly raw: (relation: string) => string;
@@ -2898,7 +2908,7 @@ function computedDefinition<Input>(options: {
     | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
 }): Promise<string>;
 function storedLineage(reads: unknown, fingerprint: unknown): DerivedLineage;
-type RefreshTrigger =
+type RefreshTrigger = { readonly claim: Claim } & (
   | {
       readonly kind: 'commit';
       readonly tried: Set<string>;
@@ -2909,7 +2919,23 @@ type RefreshTrigger =
       readonly tried: ReadonlySet<string>;
       readonly leavesForeignRow: () => void;
     }
-  | { readonly kind: 'clear' };
+  | { readonly kind: 'clear' }
+);
+// The right of a run to write a dataset. check gets the definition column of derived_lineage for
+// each of datasets that has a row, read in the transaction of the write, and throws TakenError once
+// another definition took one of them.
+class Claim {
+  constructor(options: {
+    readonly dataset: string;
+    readonly held: readonly {
+      readonly name: string;
+      readonly dataset: string;
+      readonly definitions: readonly string[];
+    }[];
+  });
+  get datasets(): readonly string[];
+  check(definitions: ReadonlyMap<string, string | null>): void;
+}
 type DatasetFailure = {
   readonly kind: 'refresh';
   readonly dataset: string;
@@ -2928,6 +2954,14 @@ class DerivedDatasetError extends Error {
 }
 class DerivedDatasetsError extends AggregateError {
   readonly errors: DerivedDatasetError[];
+}
+// A later run with another definition took the dataset, or one that it reads or can read. Walk cause while it is a
+// DerivedDatasetError, from the error of a run or of the DatasetFailure of a watch. dataset is the one
+// that was taken. type is 'transient' while this run could not tell its own definition: the pipeline
+// then tries the dataset again.
+class TakenError extends Error {
+  readonly dataset: string;
+  readonly type: 'config' | 'transient';
 }
 class EscalatedFailure extends Error {
   readonly cause: unknown;
@@ -3294,6 +3328,7 @@ One use case each, with a full program that you can run:
 - [ADR 0064](./docs/adr/0064-a-host-drops-what-a-connection-loaded-with-copies-that-it-declares-no-longer.md): a host drops what a connection loaded with copies that it declares no longer (withdrawn).
 - [ADR 0065](./docs/adr/0065-the-pipeline-records-what-each-derived-dataset-is-made-from.md): the pipeline records what each derived dataset is made from.
 - [ADR 0066](./docs/adr/0066-the-pipeline-starts-the-span-of-each-pass-through-the-opentelemetry-api.md): the pipeline starts the span of each pass through the OpenTelemetry API (withdrawn).
+- [ADR 0067](./docs/adr/0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md): the newest definition takes a derived dataset, and an older run writes nothing more to it.
 
 ## Development
 
@@ -3318,6 +3353,7 @@ src/core/
   source.ts             Source: read, partitionsOf, coverage, upstream, changeSignals, failureType
   upstream.ts           Upstream: live, periodic or stopped, and UpstreamWriter, the app that stopped
   catalog.ts            Catalog: the streams of a source
+  claim.ts              Claim: the right of a run to write a derived dataset, until another definition takes it
   clock.ts              PipelineClock
   change-signal.ts      ChangeSignal: a gauge, the streams that it tells about, and its interval and timeout; Gauge, TargetGauge and Check of @zukhruf/async
   signal-watch.ts       the checks of the change signals of a connection in a watch
@@ -3388,6 +3424,7 @@ src/core/
   computed-definition.ts  what decides the rows of a computed dataset beside its inputs
   derived-lineage.ts    LineageStore, and the fingerprint of a dataset
   lineage-recorder.ts   records what each dataset is made from, around its refresh
+  taken-error.ts        TakenError: a later run with another definition took the dataset
   rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
   row-rule.ts           RowRule: a rule of one row and a plain function
   table-rule.ts         TableRule, UniformTableRule, TableRuleResult

@@ -6,6 +6,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
+  type Claim,
   type NumberedStore,
   type Numbering,
   type PipelineClock,
@@ -14,6 +15,7 @@ import {
 
 import { busyTimeout } from './busy-timeout.ts';
 import { expireHistory } from './sqlite-history.ts';
+import { holdClaim } from './sqlite-lineage.ts';
 import {
   commits,
   epochs,
@@ -25,7 +27,8 @@ import {
 // What writes a load: a connection's pass, or a refresh of a derived dataset.
 // Each runs one at a time, and a name of one never names the other.
 export type LoadOwner =
-  { readonly connector: string } | { readonly dataset: string };
+  | { readonly connector: string }
+  | { readonly dataset: string; readonly claim: Claim };
 
 // One load's connection to its file, and its record there: open from the
 // start of the load until it is disposed, with a number for each commit.
@@ -68,6 +71,8 @@ export class SQLiteLoad implements Disposable {
       const id = transaction(
         database,
         () => {
+          // Before it closes the load of the run that took the dataset.
+          if ('claim' in owner) holdClaim(database, owner.claim);
           const id = begin(database, owner, loadedAt);
           const [column, name] = owned(owner);
           database

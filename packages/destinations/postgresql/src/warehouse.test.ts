@@ -7,7 +7,7 @@ import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
-import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
+import { Claim, Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 
 import {
   PostgresDerivedStatus,
@@ -186,6 +186,7 @@ test('a warehouse with no skipped datasets is stale until the host applies the d
     'marts.kept',
     'computed',
     globalThis,
+    new Claim({ dataset: 'kept', held: [] }),
   ).skipped('broken');
 
   assert.ok(stale instanceof SchemaDriftError, String(stale));

@@ -1,7 +1,14 @@
 import type { CheckpointStore, Write } from '@zukhruf/checkpoint';
 
-import type { ChangeLog, InputLog, InputMark, OutputLog } from '@eltjs/elt';
+import type {
+  ChangeLog,
+  Claim,
+  InputLog,
+  InputMark,
+  OutputLog,
+} from '@eltjs/elt';
 
+import { holdClaimBy } from './postgres-claim.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { numberingNow, settledIn } from './postgres-numbering.ts';
 import { relations } from './postgres-relations.ts';
@@ -24,6 +31,7 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
   readonly declaration: string;
   readonly store: CheckpointStore<'postgres'>;
   readonly #load: PostgresLoad;
+  readonly #claim: Claim;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -35,6 +43,7 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
     declaration,
     store,
     load,
+    claim,
     tables,
     outputs,
     output,
@@ -43,6 +52,7 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
     readonly declaration: string;
     readonly store: CheckpointStore<'postgres'>;
     readonly load: PostgresLoad;
+    readonly claim: Claim;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -51,6 +61,7 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
     this.declaration = declaration;
     this.store = store;
     this.#load = load;
+    this.#claim = claim;
     this.#tables = tables;
     this.#outputs = outputs;
     this.#output = output;
@@ -109,7 +120,11 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
 
   whileOpen(closed: Error): Write<'postgres'> {
     return async ({ queryable }) => {
-      if (!(await this.#load.isOpen(queryable))) throw closed;
+      const [, open] = await Promise.all([
+        holdClaimBy((text) => queryable.query(text, []), this.#claim),
+        this.#load.isOpen(queryable),
+      ]);
+      if (!open) throw closed;
     };
   }
 

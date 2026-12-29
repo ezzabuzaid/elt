@@ -184,7 +184,9 @@ export const syncHistory = new SqliteDeclaration(
     "dataset" TEXT PRIMARY KEY COLLATE NOCASE,
     "relations" TEXT NOT NULL CHECK (json_type("relations") = 'array'),
     "reads" TEXT CHECK (json_type("reads") = 'array'), "fingerprint" TEXT,
-    CHECK ("reads" IS NOT NULL OR "fingerprint" IS NULL)
+    "definition" TEXT, "claim" TEXT,
+    CHECK ("reads" IS NOT NULL OR "fingerprint" IS NULL),
+    CHECK ("claim" IS NOT NULL OR "definition" IS NULL)
   ) STRICT`,
     ...syncHistoryViews.map(viewDefinition),
   ],
