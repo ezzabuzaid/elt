@@ -114,14 +114,16 @@ export class DerivedRefreshes<
   // member.
   readonly #broken = new Map<DerivedDataset<Target>, unknown>();
   // Each dataset, of a composite the member, whose loss to another definition
-  // #started got, and that did not succeed since.
-  readonly #lost = new Set<DerivedDataset<Target>>();
+  // #started got, and that did not succeed since: the error of its declared
+  // dataset for that loss.
+  readonly #lost = new Map<DerivedDataset<Target>, DerivedDatasetError>();
   // Each dataset that the last refresh skipped: by, the failed dataset that is
   // the cause, also through other skipped ones, as dbt names it;
   // kind, 'pass' once a refresh of that kind skipped it, so the refresh that
   // follows the recovery does what it missed; recorded, whether its derived
   // status tells so. It is no failure: a commit refresh does not pass over it,
-  // no run rejects with it and no watch gives it.
+  // no run rejects with it, only with a loss from before it, and no watch gives
+  // it.
   readonly #skipped = new Map<
     DerivedDataset<Target>,
     {
@@ -172,11 +174,17 @@ export class DerivedRefreshes<
     this.#escalate = escalate;
   }
 
-  // The datasets whose last refresh failed, in declared order.
+  // The error of each declared dataset that a run rejects with, in declared
+  // order. A loss stays the answer after a later failure or skip, as a fenced
+  // producer of Kafka stays fenced: a host that does not learn of it starts
+  // again and takes the dataset back.
   get failing(): readonly DerivedDatasetError[] {
-    return this.#graph.datasets.flatMap(
-      (dataset) => this.#failing.get(dataset)?.error ?? [],
-    );
+    return this.#graph.datasets.flatMap((dataset) => {
+      const [lost] = declaredMembers(dataset).flatMap(
+        (member) => this.#lost.get(member) ?? [],
+      );
+      return lost ?? this.#failing.get(dataset)?.error ?? [];
+    });
   }
 
   // A request ends the wait for a retry: the refresh it starts tries each
@@ -417,12 +425,17 @@ export class DerivedRefreshes<
       member === dataset
         ? failure.error
         : new DerivedDatasetError(member.name, failure.error, undefined);
+    const declared = new DerivedDatasetError(
+      dataset.name,
+      error,
+      failure.circle,
+    );
     const before = this.#failures.get(dataset);
     const loses =
       failure.error instanceof TakenError &&
       type === 'config' &&
       !this.#lost.has(member);
-    if (loses) this.#lost.add(member);
+    if (loses) this.#lost.set(member, declared);
     if (before === undefined || loses) {
       this.#started.push({ kind: 'refresh', dataset: dataset.name, error });
       this.#failed.broadcast();
@@ -431,10 +444,7 @@ export class DerivedRefreshes<
     // The members after it wait for it now, also one that failed before.
     for (const other of declaredMembers(dataset)) this.#broken.delete(other);
     this.#broken.set(member, failure.error);
-    this.#failing.set(dataset, {
-      error: new DerivedDatasetError(dataset.name, error, failure.circle),
-      kind: as,
-    });
+    this.#failing.set(dataset, { error: declared, kind: as });
     // A failure that is not transient, or the last failure the limit allows,
     // ends the run of retries.
     const inARow = (before ?? 0) + 1;

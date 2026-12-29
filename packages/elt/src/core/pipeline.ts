@@ -393,9 +393,10 @@ export class Pipeline<Target extends DestinationTarget> {
   // rejects the run with the signal's reason (ADR 0044). A dataset failure
   // fails only its dataset: it stops no pass and no other dataset, and the
   // refresh after the passes tries it again (ADR 0031). Then a dataset whose
-  // last refresh failed rejects the run as itself, since no sync history
-  // recorded it: its DerivedDatasetError, or a DerivedDatasetsError when more
-  // than one failed. Its message starts with the copies that failed. Else a
+  // last refresh failed, or that a later run took and no refresh made since
+  // (ADR 0067), rejects the run as itself, since no sync history recorded it:
+  // its DerivedDatasetError, or a DerivedDatasetsError when more than one
+  // failed. Its message starts with the copies that failed. Else a
   // copy that did not load completely rejects it with a PipelineError. An
   // escalated failure ends each wait for a retry or for a permit and rejects
   // the run as itself once every pass ended, and no refresh runs after it

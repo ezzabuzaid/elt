@@ -4,6 +4,8 @@ Status: Accepted 2026-12-26 (backlog #9248, step 3; closes #9750).
 
 Decision-makers: Ezz approved the behavior on 2026-12-26.
 
+Updated 2026-12-29 ([ADR 0067](./0067-the-newest-definition-takes-a-derived-dataset-and-an-older-run-writes-nothing-more-to-it.md), backlog #11929 and #11947): when the failed dataset was taken by a later run, the skip is not recorded in `derived_status`. And a run that lost a dataset before it was skipped rejects with that loss beside the failed dataset.
+
 When a derived dataset failed, the datasets that read it still refreshed ([ADR 0031](./0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md)). They read what the failed one made last, and their status said `current`, with a new `as_of`. A reader could not see that the data was old, and a vectorizer called its model for old rows (#9750). Since [ADR 0060](./0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md), the pipeline knows which dataset reads which.
 
 ## Decision

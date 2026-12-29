@@ -20,6 +20,7 @@ import {
   type DeclaredDataset,
   DerivedDataset,
   DerivedDatasetError,
+  DerivedDatasetsError,
   IterableSource,
   type LoadedRow,
   Pipeline,
@@ -2377,6 +2378,126 @@ test('a run that lost a dataset to a later run fails that one alone and makes th
   );
 
   assert.equal(traced(path, 'heard').complete, true);
+});
+
+// Calls during in each call that makes its rows, and not when it tells its
+// definition.
+class Interrupted extends Versioned {
+  readonly #during: () => Promise<void>;
+  constructor(version: string, during: () => Promise<void>) {
+    super(version);
+    this.#during = during;
+  }
+  override async compute(inputs: readonly string[]) {
+    await this.#during();
+    return super.compute(inputs);
+  }
+}
+
+void test.each(
+  [
+    ['a dataset', false],
+    ['a member of a composite', true],
+  ] as const,
+  ([what, composite]) =>
+    test(`a run that lost ${what} to a later run rejects with that loss when the last refresh of it fails for another reason`, async () => {
+      await using scratch = await new TemporaryFiles().directory('elt-taken-');
+      const { path, table, computed, run } = notes(scratch.path);
+      let locked = false;
+      let refused = false;
+      const into = watched(path, async () => {
+        if (!locked) return;
+        refused = true;
+        throw new Error('the lineage is locked');
+      });
+      const said = computed(
+        'said',
+        table,
+        new Interrupted('said-1', async () => {
+          await run([computed('said', table, new Versioned('said-2'))]);
+        }),
+        into,
+      );
+      class Together extends CompositeDataset<SQLiteTable> {
+        override readonly name = 'together';
+        override readonly members = [said] as const;
+      }
+      const declared = composite ? new Together() : said;
+      // Its turn comes last, so it ends the first refresh of said.
+      const last = new Interrupted('last-1', async () => {
+        locked = true;
+      });
+
+      await assert.rejects(
+        run([declared, computed('last', table, last)]),
+        (error) => {
+          assert.ok(error instanceof DerivedDatasetError, String(error));
+          assert.equal(error.dataset, declared.name);
+          let { cause } = error;
+          while (cause instanceof DerivedDatasetError) cause = cause.cause;
+          assert.ok(cause instanceof TakenError, String(cause));
+          assert.equal(cause.dataset, 'said');
+          return true;
+        },
+      );
+      assert.equal(refused, true);
+    }),
+);
+
+test('a run that lost a dataset to a later run rejects with that loss and with the failure of the dataset below, when that one fails in the last refresh and skips it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  let locked = false;
+  const into = watched(path, async () => {
+    if (locked) throw new Error('the lineage is locked');
+  });
+  const sql = 'SELECT id FROM notes';
+  const later = view('below', sql);
+  const below = view('below', sql, into);
+  const said = new Interrupted('said-1', async () => {
+    await run([later, computed('said', later, new Versioned('said-2'))]);
+  });
+  // Its turn comes last, so it ends the first refresh of the others.
+  const last = new Interrupted('last-1', async () => {
+    locked = true;
+  });
+
+  await assert.rejects(
+    run([below, computed('said', below, said), computed('last', table, last)]),
+    (error) => {
+      assert.ok(error instanceof DerivedDatasetsError, String(error));
+      const [failed, lost, ...rest] = error.errors;
+      assert.equal(failed?.dataset, 'below');
+      assert.match(String(failed.cause), /the lineage is locked/);
+      assert.equal(lost?.dataset, 'said');
+      assert.ok(lost.cause instanceof TakenError, String(lost.cause));
+      assert.deepEqual(rest, []);
+      return true;
+    },
+  );
+});
+
+test('a run that lost a dataset to a later run succeeds when its last refresh finds the dataset of its own definition again', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-taken-');
+  const { path, table, computed, run } = notes(scratch.path);
+  const saying = (version: string) =>
+    computed('said', table, new Versioned(version));
+  let between: string[] = [];
+  const said = new Interrupted('said-1', async () => {
+    await run([saying('said-2')]);
+  });
+  // Its turn comes last, so it ends the first refresh of said.
+  const last = new Interrupted('last-1', async () => {
+    between = storedRows(path, 'SELECT loud FROM said ORDER BY id').map(
+      ({ loud }) => String(loud),
+    );
+    await run([saying('said-1')]);
+  });
+
+  await run([computed('said', table, said), computed('last', table, last)]);
+
+  assert.deepEqual(between, ['said-2 a', 'said-2 b']);
+  assert.equal(traced(path, 'said').complete, true);
 });
 
 test('the claim of a dataset that makes no relation holds what its run took in the store, and that of a clear holds nothing', async () => {
