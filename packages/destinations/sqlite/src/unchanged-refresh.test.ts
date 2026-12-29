@@ -160,7 +160,7 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
         (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
-      trigger: { kind: 'commit', tried: new Set() },
+      trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
     });
   };
   // The rows of sql, each as a plain object.

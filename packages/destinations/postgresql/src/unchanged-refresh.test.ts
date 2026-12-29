@@ -174,7 +174,7 @@ function refsImport(url: string) {
         (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
-      trigger: { kind: 'commit', tried: new Set() },
+      trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
     });
   };
   return { host, rule, pipeline, viewed, refresh };

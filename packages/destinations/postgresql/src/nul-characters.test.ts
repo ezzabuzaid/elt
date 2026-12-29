@@ -132,7 +132,7 @@ test('a computed output whose text and error hold a NUL character is stored with
       (connection) => connection.configure(catalog).configured,
     ),
     clock: globalThis,
-    trigger: { kind: 'commit', tried: new Set() },
+    trigger: { kind: 'commit', tried: new Set(), leavesForeignRow: () => {} },
   });
 
   assert.deepEqual(

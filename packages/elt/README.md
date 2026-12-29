@@ -1879,7 +1879,7 @@ The arguments of `refresh`:
 - `clock` is the clock of the pipeline. It gives the time of each change that the refresh makes.
 - `earlier` holds the derived datasets that this refresh follows, in the order they refreshed in. Thus a dataset that reads one of their `relations` can tell an input that still waits from an input that the pipeline never makes.
 - `signal` is the signal of the run or the watch. A refresh that a stop ended is not a failure.
-- `trigger` is a `RefreshTrigger`, why the pipeline refreshes: `{ kind: 'commit', tried }` after a commit of a copy, `{ kind: 'pass', tried }` after the passes, or `{ kind: 'clear' }` after a clear. `tried` holds the keys that the commit refreshes of these passes tried. A commit refresh adds to it. A pass refresh tries again what failed, except these keys, which wait for the next pass. Thus a failing input is tried at most once for each pass. A kind with no keys does not read `tried`. For `clear`, the kind only removes what it made of the rows that went, also from its history. It makes nothing and calls no model. Thus a kind that calls a model or keeps old rows must test for `clear`. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
+- `trigger` is a `RefreshTrigger`, why the pipeline refreshes: `{ kind: 'commit', tried, leavesForeignRow }` after a commit of a copy, `{ kind: 'pass', tried, leavesForeignRow }` after the passes, or `{ kind: 'clear' }` after a clear. `tried` holds the keys that the commit refreshes of these passes tried. A commit refresh adds to it. A pass refresh tries again what failed, except these keys, which wait for the next pass. Thus a failing input is tried at most once for each pass. A kind with no keys does not read `tried`. A refresh calls `leavesForeignRow()` when it leaves a stored row that another definition of the dataset may have made, so the pipeline records no `fingerprint` of the dataset. For `clear`, the kind only removes what it made of the rows that went, also from its history. It makes nothing and calls no model. Thus a kind that calls a model or keeps old rows must test for `clear`. See [ADR 0063](./docs/adr/0063-a-clear-removes-what-the-derived-datasets-made-of-the-rows-it-removes.md).
 
 The pipeline calls `skip` in place of `refresh` when a dataset that this one [told](#when-the-pipeline-refreshes) that it reads failed or was skipped. `by` is the name of the failed dataset. The kind writes it with `skipped(by)` of its `DerivedStatus`, and each destination gives `recordSkipped`, which does that for a dataset of its store. The pipeline calls `skip` once for a cause, not at each refresh. When `skip` rejects, nothing fails: the process warning `ELT_UNRECORDED_REFRESH` says why, and the refresh after the next pass calls it again.
 
@@ -1967,7 +1967,7 @@ const { complete, datasets, missing } = readDerivedStatus('warehouse.db', {
 
 - `reads` holds the names that the dataset reads itself. A name that is in `datasets` or in `missing` is a derived dataset, and any other name is a table or view that a copy or the host made. A view over the reader view of a copy also names what is below that view, such as `raw_loaded`.
 - `fingerprint` changes when the definition of the dataset, or of a dataset below it, changes: the SQL of a view, or the `fingerprint()` of a rule, its key, its `reads`, its columns and the order of `from`. It does not change with the rows, nor with a dataset that this one does not read.
-- `reads` and `fingerprint` are null while they are not known. A dataset that reads nothing has `reads: []`. A dataset above one that is not known has its `reads` and a null `fingerprint`.
+- `reads` and `fingerprint` are null while they are not known. A dataset that reads nothing has `reads: []`. A dataset above one that is not known has its `reads` and a null `fingerprint`. A computed dataset that keeps a row which another rule may have made, such as while it waits for a relation that is gone, has them too. One such row can stay for good: an output that a version before 0.24.113 made, whose input the rule can no longer identify, such as a file that the storage lost. Nothing tells which rule made it. Bring the file back, or remove its row from the input, and the next refresh gives the `fingerprint` again.
 - `missing` names each dataset of the walk that no refresh recorded, or whose relation is gone.
 - `complete` is true only when nothing is `missing` and each dataset of the walk is complete and has a fingerprint. Do not use a `fingerprint` when `complete` is false.
 
@@ -2899,8 +2899,16 @@ function computedDefinition<Input>(options: {
 }): Promise<string>;
 function storedLineage(reads: unknown, fingerprint: unknown): DerivedLineage;
 type RefreshTrigger =
-  | { readonly kind: 'commit'; readonly tried: Set<string> }
-  | { readonly kind: 'pass'; readonly tried: ReadonlySet<string> }
+  | {
+      readonly kind: 'commit';
+      readonly tried: Set<string>;
+      readonly leavesForeignRow: () => void;
+    }
+  | {
+      readonly kind: 'pass';
+      readonly tried: ReadonlySet<string>;
+      readonly leavesForeignRow: () => void;
+    }
   | { readonly kind: 'clear' };
 type DatasetFailure = {
   readonly kind: 'refresh';

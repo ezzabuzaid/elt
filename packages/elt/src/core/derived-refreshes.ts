@@ -258,13 +258,13 @@ export class DerivedRefreshes<
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
         try {
-          await lineage.refresh(member, reads, () =>
+          await lineage.refresh(member, reads, (leavesForeignRow) =>
             member.refresh({
               copies: this.#copies,
               clock: this.#clock,
               earlier: before,
               signal: this.#signal,
-              trigger: { kind: as, tried },
+              trigger: { kind: as, tried, leavesForeignRow },
             }),
           );
         } catch (error) {

@@ -20,7 +20,9 @@ import {
   type LoadedRow,
   Pipeline,
   type Reads,
+  Rule,
   type RuleColumns,
+  UnidentifiedInput,
   UniformRule,
   UniformTableRule,
 } from '@eltjs/elt';
@@ -39,12 +41,13 @@ import { withWarehouse } from './testing/warehouse.ts';
 
 const loud = { loud: { type: 'text', description: 'The id, loud.' } } as const;
 
-// A rule that the test versions, that refuses each input in failing, and that
-// throws, as a store that is lost, while down.
+// A rule that the test versions, that refuses each input in failing, that finds
+// each input in gone gone, and that throws, as a store that is lost, while down.
 class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
   version = 'shout-1';
   down = false;
   readonly failing = new Set<string>();
+  readonly gone = new Set<string>();
   override readonly key = { name: 'id', description: 'The note.' };
   override readonly output = loud;
   override readonly batch = 10;
@@ -61,11 +64,12 @@ class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
 
   override async compute(inputs: readonly string[]) {
     if (this.down) throw new Error('the model is unreachable');
-    return inputs.map((id) =>
-      this.failing.has(id)
+    return inputs.map((id) => {
+      if (this.gone.has(id)) return { gone: true as const };
+      return this.failing.has(id)
         ? { error: `the model refused ${id}` }
-        : { value: { loud: id.toUpperCase() } },
-    );
+        : { value: { loud: id.toUpperCase() } };
+    });
   }
 }
 
@@ -1052,4 +1056,193 @@ test('a dataset whose input another pipeline makes of a new rule during the refr
   assert.deepEqual([during.heard, during.echoed], [null, null]);
   assert.equal(typeof during.shouted, 'string');
   assert.equal(traced(path, 'echoed').complete, true);
+});
+
+test('a dataset has no fingerprint, nor has the one above it, while an input that is gone for its new rule keeps the row of the rule before, until a refresh makes that row', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  const shout = new Shout();
+  const derived = [
+    computed('shouted', table, shout),
+    view('heard', 'SELECT id FROM shouted'),
+  ];
+  await run(derived);
+  const before = traced(path, 'heard');
+
+  shout.version = 'shout-2';
+  shout.gone.add('a');
+  await run(derived);
+  const during = traced(path, 'heard');
+  shout.gone.clear();
+  await run(derived);
+  const after = traced(path, 'heard');
+
+  assert.deepEqual(during, {
+    complete: false,
+    missing: [],
+    reads: before.reads,
+    fingerprints: { heard: null, shouted: null },
+  });
+  assert.deepEqual([before.complete, after.complete], [true, true]);
+  assert.notEqual(after.fingerprints.shouted, before.fingerprints.shouted);
+  assert.notEqual(after.fingerprints.heard, before.fingerprints.heard);
+});
+
+test('a dataset has its fingerprint when an input that is gone never had a row', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, computed, run } = notes(scratch.path);
+  const shout = new Shout();
+  shout.gone.add('a');
+  // Its failed row makes the refresh after the passes compare each input again.
+  shout.failing.add('b');
+
+  await run([computed('shouted', table, shout)]);
+
+  assert.equal(typeof traced(path, 'shouted').fingerprints.shouted, 'string');
+});
+
+test('a dataset whose row another pipeline makes of another rule between the two refreshes of a run has no fingerprint, nor has the one above it, until the next run makes that row again', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, table, view, computed, run } = notes(scratch.path);
+  const other = new Shout();
+  other.version = 'shout-2';
+  let made = false;
+  let meanwhile = 0;
+  class Shouting extends Shout {
+    override async compute(inputs: readonly string[]) {
+      made = true;
+      return super.compute(inputs);
+    }
+  }
+  // Its turn comes first, so its first call after shouted was made is in the
+  // second refresh.
+  class Between extends Shout {
+    override async madeBy() {
+      if (made && meanwhile === 0) {
+        meanwhile += 1;
+        await run([computed('shouted', table, other)]);
+      }
+      return super.madeBy();
+    }
+  }
+  const derived = [
+    computed('between', table, new Between()),
+    computed('shouted', table, new Shouting()),
+    view('heard', 'SELECT id FROM shouted'),
+  ];
+
+  await run(derived);
+  const during = traced(path, 'heard');
+  const rules = storedRows(path, 'SELECT DISTINCT rule FROM shouted');
+  await run(derived);
+  const after = traced(path, 'heard');
+
+  assert.equal(meanwhile, 1);
+  assert.deepEqual(
+    rules.map(({ rule }) => rule),
+    ['shout-2'],
+  );
+  assert.deepEqual(during, {
+    complete: false,
+    missing: [],
+    reads: { heard: ['shouted'], shouted: ['notes'] },
+    fingerprints: { heard: null, shouted: null },
+  });
+  assert.equal(after.complete, true);
+});
+
+test('a dataset that keeps an output only on the word of a position with no mark of its outputs has no fingerprint, nor has the one above it, until a refresh that identifies the input finds each row right and changes none', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { into, path, table, view, run } = notes(scratch.path);
+  class Unplugged extends Rule<string, typeof loud, readonly ['id']> {
+    away = false;
+    computed = 0;
+    override readonly key = { name: 'id', description: 'The note.' };
+    override readonly output = loud;
+    override readonly batch = 10;
+    override readonly concurrency = 1;
+    override readonly reads = ['id'] as const;
+    override read({ id }: LoadedRow<'id'>) {
+      return { key: String(id), input: String(id) };
+    }
+    override async identity() {
+      return this.away
+        ? new UnidentifiedInput({ identity: 'unknown' })
+        : 'known';
+    }
+    override async fingerprint() {
+      return 'unplugged-1';
+    }
+    override async compute(inputs: readonly string[]) {
+      this.computed += inputs.length;
+      return inputs.map((id) => ({ value: { loud: id } }));
+    }
+  }
+  const rule = new Unplugged();
+  const derived = [
+    new ComputedDataset({
+      into,
+      name: 'scanned',
+      description: 'Something of each note.',
+      from: [table],
+      compute: rule,
+    }),
+    view('heard', 'SELECT id FROM scanned'),
+  ];
+  await run(derived);
+  const before = traced(path, 'heard');
+  {
+    using database = open(path);
+    database.exec(
+      `UPDATE zukhruf_checkpoints SET version = 3 WHERE position LIKE '%"fingerprint"%'`,
+    );
+  }
+
+  rule.away = true;
+  await run(derived);
+  const during = traced(path, 'heard');
+  rule.away = false;
+  await run(derived);
+
+  assert.equal(before.complete, true);
+  assert.deepEqual(during, {
+    complete: false,
+    missing: [],
+    reads: before.reads,
+    fingerprints: { heard: null, scanned: null },
+  });
+  assert.deepEqual(traced(path, 'heard'), before);
+  assert.equal(rule.computed, 2);
+});
+
+test('a dataset that waits, as a relation that it reads is gone, has no fingerprint, nor has the one above it, until the relation is back', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-lineage-');
+  const { path, view, computed } = notes(scratch.path);
+  const base = view('base', "SELECT 'a' AS id");
+  const shout = new Shout();
+  const above = [
+    computed('shouted', base, shout),
+    view('heard', 'SELECT id FROM shouted'),
+  ];
+  await refreshOnce([base, ...above]);
+  const before = traced(path, 'heard');
+  {
+    using database = open(path);
+    database.exec('DROP VIEW base');
+  }
+
+  shout.version = 'shout-2';
+  await refreshOnce(above);
+  const waiting = traced(path, 'heard');
+  shout.version = 'shout-1';
+  await refreshOnce([base, ...above]);
+
+  assert.equal(before.complete, true);
+  assert.deepEqual(waiting, {
+    complete: false,
+    missing: ['base'],
+    reads: { heard: ['shouted'], shouted: ['base'] },
+    fingerprints: { heard: null, shouted: null },
+  });
+  assert.deepEqual(traced(path, 'heard'), before);
 });

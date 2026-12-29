@@ -4,7 +4,8 @@ import { hash } from 'node:crypto';
 // of the relations that it reads itself, and one fingerprint of its own
 // definition and of all that it reads, at any depth. Both are null while that
 // is not known, which is not the same as reads: [], a dataset that reads
-// nothing. fingerprint alone is null while a dataset below it is not known.
+// nothing. fingerprint alone is null while a dataset below it is not known, and
+// while the dataset keeps a row that another definition may have made.
 export type DerivedLineage =
   | { readonly reads: readonly string[]; readonly fingerprint: string | null }
   | { readonly reads: null; readonly fingerprint: null };

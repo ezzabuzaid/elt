@@ -297,7 +297,7 @@ One derived dataset of a composite dataset. It has its own name, its own relatio
 _Avoid_: Child, step (a step of a connection is a copy), part (a part is a row of a table rule)
 
 **Lineage**:
-What a derived dataset was made from when its last refresh ended: the names of the relations that it reads itself, and a fingerprint of its definition and of all that is below it. The pipeline records it. It is not known while a refresh of a changed dataset has not ended, and when the store cannot tell.
+What a derived dataset was made from when its last refresh ended: the names of the relations that it reads itself, and a fingerprint of its definition and of all that is below it. The pipeline records it. It is not known while a refresh of a changed dataset has not ended, and when the store cannot tell. The fingerprint alone is not known while the dataset keeps a row that another definition may have made.
 _Avoid_: Status (the status tells how the last refresh ended), dependency list
 
 **Refresh**:

@@ -42,14 +42,19 @@ export class LineageRecorder<
   // known from before the refresh until each one ended, so a process that stops
   // in between leaves no row that is wrong. Each change regards the rows of its
   // own transaction, since another pipeline can write them during a round.
+  // refresh calls leavesForeignRow as a RefreshTrigger says.
   async refresh(
     dataset: DerivedDataset<Target>,
     answer: Reads<Target>,
-    refresh: () => Promise<void>,
+    refresh: (leavesForeignRow: () => void) => Promise<void>,
   ): Promise<void> {
+    const left = { foreignRow: false };
+    const leavesForeignRow = () => {
+      left.foreignRow = true;
+    };
     const [name] = dataset.relations;
     if (name === undefined) {
-      await refresh();
+      await refresh(leavesForeignRow);
       return;
     }
     const names = answer.kind === 'known' ? answer.names : null;
@@ -87,18 +92,25 @@ export class LineageRecorder<
         : lineage({ name, names, definition, declared, rows: now, key })),
     });
     const before = made(rows);
-    if (rows.some((row) => isDeepStrictEqual(row, before))) {
-      await refresh();
-      return;
-    }
-    await open.change(
-      (now) => [{ ...recorded, ...notKnown }, ...outdated(recorded, now, key)],
-      this.#signal,
-    );
-    await refresh();
+    const unchanged = rows.some((row) => isDeepStrictEqual(row, before));
+    if (!unchanged)
+      await open.change(
+        (now) => [
+          { ...recorded, ...notKnown },
+          ...outdated(recorded, now, key),
+        ],
+        this.#signal,
+      );
+    await refresh(leavesForeignRow);
     if (this.#signal?.aborted === true) return;
+    if (unchanged && (!left.foreignRow || before.fingerprint === null)) return;
     await open.change((now) => {
       const after = made(now);
+      if (left.foreignRow)
+        return [
+          { ...after, fingerprint: null },
+          ...outdated(recorded, now, key),
+        ];
       // A dataset below that changed during the refresh: nothing tells which of
       // its rows the refresh read.
       return [

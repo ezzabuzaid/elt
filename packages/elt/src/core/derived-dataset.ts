@@ -18,9 +18,20 @@ import type { Target as DestinationTarget } from './target.ts';
 // A clear refresh only removes: the dataset keeps nothing that it made of what
 // the copies held, nor does its history, and it calls no model. The next run
 // makes what an input that stays still needs (ADR 0063).
+// A refresh calls leavesForeignRow when it leaves a stored row that another
+// definition of the dataset may have made, so the pipeline records no
+// fingerprint of the dataset (ADR 0065).
 export type RefreshTrigger =
-  | { readonly kind: 'commit'; readonly tried: Set<string> }
-  | { readonly kind: 'pass'; readonly tried: ReadonlySet<string> }
+  | {
+      readonly kind: 'commit';
+      readonly tried: Set<string>;
+      readonly leavesForeignRow: () => void;
+    }
+  | {
+      readonly kind: 'pass';
+      readonly tried: ReadonlySet<string>;
+      readonly leavesForeignRow: () => void;
+    }
   | { readonly kind: 'clear' };
 
 // Why a refresh makes data: every reason but a clear, which only removes.

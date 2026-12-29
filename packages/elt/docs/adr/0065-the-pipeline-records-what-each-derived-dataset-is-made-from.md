@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-28 (backlog #9398).
 
+Status 2026-12-29 (backlog #11929): a refresh that leaves a stored row which another definition of the dataset may have made records `reads` and a null `fingerprint`, and each dataset above it gets a null `fingerprint` too. Before, the row of the old rule stood under the fingerprint of the new one. The refresh tells the pipeline through `leavesForeignRow` of its `RefreshTrigger`. A computed dataset calls it when it waits for a relation that is gone, when an input is `gone` for the rule and has a row of another rule or input, when another program wrote the row of an input that this run already tried, and when an output stays only on the word of a position that cannot prove who made it ([ADR 0053](./0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md)). The first refresh that leaves no such row records the fingerprint again, also when it changes no row. The limit of a waiting dataset is gone, and that of two pipelines is smaller.
+
 Decision-makers: Ezz approved the design of the leading tools on 2026-12-28.
 
 A host with only the path of a store could not learn what a derived dataset reads. `readDerivedStatus` gave every dataset of the store, so a release that uses one view had to regard all of them: a failed row, or a new rule, of a dataset that the view does not read stopped or moved that release (capricious #10455). And nothing told that the SQL of a view had changed.
@@ -66,8 +68,7 @@ The first form added a `reads` column to `derived_status`, and each kind wrote i
 - **Limit: one store.** A dataset that reads a dataset of another store is not known, because a name says nothing in the other store.
 - **Limit: a circle.** Datasets that read each other, as far as their stores tell, have a null fingerprint.
 - **Limit: a dataset that no pipeline refreshes any more** keeps its last row. When it never refreshed after the upgrade, it stays not known, and so does what reads it. Declare it again, or drop its relation.
-- **Limit: a waiting dataset has the fingerprint of its new definition.** A computed dataset whose input is gone keeps its old rows and is `waiting`. So read `complete` before `fingerprint`.
-- **Limit: two pipelines that declare one dataset.** When both refresh it at the same moment with different rules, the record can be of the one and the rows of the other. Declare a dataset in one pipeline.
+- **Limit: two pipelines that declare one dataset.** When both refresh it at the same moment with different rules, the record can be of the one and the rows of the other. A refresh that finds a row of the other one and leaves it records no fingerprint, but it does not find a row that the other one writes after that. Declare a dataset in one pipeline.
 - **Limit: an output that the rule no longer handles.** When `identity` gives null for an input after a change of the rule, the output made before stays (`Rule.identity`). The dataset is then `complete` with the new fingerprint, and that row is of the rule before. A store built new has no such row, with the same fingerprint.
 - **Limit: a rule or a `read` that changes with the same `fingerprint()`.** elt cannot see it.
 - **Limit: a rule whose `fingerprint()` changes during its own refresh** can have the row of the value before. The next refresh writes the new one.

@@ -392,6 +392,7 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
 ): Promise<boolean> {
   using inputs = new ReadInputs<Input>(refresh.rule);
   if (!(await inputs.fill(refresh.rows))) {
+    refresh.trigger.leavesForeignRow();
     await refresh.status.waiting();
     return false;
   }
@@ -523,7 +524,10 @@ async function update<Input, Result, Row extends OutputHead>(
         ) {
           const provenance = identified.provenance(before);
           if (provenance !== 'unknown') {
-            allOwn &&= provenance === 'proven';
+            if (provenance === 'assumed') {
+              allOwn = false;
+              trigger.leavesForeignRow();
+            }
             continue;
           }
         }
@@ -549,6 +553,7 @@ async function update<Input, Result, Row extends OutputHead>(
         const attempt = `${key}\0${inputHash}\0${identity}`;
         if (trigger.tried.has(attempt)) {
           allOwn &&= ownRow;
+          if (before !== undefined && !ownRow) trigger.leavesForeignRow();
           continue;
         }
         if (trigger.kind === 'commit') trigger.tried.add(attempt);
@@ -644,7 +649,10 @@ async function update<Input, Result, Row extends OutputHead>(
               batch.flatMap((group, index) => {
                 const result = results[index];
                 if (result === undefined || isGone(result)) {
-                  allOwn &&= !group.some(({ key }) => replaced.has(key));
+                  if (group.some(({ key }) => replaced.has(key))) {
+                    allOwn = false;
+                    trigger.leavesForeignRow();
+                  }
                   return [];
                 }
                 return group.map(({ key, inputHash, rule: identity }) =>

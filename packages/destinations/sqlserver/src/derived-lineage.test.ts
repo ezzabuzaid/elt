@@ -64,11 +64,12 @@ async function scratch() {
 
 const loud = { loud: { type: 'text', description: 'The id, loud.' } } as const;
 
-// A rule that the test versions, and that throws, as a store that is lost,
-// while down.
+// A rule that the test versions, that finds each input in gone gone, and that
+// throws, as a store that is lost, while down.
 class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
   version = 'shout-1';
   down = false;
+  readonly gone = new Set<string>();
   override readonly key = { name: 'id', description: 'The note.' };
   override readonly output = loud;
   override readonly batch = 10;
@@ -85,7 +86,11 @@ class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
 
   override async compute(inputs: readonly string[]) {
     if (this.down) throw new Error('the model is unreachable');
-    return inputs.map((id) => ({ value: { loud: id.toUpperCase() } }));
+    return inputs.map((id) =>
+      this.gone.has(id)
+        ? { gone: true as const }
+        : { value: { loud: id.toUpperCase() } },
+    );
   }
 }
 
@@ -695,5 +700,43 @@ test(
     assert.deepEqual(together.reads['marts.top'], ['marts.middle']);
     assert.deepEqual(alone, together);
     assert.deepEqual(await traced(login, 'marts.top'), together);
+  },
+);
+
+test(
+  'a dataset has no fingerprint, nor has the one above it, while an input that is gone for its new rule keeps the row of the rule before, until a refresh makes that row',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+
+    const { table, view, computed, run } = notes(login);
+    const shout = new Shout();
+    const derived = [
+      computed('shouted', table, shout),
+      view('heard', 'SELECT id FROM marts.shouted'),
+    ];
+    await run(derived);
+    const before = await traced(login, 'marts.heard');
+
+    shout.version = 'shout-2';
+    shout.gone.add('a');
+    await run(derived);
+    const during = await traced(login, 'marts.heard');
+    shout.gone.clear();
+    await run(derived);
+    const after = await traced(login, 'marts.heard');
+
+    assert.deepEqual(during, {
+      complete: false,
+      missing: [],
+      reads: before.reads,
+      fingerprints: { 'marts.heard': null, 'marts.shouted': null },
+    });
+    assert.deepEqual([before.complete, after.complete], [true, true]);
+    assert.notEqual(
+      after.fingerprints['marts.shouted'],
+      before.fingerprints['marts.shouted'],
+    );
   },
 );
