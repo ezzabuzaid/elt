@@ -12,11 +12,11 @@
   "dependencies": {
     "@eltjs/transcription-local": "0.0.1",
     "@handy-computer/models": "0.2.2",
-    "@zukhruf/model-discovery": "0.8.871"
+    "@zukhruf/model-discovery": "0.8.874"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.871",
-    "@zukhruf/pool": "^0.8.871",
-    "@zukhruf/testing": "^0.8.871"
+    "@zukhruf/fs": "^0.8.874",
+    "@zukhruf/pool": "^0.8.874",
+    "@zukhruf/testing": "^0.8.874"
   }
 }
