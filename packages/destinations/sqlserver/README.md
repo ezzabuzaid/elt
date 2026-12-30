@@ -754,6 +754,7 @@ class View {
     columns: Readonly<Record<string, string>>;
     sql: string;
   });
+  readonly columns: Readonly<Record<string, string>>;
 }
 
 class ComputedDataset<Input> {
