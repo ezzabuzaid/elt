@@ -1557,6 +1557,7 @@ await scope.run('mail', () => pipeline.run());
   - `read`: the pass ran, and `outcomes` holds what each copy committed, but the history could not record them. `error` and `failureType` are as for `unread`.
   - `broken`: the pass itself threw `error`, such as from a source whose `failureType()` throws. The end has no outcomes. Each copy that was still open first published its last `CopyProgress`, which is `incomplete`.
 - A `PassFailed` ends no pass: its connection started none.
+- A `RefreshFailed` ends no pass: a refresh that a commit asked for can fail in the pass or after it.
 - An `UpstreamChanged` ends no pass. It comes after the `PassFinished` of the pass that recorded the answer, or from a check of a watch, with no pass. One message holds all the changed streams of a connection, and the first answer of a stream is a change ([ADR 0062](./docs/adr/0062-a-source-says-whether-the-writer-of-an-upstream-is-there-and-the-time-of-a-stream-never-goes-back.md)):
   - An answer that repeats gives no message. A `live` answer has no time, so it repeats. A `periodic` or a `stopped` one changes when its `at` moves.
   - An answer that the history could not record gives no message, and the next recorded answer is the change.
@@ -2150,7 +2151,15 @@ class CopyConfiguration {
 // Deduplication: the type of the key and the cursor of a deduplicating copy.
 
 // Pass channels (node:diagnostics_channel)
-const passChannels: { start; progress; finish; unrecorded; failure; upstream }; // elt:pass.start, elt:copy.progress, elt:pass.finish, elt:pass.unrecorded, elt:pass.failure, elt:stream.upstream
+const passChannels: {
+  start;
+  progress;
+  finish;
+  unrecorded;
+  failure;
+  upstream;
+  refreshFailure;
+}; // elt:pass.start, elt:copy.progress, elt:pass.finish, elt:pass.unrecorded, elt:pass.failure, elt:stream.upstream, elt:refresh.failure
 class PassStarted {
   readonly connection: Connection<DestinationTarget>;
 }
@@ -2186,6 +2195,11 @@ class PassFailed {
 class UpstreamChanged {
   readonly connection: Connection<DestinationTarget>;
   readonly upstreams: ReadonlyMap<string, Upstream>; // by the name of the stream
+}
+class RefreshFailed {
+  readonly dataset: string;
+  readonly error: unknown;
+  readonly failureType: FailureType;
 }
 
 // Sources and streams

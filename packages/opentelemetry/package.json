@@ -1,7 +1,7 @@
 {
   "name": "@eltjs/elt-opentelemetry",
   "version": "0.12.0",
-  "description": "The OpenTelemetry instrumentation of elt's pipeline: the span of each pass, which is the active context of its pass, the committed records of each copy, and the records of a pass's start and end.",
+  "description": "The OpenTelemetry instrumentation of elt's pipeline: the span of each pass, which is the active context of its pass, the committed records of each copy, the records of a pass's start and end, and the record of a derived dataset that starts to fail.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

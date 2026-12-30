@@ -28,11 +28,11 @@ class WebInstrumentation extends InstrumentationBase {
 
 `clock` dates the spans that no message times, as in `EltInstrumentation`. `disable()` ends the spans of the crawls that are open, and the instrumentation records nothing after it.
 
-| The host registers                     | What it gets                                                                                               |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| both                                   | each crawl's span is a child of the span of its pass                                                       |
-| only `WebInstrumentation`              | the crawl's spans, metrics and records; each crawl's span is a child of the span that is active, or a root |
-| only `EltInstrumentation` (a SQL host) | the span of each pass, the committed records and the pass's records; it installs no web package            |
+| The host registers                     | What it gets                                                                                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| both                                   | each crawl's span is a child of the span of its pass                                                                                                 |
+| only `WebInstrumentation`              | the crawl's spans, metrics and records; each crawl's span is a child of the span that is active, or a root                                           |
+| only `EltInstrumentation` (a SQL host) | the span of each pass, the committed records, the pass's records and the record of a derived dataset that starts to fail; it installs no web package |
 
 ## Traces
 
