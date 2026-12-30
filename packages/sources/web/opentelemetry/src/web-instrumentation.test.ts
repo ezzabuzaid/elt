@@ -406,10 +406,11 @@ test('a request that gets no answer is an error span, a warning and a request co
 
   const spans = telemetry.spans(crawling(upstream.origin));
   const [pass] = named(spans, 'elt.pass');
-  assert.deepEqual(pass?.status, {
-    code: SpanStatusCode.ERROR,
-    message: 'web:articles did not load completely',
-  });
+  assert.equal(pass?.status.code, SpanStatusCode.ERROR);
+  assert.match(
+    pass.status.message ?? '',
+    /did not load completely: web:articles .*could not read .*\/report/,
+  );
   const failed = named(spans, 'elt.crawl.request').find(
     ({ attributes }) => attributes['url.full'] === report,
   );
@@ -862,7 +863,11 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
         { 'elt.crawl.complete': true, 'elt.crawl.next_due': true },
         ...ids(crawl),
       ],
-      ['INFO', { 'elt.connection': 'web' }, ...ids(pass)],
+      [
+        'INFO',
+        { 'elt.connection': 'web', 'elt.pass.status': 'succeeded' },
+        ...ids(pass),
+      ],
     ],
   );
 });
