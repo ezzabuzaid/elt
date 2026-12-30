@@ -3,11 +3,11 @@ import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { setImmediate } from 'node:timers/promises';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
 import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
-import { waitFor } from '@zukhruf/testing/async';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Claim,

@@ -8,10 +8,10 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {

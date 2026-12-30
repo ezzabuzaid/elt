@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
-import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
-import { waitFor } from '@zukhruf/testing/async';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

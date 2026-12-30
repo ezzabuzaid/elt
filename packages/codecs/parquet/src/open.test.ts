@@ -3,9 +3,9 @@ import { hash } from 'node:crypto';
 import { open, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import {
   ByteWriter,
   ParquetWriter,

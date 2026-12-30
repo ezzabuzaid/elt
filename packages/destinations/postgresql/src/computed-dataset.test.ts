@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from 'pgvector';
 import postgres from 'postgres';

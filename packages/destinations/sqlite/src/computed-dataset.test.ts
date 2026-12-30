@@ -11,12 +11,12 @@ import {
 import { basename, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlite';
 

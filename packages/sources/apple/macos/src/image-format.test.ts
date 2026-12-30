@@ -7,9 +7,10 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { type Clock, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import {
   DisposedError,
   Fixed,
@@ -19,7 +20,6 @@ import {
   PoolWorkers,
 } from '@zukhruf/pool';
 import { Command, ExitError, ProcessEndedError } from '@zukhruf/process';
-import { waitFor } from '@zukhruf/testing/async';
 
 import { ImageFormat } from './document-formats/image-format.ts';
 import { MacOSDocumentParser } from './macos-document-parser.ts';

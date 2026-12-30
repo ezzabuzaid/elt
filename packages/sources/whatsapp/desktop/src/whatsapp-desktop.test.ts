@@ -8,11 +8,11 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointStore, ConsumerGroup, type Json } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 
 import {

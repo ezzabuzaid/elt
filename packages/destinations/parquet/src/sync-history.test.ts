@@ -3,9 +3,9 @@ import { glob, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim, poll } from '@zukhruf/async';
 import { Presence, TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 

@@ -3,8 +3,8 @@ import { globSync } from 'node:fs';
 import { chmod, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles, isErrno } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { parquetWriteBuffer } from 'hyparquet-writer';
 
 import { NotParquetError } from '@eltjs/codec-parquet';

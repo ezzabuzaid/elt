@@ -7,11 +7,11 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Connection,

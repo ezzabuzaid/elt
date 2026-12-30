@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Claim,

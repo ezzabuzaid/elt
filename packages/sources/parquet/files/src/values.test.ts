@@ -3,11 +3,11 @@ import { hash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import {
   ByteWriter,
   ParquetWriter,

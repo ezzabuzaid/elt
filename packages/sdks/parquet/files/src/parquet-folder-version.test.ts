@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { ChangeWatcher, type Check, Gauge, type Outcome } from '@zukhruf/async';
 import { TemporaryFiles, isErrno } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 
 import { ParquetFolder, ParquetFolderVersion } from './index.ts';
 

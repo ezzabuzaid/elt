@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
+import { DuckDB } from '@testrig/duckdb';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 
 const command: CustomPromisifyLegacy<typeof execFile.__promisify__> = execFile;
 const run = promisify(command);

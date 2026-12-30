@@ -3,13 +3,13 @@ import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
+import { test } from '@testrig/parameterized';
+import { Sqlite } from '@testrig/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
-import { test } from '@zukhruf/parameterized-test';
 import { Command, ExitError } from '@zukhruf/process';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
-import { Sqlite } from '@zukhruf/testing/sqlite';
 
 // Runs a program in a Node process of its own, in cwd, and gives what it
 // printed. The signal of the test ends the process at the test's limit.

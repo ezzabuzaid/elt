@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { waitFor } from '@testrig/eventually';
+import { Msw } from '@testrig/msw';
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { waitFor } from '@zukhruf/testing/async';
-import { Msw } from '@zukhruf/testing/msw';
-import { Postgres } from '@zukhruf/testing/postgres';
 import { type PathParams, http } from 'msw';
 import postgres from 'postgres';
 

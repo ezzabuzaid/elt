@@ -38,17 +38,17 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/fs": "^0.8.876",
-    "@zukhruf/process": "^0.8.876",
-    "@zukhruf/snapshot-differential": "^0.8.876",
+    "@zukhruf/fs": "^0.8.900",
+    "@zukhruf/process": "^0.8.900",
+    "@zukhruf/snapshot-differential": "^0.8.900",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.876",
-    "@zukhruf/parameterized-test": "^0.8.876",
-    "@zukhruf/sqlite-open": "^0.8.876",
-    "@zukhruf/testing": "^0.8.876"
+    "@testrig/eventually": "^0.1.4",
+    "@testrig/parameterized": "^0.1.1",
+    "@zukhruf/async": "^0.8.900",
+    "@zukhruf/sqlite-open": "^0.8.900"
   }
 }

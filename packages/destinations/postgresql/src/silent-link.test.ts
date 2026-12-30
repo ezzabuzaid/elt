@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Proxy, type Toxic, type ToxicStub } from '@testrig/chaos';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { Proxy, type Toxic, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

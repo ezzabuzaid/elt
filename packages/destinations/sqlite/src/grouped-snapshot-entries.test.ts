@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
 

@@ -1,4 +1,4 @@
-import type { Postgres, PostgresTemplate } from '@zukhruf/testing/postgres';
+import type { Postgres, PostgresTemplate } from '@testrig/postgres';
 import postgres from 'postgres';
 
 import { postgresSession } from '../postgres-checkpoint-session.ts';

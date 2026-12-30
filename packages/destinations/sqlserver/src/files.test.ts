@@ -3,9 +3,9 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

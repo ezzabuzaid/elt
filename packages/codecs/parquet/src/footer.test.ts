@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import { ByteWriter, parquetWriteBuffer } from 'hyparquet-writer';
 // No public API of the two packages writes the encryption of a column, an
 // annotation of a newer version of the format, or a footer that lacks a field.

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { ByteWriter, ParquetWriter } from 'hyparquet-writer';
 // No public API of hyparquet-writer writes a page that it does not hold in
 // memory.

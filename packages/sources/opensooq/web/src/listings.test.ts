@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { Sqlite } from '@testrig/sqlite';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
-import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import {
   Connection,

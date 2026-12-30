@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 
 import {
   Catalog,

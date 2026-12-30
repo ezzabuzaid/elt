@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
+import { Sqlite } from '@testrig/sqlite';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
-import { test } from '@zukhruf/parameterized-test';
-import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
 

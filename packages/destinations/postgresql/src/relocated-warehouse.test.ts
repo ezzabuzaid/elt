@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
-import { Postgres } from '@zukhruf/testing/postgres';
 
 import {
   Catalog,

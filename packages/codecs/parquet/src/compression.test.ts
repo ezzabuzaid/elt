@@ -5,9 +5,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import { ByteWriter, parquetWriteBuffer } from 'hyparquet-writer';
 // No public API of the two packages changes the codec that a footer names, or
 // writes a dictionary of no values.

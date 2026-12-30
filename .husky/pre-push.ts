@@ -6,5 +6,5 @@ import { MergeUpstream, NewestRelease, prePush } from '@zukhruf/git-hooks';
 
 await prePush([
   new MergeUpstream(),
-  new NewestRelease({ scopes: ['@zukhruf'] }),
+  new NewestRelease({ scopes: ['@zukhruf', '@testrig'] }),
 ]);

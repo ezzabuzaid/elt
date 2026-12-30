@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import * as fc from 'fast-check';
 import type { SchemaElement } from 'hyparquet';
 import {

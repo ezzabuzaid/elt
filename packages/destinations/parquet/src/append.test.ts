@@ -12,13 +12,13 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim, poll } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 
 import {
   Catalog,

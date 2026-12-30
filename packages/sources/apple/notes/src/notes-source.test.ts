@@ -18,6 +18,7 @@ import { type CustomPromisifyLegacy, promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -27,7 +28,6 @@ import {
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Connection,

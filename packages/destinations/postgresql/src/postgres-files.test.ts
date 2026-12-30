@@ -11,9 +11,9 @@ import {
 import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
 
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

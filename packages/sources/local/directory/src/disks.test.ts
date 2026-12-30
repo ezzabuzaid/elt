@@ -11,11 +11,11 @@ import {
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { retryUntilReady } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
-import { retryUntilReady } from '@zukhruf/testing/async';
 
 import {
   Connection,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { Sqlite } from '@testrig/sqlite';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointStore, ConsumerGroup } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
@@ -9,7 +10,6 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { open } from '@zukhruf/sqlite-open';
-import { Sqlite } from '@zukhruf/testing/sqlite';
 import got, { type Got } from 'got';
 
 import {

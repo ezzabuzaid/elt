@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 
+import { TestClock } from '@testrig/clock';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import { Latch } from '@zukhruf/async';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
-import { test } from '@zukhruf/parameterized-test';
-import { TestClock } from '@zukhruf/testing/clock';
-import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
 

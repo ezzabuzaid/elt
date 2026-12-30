@@ -6,9 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import {
   ContextWindow,
   FusionRetriever,
@@ -25,8 +27,6 @@ import {
 } from '@zukhruf/retrieval/postgres';
 import type { PostgresParameter } from '@zukhruf/sql/postgres';
 import { PostgresJsQueryable } from '@zukhruf/sql/postgres-js';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import postgres from 'postgres';
 

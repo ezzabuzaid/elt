@@ -5,6 +5,8 @@ import { extname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import {
   type AcquireOptions,
   type Check,
@@ -19,10 +21,8 @@ import {
   ConsumerGroup,
 } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Catalog,

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { DuckDB } from '@testrig/duckdb';
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { DuckDB } from '@zukhruf/testing/duckdb';
 import { parquetWriteBuffer } from 'hyparquet-writer';
 
 import { ParquetFolder, type ParquetListing } from './index.ts';

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   type DataFilesProblem,
   DatasetCard,
   RefusedCardError,
 } from '@zukhruf/hugging-face';
-import { test } from '@zukhruf/parameterized-test';
 
 import {
   ConfigSelection,

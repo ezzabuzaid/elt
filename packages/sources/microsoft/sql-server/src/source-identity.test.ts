@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { test } from '@zukhruf/parameterized-test';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 

@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -27,7 +28,6 @@ import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { quoteIdentifier as quoted } from '@zukhruf/sql/sqlite';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 import * as fc from 'fast-check';
 
 import {

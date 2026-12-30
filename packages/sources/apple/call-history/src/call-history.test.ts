@@ -9,10 +9,10 @@ import { pathToFileURL } from 'node:url';
 import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Connection,

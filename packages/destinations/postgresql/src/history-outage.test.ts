@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
+import { Proxy, Timeout, type Toxic, type ToxicStub } from '@testrig/chaos';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { Proxy, Timeout, type Toxic, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

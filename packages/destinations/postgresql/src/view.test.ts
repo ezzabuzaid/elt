@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
+import { waitFor } from '@testrig/eventually';
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

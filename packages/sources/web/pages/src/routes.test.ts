@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { waitFor } from '@testrig/eventually';
+import { Sqlite } from '@testrig/sqlite';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -18,8 +20,6 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
-import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
 

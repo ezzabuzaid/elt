@@ -5,10 +5,17 @@ import type { Socket, SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { Proxy, StallAfter, Vanish } from '@testrig/chaos';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
+import {
+  type Database,
+  SqlServer,
+  type SqlServerDatabase as TestDatabase,
+} from '@testrig/sqlserver';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
-import { test } from '@zukhruf/parameterized-test';
 import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
@@ -16,13 +23,6 @@ import {
   SqlServerDatabaseNotReachableError,
   SqlServerError,
 } from '@zukhruf/sql/sqlserver';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
-import {
-  type Database,
-  SqlServer,
-  type SqlServerDatabase as TestDatabase,
-} from '@zukhruf/testing/sqlserver';
 import postgres from 'postgres';
 
 import {
@@ -288,7 +288,7 @@ async function sessionsOf(admin: MssqlDataSource, login: string) {
 // A test that needs a server that is down, that never answers a login, or
 // that stops sending in the middle of a read puts a TCP hop between the driver
 // and the server: a Server of @zukhruf/net whose connections a Proxy of
-// @zukhruf/chaos forwards through its toxics. It is a stand-in because the
+// @testrig/chaos forwards through its toxics. It is a stand-in because the
 // test cannot take the shared server down or make it stall in the middle of a
 // read.
 

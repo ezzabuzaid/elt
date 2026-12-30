@@ -10,9 +10,9 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { ChangeWatcher } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 
 import type { DatasetDisk } from './dataset-disk.ts';
 import {

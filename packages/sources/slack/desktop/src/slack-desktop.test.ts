@@ -14,11 +14,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { Client, FullDiskAccess } from '@zukhruf/tcc';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   BlinkHostObject,

@@ -12,6 +12,9 @@ import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
+import { TestClock } from '@testrig/clock';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { type Clock, Latch, Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -20,10 +23,7 @@ import {
 } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
-import { TestClock } from '@zukhruf/testing/clock';
 
 import {
   Connection,

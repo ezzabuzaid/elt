@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
+import { waitFor } from '@testrig/eventually';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
-import { waitFor } from '@zukhruf/testing/async';
-import { Msw } from '@zukhruf/testing/msw';
-import { Postgres } from '@zukhruf/testing/postgres';
 import { type PathParams, http } from 'msw';
 import postgres from 'postgres';
 

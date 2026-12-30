@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
+import { waitFor } from '@testrig/eventually';
+import { Postgres } from '@testrig/postgres';
 import postgres from 'postgres';
 
 import { PostgresDestination } from './index.ts';

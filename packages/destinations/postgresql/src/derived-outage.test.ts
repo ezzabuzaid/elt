@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Proxy, ResetPeer, Timeout, type ToxicStub } from '@testrig/chaos';
+import { waitFor } from '@testrig/eventually';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
-import { Proxy, ResetPeer, Timeout, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

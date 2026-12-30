@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { chmod, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { TestClock } from '@testrig/clock';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, UnavailableError, open } from '@zukhruf/sqlite-open';
-import { TestClock } from '@zukhruf/testing/clock';
-import { Msw } from '@zukhruf/testing/msw';
 import { HttpResponse, http } from 'msw';
 
 import {

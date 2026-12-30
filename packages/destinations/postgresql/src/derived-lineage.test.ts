@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

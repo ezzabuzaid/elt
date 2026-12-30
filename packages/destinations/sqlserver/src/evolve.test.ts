@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
 import { SqlServerError } from '@zukhruf/sql/sqlserver';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

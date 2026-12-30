@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

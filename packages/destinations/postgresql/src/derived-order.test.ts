@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 
+import { test } from '@testrig/parameterized';
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

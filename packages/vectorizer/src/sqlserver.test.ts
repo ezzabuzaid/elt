@@ -3,8 +3,9 @@
 // host reads it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
 
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
 import { FusionRetriever, type Metadata } from '@zukhruf/retrieval';
 import {
   ContainsAll,
@@ -19,7 +20,6 @@ import {
 } from '@zukhruf/retrieval/sqlserver';
 import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
 import { Chunking } from '@eltjs/chunking';

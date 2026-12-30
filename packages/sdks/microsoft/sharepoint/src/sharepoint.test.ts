@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import { ChangeWatcher, type Outcome } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
-import { Msw } from '@zukhruf/testing/msw';
 import { type HttpHandler, http } from 'msw';
 
 import {

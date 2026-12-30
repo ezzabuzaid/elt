@@ -6,11 +6,11 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlite';
 import { APICallError } from 'ai';

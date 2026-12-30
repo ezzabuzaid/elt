@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { copyFile, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { parquetWriteBuffer } from 'hyparquet-writer';
 
 import { ParquetFolder } from './index.ts';

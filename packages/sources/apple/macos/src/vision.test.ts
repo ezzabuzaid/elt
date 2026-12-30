@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Fixed, NoEviction, Parallel, Pool, PoolWorkers } from '@zukhruf/pool';
 
 import { ImageFormat } from './document-formats/image-format.ts';

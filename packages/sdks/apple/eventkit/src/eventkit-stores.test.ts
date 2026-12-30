@@ -9,13 +9,13 @@ import { createInterface } from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { ChangeWatcher, Lock } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command, ExitError } from '@zukhruf/process';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { Calendars, Client, Reminders } from '@zukhruf/tcc';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   type AccountDocument,

@@ -18,6 +18,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { waitFor } from '@testrig/eventually';
 import {
   ChangeWatcher,
   type Check,
@@ -26,7 +27,6 @@ import {
 } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, UnchangedJournal, open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   type ChangeSignal,

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Postgres } from '@testrig/postgres';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import { Claim, Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';

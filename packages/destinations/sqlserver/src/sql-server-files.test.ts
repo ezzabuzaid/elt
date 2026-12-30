@@ -12,9 +12,9 @@ import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

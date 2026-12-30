@@ -6,6 +6,8 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -14,7 +16,6 @@ import {
 } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
 import {
   ClosedWorld,
@@ -22,7 +23,6 @@ import {
   Retention,
 } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Catalog,

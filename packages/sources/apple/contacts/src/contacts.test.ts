@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -19,7 +20,6 @@ import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { Client, Contacts } from '@zukhruf/tcc';
-import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Connection,

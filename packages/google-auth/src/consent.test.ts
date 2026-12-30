@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { type KeyObject, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 
-import { Msw } from '@zukhruf/testing/msw';
+import { Msw } from '@testrig/msw';
 import { HttpResponse, http } from 'msw';
 
 import { GoogleOAuthApp } from './app.ts';

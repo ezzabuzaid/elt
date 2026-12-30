@@ -18,6 +18,7 @@ import { type CustomPromisifyLegacy, promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
 import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
@@ -28,7 +29,6 @@ import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { Client, FullDiskAccess } from '@zukhruf/tcc';
-import { waitFor } from '@zukhruf/testing/async';
 
 import { referenceDate } from '@eltjs/codec-apple-reference-date';
 import {

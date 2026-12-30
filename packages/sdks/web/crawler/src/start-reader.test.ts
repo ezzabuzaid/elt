@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { TestClock } from '@zukhruf/testing/clock';
-import { Msw } from '@zukhruf/testing/msw';
+import { TestClock } from '@testrig/clock';
+import { Msw } from '@testrig/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
 

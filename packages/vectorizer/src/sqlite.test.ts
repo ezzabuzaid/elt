@@ -7,9 +7,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import {
   ContextWindow,
   FusionRetriever,
@@ -29,7 +30,6 @@ import {
 } from '@zukhruf/retrieval/sqlite';
 import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
-import { waitFor } from '@zukhruf/testing/async';
 import { install } from '@zukhruf/vectors/sqlite';
 import { customProvider } from 'ai';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';

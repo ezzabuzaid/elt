@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { test } from '@testrig/parameterized';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointFencedError,
   IncompatibleCheckpointError,
 } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
 

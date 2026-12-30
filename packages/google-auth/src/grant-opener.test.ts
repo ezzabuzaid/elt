@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
+import { Msw } from '@testrig/msw';
 import { Latch } from '@zukhruf/async';
-import { Msw } from '@zukhruf/testing/msw';
 import { HttpResponse, http } from 'msw';
 
 import { GoogleOAuthApp } from './app.ts';

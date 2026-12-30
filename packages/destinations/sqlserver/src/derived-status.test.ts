@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Claim,

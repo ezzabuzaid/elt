@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@testrig/clock';
+import { Msw } from '@testrig/msw';
 import { Latch } from '@zukhruf/async';
-import { TestClock } from '@zukhruf/testing/clock';
-import { Msw } from '@zukhruf/testing/msw';
 import got, { HTTPError, type Response } from 'got';
 import { HttpResponse, http } from 'msw';
 import { z } from 'zod';

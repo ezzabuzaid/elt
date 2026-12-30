@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 
-import { test } from '@zukhruf/parameterized-test';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import {
+  SqlServer,
+  type SqlServerDatabase as TestDatabase,
+} from '@testrig/sqlserver';
 import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
@@ -12,11 +17,6 @@ import {
   SqlServerLockTimeoutError,
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
-import { waitFor } from '@zukhruf/testing/async';
-import {
-  SqlServer,
-  type SqlServerDatabase as TestDatabase,
-} from '@zukhruf/testing/sqlserver';
 
 import {
   ChangeHistoryExpiredError,

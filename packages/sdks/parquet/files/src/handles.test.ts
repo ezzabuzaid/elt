@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 
+import { test } from '@testrig/parameterized';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { parquetWriteBuffer } from 'hyparquet-writer';
 
 import { ParquetColumnConflictError, ParquetFolder } from './index.ts';

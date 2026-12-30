@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { test } from '@zukhruf/parameterized-test';
-import { Msw } from '@zukhruf/testing/msw';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import { http } from 'msw';
 
 import {

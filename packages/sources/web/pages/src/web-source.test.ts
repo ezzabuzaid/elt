@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { waitFor } from '@testrig/eventually';
+import { test } from '@testrig/parameterized';
+import { Sqlite, type SqliteDatabase } from '@testrig/sqlite';
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
-import { test } from '@zukhruf/parameterized-test';
-import { waitFor } from '@zukhruf/testing/async';
-import { Sqlite, type SqliteDatabase } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
 

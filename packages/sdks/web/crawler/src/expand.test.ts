@@ -3,10 +3,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
 
+import { TestClock } from '@testrig/clock';
+import { test } from '@testrig/parameterized';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
-import { test } from '@zukhruf/parameterized-test';
-import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 
-import { test } from '@zukhruf/parameterized-test';
-import { TestClock } from '@zukhruf/testing/clock';
-import { Msw } from '@zukhruf/testing/msw';
+import { TestClock } from '@testrig/clock';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import got from 'got';
 import { HttpResponse, http } from 'msw';
 import { z } from 'zod';

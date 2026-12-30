@@ -4,18 +4,18 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   Latency,
   Proxy,
   type Toxic,
   type ToxicStub,
   Vanish,
-} from '@zukhruf/chaos';
+} from '@testrig/chaos';
+import { waitFor } from '@testrig/eventually';
+import { Postgres } from '@testrig/postgres';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Server, TcpEndpoint } from '@zukhruf/net';
-import { waitFor } from '@zukhruf/testing/async';
-import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
 import {

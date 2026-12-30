@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 
+import { test } from '@testrig/parameterized';
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
-import { test } from '@zukhruf/parameterized-test';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlserver';
 

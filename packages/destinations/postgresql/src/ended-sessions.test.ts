@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import { Postgres } from '@zukhruf/testing/postgres';
+import { Postgres } from '@testrig/postgres';
 import postgres from 'postgres';
 
 import {

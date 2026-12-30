@@ -9,9 +9,9 @@ import { buffer } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 
+import { TestClock } from '@testrig/clock';
 import type { Clock } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { TestClock } from '@zukhruf/testing/clock';
 import type { OAuth2Client } from 'google-auth-library';
 
 import {

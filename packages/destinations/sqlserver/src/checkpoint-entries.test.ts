@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SqlServer } from '@testrig/sqlserver';
 import { SemaphoreSlim } from '@zukhruf/async';
 import type { Format, Json } from '@zukhruf/checkpoint';
-import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
   Catalog,

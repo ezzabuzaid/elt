@@ -7,11 +7,11 @@ import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { Msw } from '@testrig/msw';
+import { test } from '@testrig/parameterized';
 import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
-import { Msw } from '@zukhruf/testing/msw';
 import { http } from 'msw';
 import { parseOffice } from 'officeparser';
 
@@ -1641,7 +1641,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const { SQLiteDestination, SQLiteSyncHistory, warehouse: fileWarehouse } = await import('@eltjs/elt-sqlite');
     const { open } = await import('@zukhruf/sqlite-open');
     const { SharePointClient } = await import('@eltjs/sdk-microsoft-sharepoint');
-    const { Msw } = await import('@zukhruf/testing/msw');
+    const { Msw } = await import('@testrig/msw');
     const { http } = await import('msw');
     const { SharePointSource } = await import(process.env.SOURCE);
     const tenant = '${TENANT}';

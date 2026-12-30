@@ -15,15 +15,16 @@
     }
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.876",
-    "@zukhruf/fs": "^0.8.876",
-    "@zukhruf/process": "^0.8.876",
+    "@zukhruf/async": "^0.8.900",
+    "@zukhruf/fs": "^0.8.900",
+    "@zukhruf/process": "^0.8.900",
     "google-auth-library": "^11.1.0",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
-    "@zukhruf/net": "^0.8.876",
-    "@zukhruf/testing": "^0.8.876",
+    "@testrig/clock": "^0.1.4",
+    "@testrig/msw": "^0.1.4",
+    "@zukhruf/net": "^0.8.900",
     "msw": "^3.0.10"
   }
 }
