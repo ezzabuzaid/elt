@@ -1018,3 +1018,26 @@ test(
     assert.deepEqual([...refused], ['the status is refused']);
   },
 );
+
+test('a view keeps the columns that it was declared with, and gives them to a reader of the declaration', () => {
+  const columns: Record<string, string> = { n: 'Number of records.' };
+  const view = new View({
+    into: new SqlServerDestination({
+      login: {
+        server: 'localhost',
+        database: 'data',
+        user: 'reader',
+        password: 'none',
+      },
+    }),
+    name: 'record_count',
+    description: 'How many records loaded.',
+    columns,
+    sql: 'SELECT count(*) AS n FROM records',
+  });
+
+  columns.late = 'Added after the declaration.';
+
+  assert.deepEqual(view.columns, { n: 'Number of records.' });
+  assert.throws(() => Object.assign(view.columns, { n: 'Other.' }), TypeError);
+});

@@ -37,6 +37,8 @@ export class View extends DerivedDataset<SQLiteTable> {
   // The SQLite file the view lives in, where a computed dataset after it
   // reads it.
   readonly into: SQLiteDestination;
+  // Each column with its description, as declared.
+  readonly columns: Readonly<Record<string, string>>;
   readonly #view: SQLiteView;
 
   constructor({
@@ -55,7 +57,8 @@ export class View extends DerivedDataset<SQLiteTable> {
     super();
     this.name = name;
     this.into = into;
-    this.#view = { name, description, columns, query: sql };
+    this.columns = Object.freeze({ ...columns });
+    this.#view = { name, description, columns: this.columns, query: sql };
     Object.freeze(this);
   }
 
@@ -102,7 +105,7 @@ export class View extends DerivedDataset<SQLiteTable> {
         for (const name of dataset.relations)
           standIn(database, name, () =>
             dataset instanceof View
-              ? Object.keys(dataset.#view.columns)
+              ? Object.keys(dataset.columns)
               : stored.all(name).map((row) => String(row.name)),
           );
       const recorded = recordedRelations(database).filter(

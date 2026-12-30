@@ -52,6 +52,8 @@ export class View extends DerivedDataset<PostgresTable> {
   // The database the view lives in, where a computed dataset after it reads
   // it.
   readonly into: PostgresDestination;
+  // Each column with its description, as declared.
+  readonly columns: Readonly<Record<string, string>>;
   readonly #view: PostgresView;
 
   constructor({
@@ -70,7 +72,8 @@ export class View extends DerivedDataset<PostgresTable> {
     super();
     this.name = name;
     this.into = into;
-    this.#view = { name, description, columns, query: sql };
+    this.columns = Object.freeze({ ...columns });
+    this.#view = { name, description, columns: this.columns, query: sql };
     checkView(this.#view);
     Object.freeze(this);
   }

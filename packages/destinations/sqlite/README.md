@@ -402,6 +402,7 @@ const unread = new View({
 
 Give the view to the pipeline in `derived`. `sqlite` is the `SQLiteDestination` of the copies.
 
+- `view.columns` gives the name of each column with its description, as declared. The object is a frozen copy.
 - A view names no inputs. Its SQL reads them. See [ADR 0001](./docs/adr/0001-a-view-names-no-inputs.md).
 - The view refreshes after the derived datasets that its SQL reads, wherever they are in `derived` ([elt ADR 0060](../../elt/docs/adr/0060-the-pipeline-orders-its-derived-datasets-by-what-they-read.md)). SQLite tells which ones: the view prepares its SQL on a read-only connection, with a TEMP table in the place of each view and table that the other datasets make in the same file, and an authorizer hears each name that SQLite resolves (`src/sqlite-reads.ts`). So the name of a CTE is not a read, a name in another case is, and a dataset of another file is not, whatever its name. A read through a stored view that the pipeline does not declare counts too. While a table that the SQL reads is not there, the view refreshes after the dataset that makes it.
 - elt cannot see that the view reads a dataset in the cases below. The view can then refresh before the dataset, and a computed dataset that reads the view can keep rows of an earlier refresh. Write the bare `<name>`, and give each CTE a name of its own: then the first three cases do not occur. A right order in `derived` helps too, but not while a dataset before the two cannot tell what it reads.

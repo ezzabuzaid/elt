@@ -52,6 +52,8 @@ export class View extends DerivedDataset<SqlServerTable> {
   // The database the view lives in, where a computed dataset after it reads
   // it.
   readonly into: SqlServerDestination;
+  // Each column with its description, as declared.
+  readonly columns: Readonly<Record<string, string>>;
   readonly #view: SqlServerView;
 
   constructor({
@@ -70,7 +72,8 @@ export class View extends DerivedDataset<SqlServerTable> {
     super();
     this.name = name;
     this.into = into;
-    this.#view = { name, description, columns, query: sql };
+    this.columns = Object.freeze({ ...columns });
+    this.#view = { name, description, columns: this.columns, query: sql };
     Object.freeze(this);
   }
 
