@@ -88,6 +88,7 @@ export {
   PassFinished,
   PassStarted,
   PassUnrecorded,
+  RefreshFailed,
   passChannels,
   type UnrecordedEnd,
   UpstreamChanged,

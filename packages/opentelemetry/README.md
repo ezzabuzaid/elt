@@ -41,11 +41,11 @@ await pipeline.run();
 
 The span of a pass is the active context of its pass, so a span that another instrumentation of the host starts in the pass, such as a SQL client's, is its child. That needs a context manager with `attach`, such as the one of `NodeSDK`; with another one the API warns once, and such spans stay roots.
 
-| Span       | From → to                        | Attributes                                                                                                                                             |
-| ---------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `elt.pass` | `PassStarted` → `PassFinished`   | `elt.connection`. An error when a copy did not load completely.                                                                                        |
-| `elt.pass` | `PassStarted` → `PassUnrecorded` | `elt.connection`, and `elt.failure_type` unless the pass itself threw. An error with the reason: the sync history has no record of how the pass ended. |
-| `elt.pass` | `PassFailed`, no length          | `elt.connection`, `elt.failure_type`. An error with the reason.                                                                                        |
+| Span       | From → to                        | Attributes                                                                                                                                                                                                  |
+| ---------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `elt.pass` | `PassStarted` → `PassFinished`   | `elt.connection`, `elt.pass.status` (`succeeded`, `partial`, `failed` or `cancelled`), and `elt.failure_type` when the pass is `partial` or `failed`. It is an error then, with the copies and the reasons. |
+| `elt.pass` | `PassStarted` → `PassUnrecorded` | `elt.connection`, and `elt.failure_type` unless the pass itself threw. An error with the reason: the sync history has no record of how the pass ended.                                                      |
+| `elt.pass` | `PassFailed`, no length          | `elt.connection`, `elt.failure_type`. An error with the reason.                                                                                                                                             |
 
 ## Metrics
 
@@ -55,10 +55,14 @@ The span of a pass is the active context of its pass, so a span that another ins
 
 ## Log records
 
-Each record is in the trace of its span, so a backend links the record and the span.
+A record of a pass is in the trace of its span, so a backend links the record and the span. A refresh has no span: when the commit of a pass asked for it, its record is in the trace of that pass.
 
-| Severity | When                                            | Attributes                                                                       |
-| -------- | ----------------------------------------------- | -------------------------------------------------------------------------------- |
-| INFO     | a pass starts and ends                          | as on the span                                                                   |
-| ERROR    | a connection made no pass                       | `elt.connection`, `elt.failure_type`, `exception.*`                              |
-| ERROR    | a pass ended with no record in its sync history | `elt.connection`, `elt.failure_type` unless the pass itself threw, `exception.*` |
+| Event name            | When                                                                | Severity                                                             | Attributes                                       |
+| --------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------ |
+| `elt.pass.start`      | a pass starts                                                       | INFO                                                                 | `elt.connection`                                 |
+| `elt.pass.finish`     | a pass ends. The body names the copies that failed and the reasons. | INFO when it is `succeeded` or `cancelled`, else by the failure type | as on the span                                   |
+| `elt.pass.unrecorded` | a pass ended with no record in its sync history                     | by the failure type, ERROR when the pass itself threw                | as on the span, `exception.*`                    |
+| `elt.pass.failure`    | a connection made no pass                                           | by the failure type                                                  | as on the span, `exception.*`                    |
+| `elt.refresh.failure` | a derived dataset started to fail, once for each run of failures    | by the failure type                                                  | `elt.dataset`, `elt.failure_type`, `exception.*` |
+
+A `transient` failure heals by itself, so its record is a WARN. A `config` or a `system` failure is an ERROR.

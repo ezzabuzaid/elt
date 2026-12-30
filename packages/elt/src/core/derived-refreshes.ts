@@ -15,6 +15,7 @@ import type { Taken } from './derived-lineage.ts';
 import { warnUnrecorded } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { LineageRecorder } from './lineage-recorder.ts';
+import { RefreshFailed, passChannels } from './pass-channels.ts';
 import { TakenError } from './taken-error.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -439,6 +440,9 @@ export class DerivedRefreshes<
     if (before === undefined || loses) {
       this.#started.push({ kind: 'refresh', dataset: dataset.name, error });
       this.#failed.broadcast();
+      passChannels.refreshFailure.publish(
+        new RefreshFailed(dataset.name, error, type),
+      );
     }
     this.#skipped.delete(member);
     // The members after it wait for it now, also one that failed before.

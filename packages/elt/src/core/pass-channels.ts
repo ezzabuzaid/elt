@@ -18,7 +18,8 @@ import type { WriteCount } from './writer.ts';
 // exactly one end, a finish or an unrecorded, as Node's TracingChannel always
 // produces an end for its start (ADR 0056). An upstream message is no end: it
 // follows the end of a pass, or comes from a check of a watch, with no pass
-// (ADR 0062).
+// (ADR 0062). Neither is a refreshFailure: a refresh that a commit asked for
+// can fail in the pass or after it.
 export const passChannels = {
   start: channel('elt:pass.start'),
   progress: channel('elt:copy.progress'),
@@ -26,6 +27,7 @@ export const passChannels = {
   unrecorded: channel('elt:pass.unrecorded'),
   failure: channel('elt:pass.failure'),
   upstream: channel('elt:stream.upstream'),
+  refreshFailure: channel('elt:refresh.failure'),
 };
 
 /**
@@ -126,6 +128,22 @@ export class PassFailed {
     failureType: FailureType,
   ) {
     this.connection = connection;
+    this.error = error;
+    this.failureType = failureType;
+  }
+}
+
+/**
+ * A derived dataset started to fail, as the DatasetFailure of a watch: once for
+ * each run of failures, and once more for a loss to another definition. error
+ * is the dataset's own, and failureType is what the dataset says of it.
+ */
+export class RefreshFailed {
+  readonly dataset: string;
+  readonly error: unknown;
+  readonly failureType: FailureType;
+  constructor(dataset: string, error: unknown, failureType: FailureType) {
+    this.dataset = dataset;
     this.error = error;
     this.failureType = failureType;
   }

@@ -17,12 +17,17 @@ import {
 
 import {
   CopyProgress,
+  type FailureType,
   PassFailed,
   PassFinished,
   PassStarted,
   PassUnrecorded,
+  RefreshFailed,
   errorMessage,
   passChannels,
+  passError,
+  passFailureType,
+  passStatus,
 } from '@eltjs/elt';
 import manifest from '@eltjs/elt-opentelemetry/package.json' with { type: 'json' };
 
@@ -32,7 +37,15 @@ const channels = [
   passChannels.finish,
   passChannels.unrecorded,
   passChannels.failure,
+  passChannels.refreshFailure,
 ];
+
+// The severity of each record of a failure: a transient one heals by itself.
+const severities = {
+  transient: 'WARN',
+  config: 'ERROR',
+  system: 'ERROR',
+} as const satisfies Record<FailureType, string>;
 
 /**
  * Turns what the passes of a pipeline publish on their diagnostics channels
@@ -111,6 +124,7 @@ export class EltInstrumentation extends InstrumentationBase {
     if (message instanceof PassFinished) this.#passFinished(message);
     if (message instanceof PassUnrecorded) this.#passUnrecorded(message);
     if (message instanceof PassFailed) this.#passFailed(message);
+    if (message instanceof RefreshFailed) this.#refreshFailed(message);
   }
 
   #passStarted(message: PassStarted) {
@@ -122,12 +136,13 @@ export class EltInstrumentation extends InstrumentationBase {
     );
     const attached = context.attach(trace.setSpan(context.active(), span));
     this.#passes.set(message, { span, attached });
-    this.#log(
-      'INFO',
-      `Connection ${message.connection.name} began a pass`,
+    this.#log({
+      eventName: 'elt.pass.start',
+      severity: 'INFO',
+      body: `Connection ${message.connection.name} began a pass`,
       attributes,
       span,
-    );
+    });
   }
 
   #progressed(message: CopyProgress) {
@@ -143,27 +158,32 @@ export class EltInstrumentation extends InstrumentationBase {
     else this.#committed.delete(copy);
   }
 
-  #passFinished(message: PassFinished) {
+  #passFinished({ connection, outcomes }: PassFinished) {
     const started = this.pass.getStore();
     if (started === undefined) return;
     const pass = this.#passes.get(started);
     this.#passes.delete(started);
     pass?.attached.dispose();
     const span = pass?.span;
-    this.#log(
-      'INFO',
-      `Connection ${message.connection.name} ended its pass`,
-      { 'elt.connection': message.connection.name },
+    const status = passStatus(outcomes);
+    const failureType = passFailureType(outcomes);
+    const error = passError(outcomes);
+    const attributes = {
+      'elt.connection': connection.name,
+      'elt.pass.status': status,
+      ...(failureType === null ? {} : { 'elt.failure_type': failureType }),
+    };
+    this.#log({
+      eventName: 'elt.pass.finish',
+      severity: failureType === null ? 'INFO' : severities[failureType],
+      body: `Connection ${connection.name} ended its pass: ${status}${error === null ? '' : `. ${error}`}`,
+      attributes,
       span,
-    );
-    const failed = message.outcomes.flatMap(({ copy, failures }) =>
-      failures.length > 0 ? [copy.id ?? copy.from.name] : [],
-    );
-    if (failed.length > 0)
-      span?.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: `${failed.join(', ')} did not load completely`,
-      });
+    });
+    span?.setAttributes(attributes);
+    // A cancelled pass can hold failures too, and it is no error.
+    if (failureType !== null && error !== null)
+      span?.setStatus({ code: SpanStatusCode.ERROR, message: error });
     span?.end();
   }
 
@@ -180,13 +200,14 @@ export class EltInstrumentation extends InstrumentationBase {
       'elt.connection': connection.name,
       ...(end.kind === 'broken' ? {} : { 'elt.failure_type': end.failureType }),
     };
-    this.#log(
-      'ERROR',
-      `Connection ${connection.name} ended a pass that its sync history did not record: ${errorMessage(end.error)}`,
+    this.#log({
+      eventName: 'elt.pass.unrecorded',
+      severity: end.kind === 'broken' ? 'ERROR' : severities[end.failureType],
+      body: `Connection ${connection.name} ended a pass that its sync history did not record: ${errorMessage(end.error)}`,
       attributes,
       span,
-      end.error,
-    );
+      exception: end.error,
+    });
     span?.setAttributes(attributes);
     span?.setStatus({
       code: SpanStatusCode.ERROR,
@@ -215,27 +236,49 @@ export class EltInstrumentation extends InstrumentationBase {
       message: errorMessage(message.error),
     });
     span.end(now);
-    this.#log(
-      'ERROR',
-      `Connection ${message.connection.name} made no pass: ${errorMessage(message.error)}`,
-      {
+    this.#log({
+      eventName: 'elt.pass.failure',
+      severity: severities[message.failureType],
+      body: `Connection ${message.connection.name} made no pass: ${errorMessage(message.error)}`,
+      attributes: {
         'elt.connection': message.connection.name,
         'elt.failure_type': message.failureType,
       },
       span,
-      message.error,
-    );
+      exception: message.error,
+    });
+  }
+
+  // A refresh that a commit asked for runs in the async context of its pass, so
+  // the record is in that pass's trace.
+  #refreshFailed({ dataset, error, failureType }: RefreshFailed) {
+    this.#log({
+      eventName: 'elt.refresh.failure',
+      severity: severities[failureType],
+      body: `Derived dataset ${dataset} did not refresh: ${errorMessage(error)}`,
+      attributes: { 'elt.dataset': dataset, 'elt.failure_type': failureType },
+      exception: error,
+    });
   }
 
   // A record in the context of its span, so it carries the span's trace.
-  #log(
-    severity: 'INFO' | 'ERROR',
-    body: string,
-    attributes: Attributes,
-    span: Span | undefined,
-    exception?: unknown,
-  ) {
+  #log({
+    eventName,
+    severity,
+    body,
+    attributes,
+    span,
+    exception,
+  }: {
+    readonly eventName: string;
+    readonly severity: 'INFO' | 'WARN' | 'ERROR';
+    readonly body: string;
+    readonly attributes: Attributes;
+    readonly span?: Span | undefined;
+    readonly exception?: unknown;
+  }) {
     this.logger.emit({
+      eventName,
       severityNumber: SeverityNumber[severity],
       severityText: severity,
       body,

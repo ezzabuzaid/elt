@@ -14,13 +14,16 @@ import {
   Copy,
   type CopyConfiguration,
   type DeclaredDataset,
+  DerivedDatasetError,
   Gauge,
   type LoadedRow,
   Pipeline,
+  RefreshFailed,
   Source,
   Stream,
   UniformRule,
   type Upstream,
+  passChannels,
 } from '@eltjs/elt';
 
 import {
@@ -884,6 +887,31 @@ test('views that read each other fail in a watch, which goes on and gives the er
   assert.deepEqual(
     events.toSorted((one, other) => one.localeCompare(other)),
     ['left_view: Error: no such table: right_view', 'pass'],
+  );
+});
+
+test('a view that every refresh of a run fails is published once on the refresh failure channel, with its error and failure type', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-order-');
+  const { view, pipeline } = warehouse(scratch.path);
+  const heard: RefreshFailed[] = [];
+  const hear = (message: unknown) => {
+    if (message instanceof RefreshFailed && message.dataset === 'told_view')
+      heard.push(message);
+  };
+  passChannels.refreshFailure.subscribe(hear);
+
+  try {
+    await assert.rejects(
+      pipeline([view('told_view', 'SELECT id, text FROM missing')]).run(),
+      DerivedDatasetError,
+    );
+  } finally {
+    passChannels.refreshFailure.unsubscribe(hear);
+  }
+
+  assert.deepEqual(
+    heard.map(({ error, failureType }) => [String(error), failureType]),
+    [['Error: no such table: missing', 'system']],
   );
 });
 

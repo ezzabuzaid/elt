@@ -10,9 +10,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
-import { SpanStatusCode, context, trace } from '@opentelemetry/api';
+import {
+  SeverityNumber,
+  SpanStatusCode,
+  context,
+  trace,
+} from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
+import {
+  InMemoryLogRecordExporter,
+  LoggerProvider,
+  SimpleLogRecordProcessor,
+} from '@opentelemetry/sdk-logs';
 import {
   InMemorySpanExporter,
   type ReadableSpan,
@@ -28,16 +38,21 @@ import {
   type ChangeSignal,
   Connection,
   Copy,
+  DerivedDatasetError,
+  type FailureType,
   Gauge,
   Pipeline,
+  RefreshFailed,
   Source,
   type SourceMessage,
   Stream,
   type Upstream,
+  passChannels,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
+  View,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -47,10 +62,14 @@ const exported = new InMemorySpanExporter();
 const tracerProvider = new TracerProvider({
   spanProcessors: [new SimpleSpanProcessor({ exporter: exported })],
 });
+const logged = new InMemoryLogRecordExporter();
 context.setGlobalContextManager(new AsyncLocalStorageContextManager());
 registerInstrumentations({
   instrumentations: [new EltInstrumentation(globalThis)],
   tracerProvider,
+  loggerProvider: new LoggerProvider({
+    processors: [new SimpleLogRecordProcessor({ exporter: logged })],
+  }),
 });
 
 // Another instrumentation of the host, such as a SQL client's: it names no
@@ -458,4 +477,98 @@ test("the history's record is finished in the span of the pass, and released aft
     ['finish', pass],
     ['release', pass],
   ]);
+});
+
+// What a view needs over a table that no file has, so every refresh fails.
+function overNothing(name: string, database: string) {
+  return {
+    into: new SQLiteDestination({ path: database }),
+    name,
+    description: 'A view of nothing.',
+    columns: { id: 'Its name.' },
+    sql: 'SELECT id FROM missing',
+  };
+}
+
+// The records of the dataset's failures.
+function failures(dataset: string) {
+  return logged
+    .getFinishedLogRecords()
+    .filter(({ attributes }) => attributes['elt.dataset'] === dataset);
+}
+
+test('a derived dataset that every refresh of a run fails is one ERROR record, in the trace of the pass whose commit asked for the refresh', async () => {
+  await using database = await new Sqlite().database();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [connection('feeds', new Rows(async () => {}), database.path)],
+    derived: [new View(overNothing('broken_view', database.path))],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), DerivedDatasetError);
+
+  assert.deepEqual(
+    failures('broken_view').map(
+      ({ eventName, severityNumber, body, attributes, spanContext }) => [
+        eventName,
+        severityNumber,
+        body,
+        attributes['elt.failure_type'],
+        attributes['exception.message'],
+        spanContext?.traceId,
+      ],
+    ),
+    [
+      [
+        'elt.refresh.failure',
+        SeverityNumber.ERROR,
+        'Derived dataset broken_view did not refresh: no such table: missing',
+        'system',
+        'no such table: missing',
+        passesOf('feeds')[0]?.spanContext().traceId,
+      ],
+    ],
+  );
+});
+
+test('a derived dataset that fails for a transient reason is a WARN record', async () => {
+  class LockedView extends View {
+    override failureType(): FailureType {
+      return 'transient';
+    }
+  }
+  await using database = await new Sqlite().database();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [connection('locks', new Rows(async () => {}), database.path)],
+    derived: [new LockedView(overNothing('locked_view', database.path))],
+    admission: new SemaphoreSlim(1),
+  });
+  // Stops the run at the failure, so it waits for no retry.
+  const controller = new AbortController();
+  const stop = (message: unknown) => {
+    if (message instanceof RefreshFailed && message.dataset === 'locked_view')
+      controller.abort();
+  };
+  passChannels.refreshFailure.subscribe(stop);
+
+  try {
+    await assert.rejects(
+      pipeline.run({ signal: controller.signal }),
+      DerivedDatasetError,
+    );
+  } finally {
+    passChannels.refreshFailure.unsubscribe(stop);
+  }
+
+  assert.deepEqual(
+    failures('locked_view').map(({ severityNumber, attributes }) => [
+      severityNumber,
+      attributes['elt.failure_type'],
+    ]),
+    [[SeverityNumber.WARN, 'transient']],
+  );
 });

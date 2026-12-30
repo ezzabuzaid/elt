@@ -13,5 +13,5 @@ The `elt.pass` span of one pass of one connection, from its start to its end. A 
 _Avoid_: Sync span, run span
 
 **Milestone record**:
-An INFO log record of the start or the end of a pass, in the trace of its span. The end of a pass that the sync history did not record is an ERROR record.
+A log record of the start or the end of a pass, in the trace of its span. Its end is an INFO record when the pass succeeded or was cancelled. After a failure, the record is a WARN when the failure is transient, and an ERROR when it is not.
 _Avoid_: Event, progress line
