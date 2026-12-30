@@ -11,7 +11,7 @@ import {
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { retryUntilReady } from '@testrig/eventually';
+import { waitFor } from '@testrig/eventually';
 import { test } from '@testrig/parameterized';
 import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -115,14 +115,10 @@ async function openLinuxMounts(
   return new LinuxMounts(directory, holder);
 }
 
-// Tries again, since macOS itself can use a disk for a moment. It counts tries
-// and not time: the other tests of the file hold the event loop for seconds.
-function hdiutil(...args: string[]): Promise<string> {
-  return retryUntilReady(() => run('hdiutil', ...args), {
-    retries: 10,
-    maxRetryTime: Infinity,
-    minTimeout: 1000,
-  });
+// Tries again until the test ends, since macOS itself can use a disk for a
+// moment.
+function hdiutil(signal: AbortSignal, ...args: string[]): Promise<string> {
+  return waitFor(() => run('hdiutil', ...args), { signal, interval: 1000 });
 }
 
 // macOS itself can hold the device of a disk, also one with no volume mounted.
@@ -131,10 +127,12 @@ function hdiutil(...args: string[]): Promise<string> {
 // is no -force, which would hide a file that the source leaves open.
 class MacMounts implements Mounts {
   readonly path: string;
+  readonly #signal: AbortSignal;
   readonly #mounted = new Set<string>();
 
-  constructor(directory: string) {
+  constructor(directory: string, signal: AbortSignal) {
     this.path = directory;
+    this.#signal = signal;
   }
 
   async disk(name: string): Promise<Disk> {
@@ -167,7 +165,7 @@ class MacMounts implements Mounts {
 
   async #hdiutil(...args: string[]): Promise<void> {
     try {
-      await hdiutil(...args);
+      await hdiutil(this.#signal, ...args);
     } catch (error) {
       this.#report(error);
       throw error;
@@ -215,7 +213,7 @@ class MacMounts implements Mounts {
     for (const at of [...this.#mounted].toReversed()) await this.#unmount(at);
     for (const [device = ''] of this.#attached(`${this.path}/`)) {
       try {
-        await hdiutil('detach', device);
+        await hdiutil(this.#signal, 'detach', device);
       } catch (error) {
         this.#report(error);
       }
@@ -223,9 +221,12 @@ class MacMounts implements Mounts {
   }
 }
 
-async function openMounts(directory: string): Promise<Mounts> {
+async function openMounts(
+  directory: string,
+  signal: AbortSignal,
+): Promise<Mounts> {
   return process.platform === 'darwin'
-    ? new MacMounts(directory)
+    ? new MacMounts(directory, signal)
     : openLinuxMounts(directory);
 }
 
@@ -321,11 +322,11 @@ void test.each(
     test(
       `a disk below a folder that ${name} keeps its rows and is named, and a run writes nothing once it is back`,
       mounts,
-      async () => {
+      async (t) => {
         await using scratch = await new TemporaryFiles().directory('host-', {
           files: { 'f/home.md': 'home' },
         });
-        await using machine = await openMounts(scratch.path);
+        await using machine = await openMounts(scratch.path, t.signal);
         const folder = join(machine.path, 'f');
         const usb = join(folder, 'usb');
         const disk = await machine.disk('usb');
@@ -361,11 +362,11 @@ void test.each(
 test(
   'an empty disk that covers a folder with files keeps their rows and is named, and a run writes nothing once it is gone',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-', {
       files: { 'f/home.md': 'home', 'f/usb/a.md': 'a' },
     });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const disk = await machine.disk('usb');
     const host = new Host(scratch.path);
     const source = new DirectorySource({
@@ -391,11 +392,11 @@ test(
 test(
   'a disk that never held a file is not named, neither while it is mounted nor once it is gone',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-', {
       files: { 'f/home.md': 'home' },
     });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const disk = await machine.disk('usb');
     mkdirSync(join(folder, 'usb'));
@@ -440,10 +441,10 @@ function writeMany(folder: string): void {
 test(
   'a first load that stops after it committed some files of a disk knows the disk, so its rows stay when it goes away',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const disk = await machine.disk('usb');
     disk.mount('f/usb');
@@ -465,10 +466,10 @@ test(
 test(
   'a load that stops while a disk is away does not forget the disk',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const disk = await machine.disk('usb');
     disk.mount('f/usb');
@@ -492,12 +493,12 @@ void test.each(['usb', 'usb/**'], (exclude) =>
   test(
     `a disk that went away and that ${exclude} excludes loses its rows and is not named, also once it is not excluded any more`,
     mounts,
-    async () => {
+    async (t) => {
       await using scratch = await new TemporaryFiles().directory('host-', {
         files: { 'f/home.md': 'home' },
       });
       mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-      await using machine = await openMounts(scratch.path);
+      await using machine = await openMounts(scratch.path, t.signal);
       const folder = join(machine.path, 'f');
       const disk = await machine.disk('usb');
       disk.mount('f/usb');
@@ -523,10 +524,10 @@ void test.each(['usb', 'usb/**'], (exclude) =>
 test(
   'a disk that went away from a disk with no file of its own loses its rows once it is excluded, and no disk is named',
   linuxOnly,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const cache = join(folder, 'data/cache');
     const outer = await machine.disk('outer');
@@ -551,10 +552,10 @@ test(
 test(
   'files in the empty mount point of a disk replace its rows, and the folder is then no disk',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const usb = join(machine.path, 'f/usb');
     const disk = await machine.disk('usb');
     disk.mount('f/usb');
@@ -581,11 +582,11 @@ test(
 test(
   'an empty disk in the place of another one, below a folder or as the folder itself, deletes nothing',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
     mkdirSync(join(scratch.path, 'g'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const below = join(machine.path, 'f');
     const itself = join(machine.path, 'g');
     const places = [];
@@ -626,10 +627,10 @@ test(
 test(
   'two disks, one on the other, that are away keep their rows and are both named, and only the inner one once the outer one is back',
   linuxOnly,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const usb = join(machine.path, 'f/usb');
     const outer = await machine.disk('outer');
     const inner = await machine.disk('inner');
@@ -661,10 +662,10 @@ test(
 test(
   'a disk that is away keeps its rows and is named while another disk is mounted below its path, whose files load and lose their rows as on any disk',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const cache = join(machine.path, 'f/data/cache');
     const outer = await machine.disk('outer');
     const inner = await machine.disk('inner');
@@ -701,10 +702,10 @@ test(
 test(
   'a folder that is itself a disk that went away fails and deletes nothing while another disk is mounted below its path',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f'));
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const itself = await machine.disk('itself');
     const inner = await machine.disk('inner');
@@ -732,10 +733,10 @@ test(
 test(
   'a folder that only holds disks can be made again: a disk that is not there yet is named, and a run writes nothing once it is back',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'media/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'media');
     const usb = join(folder, 'usb');
     const disk = await machine.disk('usb');
@@ -765,10 +766,10 @@ test(
 test(
   'a disk that goes away from a disk with no file of its own is named, and not the outer one',
   linuxOnly,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const card = join(machine.path, 'f/usb/card');
     const outer = await machine.disk('outer');
     const inner = await machine.disk('inner');
@@ -797,10 +798,10 @@ test(
 test(
   'a disk that is away keeps the rows that an empty disk below its path covered, once that disk is gone too',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const cache = join(machine.path, 'f/data/cache');
     const outer = await machine.disk('outer');
     const empty = await machine.disk('empty');
@@ -833,11 +834,11 @@ test(
 test(
   'an empty disk keeps the rows of the folder that it covers, once an empty disk on it is gone',
   linuxOnly,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-', {
       files: { 'f/data/cache/a.md': 'a' },
     });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const outer = await machine.disk('outer');
     const inner = await machine.disk('inner');
     const host = new Host(scratch.path);
@@ -865,11 +866,11 @@ test(
 test(
   'a disk that covers a folder with files keeps their rows also after a run that could not read a folder on it',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-', {
       files: { 'f/usb/x/a.md': 'a' },
     });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const refused = join(machine.path, 'f/usb/x');
     const disk = await machine.disk('usb');
     const host = new Host(scratch.path);
@@ -894,11 +895,11 @@ test(
 test(
   'an empty disk that covers a folder during a run, after the run read a file of it, deletes no rows and is named',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-', {
       files: { 'f/usb/a.md': 'a', 'f/usb/x/b.md': 'b' },
     });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const usb = join(machine.path, 'f/usb');
     const disk = await machine.disk('usb');
     // Mounts the disk once it reads the edited file, before the run lists the
@@ -932,10 +933,10 @@ test(
 test(
   'a disk that goes away during a run, after the run read its files, deletes no rows',
   mounts,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const usb = join(machine.path, 'f/usb');
     const disk = await machine.disk('usb');
     disk.mount('f/usb');
@@ -971,10 +972,10 @@ test(
 test(
   'a file with a time that no row can hold is named and keeps its row, and the others load',
   linuxOnly,
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('host-');
     mkdirSync(join(scratch.path, 'f'), { recursive: true });
-    await using machine = await openMounts(scratch.path);
+    await using machine = await openMounts(scratch.path, t.signal);
     const folder = join(machine.path, 'f');
     const far = await machine.disk('far');
     far.mount('f');
