@@ -34,8 +34,7 @@ const reading = { clock: globalThis, signal: undefined };
 
 const sqlServer = new SqlServer({ environment: process.env });
 
-// A real db_datareader identity, with the additional grants this test needs.
-// The database belongs to Zukhruf; this scope owns only the server login. Its
+// A real db_datareader identity, with the additional grants this test needs. Its
 // password holds a semicolon and braces, which an address carries whole.
 async function readOnlyLogin(
   database: TestDatabase,
@@ -43,36 +42,16 @@ async function readOnlyLogin(
   setup: string,
 ) {
   await using resources = new AsyncDisposableStack();
-  const user = `reader_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const { user, config } = resources.use(await database.login());
   const password = `Reader;{${randomUUID()}}`;
   await admin.query(
-    `CREATE LOGIN [${user}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF`,
-    {},
-  );
-  // SQL Server refuses to drop a login that is logged in, and a connection
-  // closed while it streamed stays logged in for a moment after the client
-  // lets go, so the drop waits up to five seconds for its sessions to end.
-  resources.defer(async () => {
-    await admin.query(
-      `
-      DECLARE @waited int = 0;
-      WHILE EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'${user}') AND @waited < 100
-      BEGIN
-        WAITFOR DELAY '00:00:00.050';
-        SET @waited += 1;
-      END;
-      DROP LOGIN [${user}];`,
-      {},
-    );
-  });
-  await admin.query(
-    `CREATE USER [${user}] FOR LOGIN [${user}]; ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
+    `ALTER LOGIN [${user}] WITH PASSWORD = '${password}'; ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
     {},
   );
   const owned = resources.move();
   return {
     user: `[${user}]`,
-    login: { ...database.config, user, password, trustServerCertificate: true },
+    login: { ...config, password, trustServerCertificate: true },
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }

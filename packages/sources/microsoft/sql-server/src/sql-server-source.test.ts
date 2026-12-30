@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { hash, randomUUID } from 'node:crypto';
+import { hash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { Socket, SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
@@ -62,49 +62,22 @@ const postgresServer = new Postgres({ environment: process.env }).template({
 });
 
 // A real db_datareader identity, with the additional grants this test needs.
-// The database belongs to Zukhruf; this scope owns only the server login.
 async function readOnlyLogin(
   database: TestDatabase,
   admin: MssqlDataSource,
   setup: string,
 ) {
   await using resources = new AsyncDisposableStack();
-  const user = `reader_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const password = `Reader-${randomUUID()}`;
+  const { user, config } = resources.use(await database.login());
   await admin.query(
-    `CREATE LOGIN [${user}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF`,
-    {},
-  );
-  // SQL Server refuses to drop a login that is logged in, and a connection
-  // closed while it streamed stays logged in for a moment after the client
-  // lets go, so the drop waits up to five seconds for its sessions to end.
-  resources.defer(async () => {
-    await admin.query(
-      `
-      DECLARE @waited int = 0;
-      WHILE EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'${user}') AND @waited < 100
-      BEGIN
-        WAITFOR DELAY '00:00:00.050';
-        SET @waited += 1;
-      END;
-      DROP LOGIN [${user}];`,
-      {},
-    );
-  });
-  await admin.query(
-    `CREATE USER [${user}] FOR LOGIN [${user}]; ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
+    `ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
     {},
   );
   const owned = resources.move();
   return {
     login: user,
     user: `[${user}]`,
-    address: {
-      ...database.config,
-      user,
-      password,
-      trustServerCertificate: true,
-    },
+    address: { ...config, trustServerCertificate: true },
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
