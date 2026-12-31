@@ -19,7 +19,7 @@ import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { type SQLiteDestination, sameFile } from './sqlite-destination.ts';
 import { identifiers } from './sqlite-identifiers.ts';
 import { holdClaim, recordedRelations } from './sqlite-lineage.ts';
-import { directReads, standIn } from './sqlite-reads.ts';
+import { declaredColumns, directReads, standIn } from './sqlite-reads.ts';
 import { recordSkipped } from './sqlite-skipped.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import {
@@ -59,6 +59,7 @@ export class View extends DerivedDataset<SQLiteTable> {
     this.into = into;
     this.columns = Object.freeze({ ...columns });
     this.#view = { name, description, columns: this.columns, query: sql };
+    declaredColumns.set(this, new Map([[name, Object.keys(this.columns)]]));
     Object.freeze(this);
   }
 
@@ -78,8 +79,8 @@ export class View extends DerivedDataset<SQLiteTable> {
   }
 
   // SQLite tells which relations the SQL names, with a stand-in for each one
-  // that a dataset of among makes in this file. A View declares its columns,
-  // so it need not be there; each other relation has its columns in the file.
+  // that a dataset of among makes in this file. A relation whose columns its
+  // dataset declares need not be there; each other one has them in the file.
   // The names need one more question, with a stand-in for each dataset that the
   // file recorded too, so they do not depend on what the pipeline declares.
   override async reads({
@@ -103,10 +104,12 @@ export class View extends DerivedDataset<SQLiteTable> {
       );
       for (const dataset of here)
         for (const name of dataset.relations)
-          standIn(database, name, () =>
-            dataset instanceof View
-              ? Object.keys(dataset.columns)
-              : stored.all(name).map((row) => String(row.name)),
+          standIn(
+            database,
+            name,
+            () =>
+              declaredColumns.get(dataset)?.get(name) ??
+              stored.all(name).map((row) => String(row.name)),
           );
       const recorded = recordedRelations(database).filter(
         (name) => !makers.has(name.toLowerCase()),

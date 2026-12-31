@@ -76,6 +76,14 @@ export class SQLitePartsTable {
     return [this.#view.name, this.name];
   }
 
+  // The columns of each relation of names.
+  get columns(): ReadonlyMap<string, readonly string[]> {
+    return new Map([
+      [this.#view.name, this.#columns],
+      [this.name, this.#written],
+    ]);
+  }
+
   // The relations that the declaration makes: the view, the table and its
   // history.
   get relations(): readonly string[] {
@@ -99,7 +107,7 @@ export class SQLitePartsTable {
 
   // Makes the history with the table.
   create(database: DatabaseSync): void {
-    this.#history.create(database, this.#written);
+    this.#history.create(database, this.#written.map(quoteIdentifier));
   }
 
   // Before a new declaration replaces the table, the history keeps each of
@@ -150,7 +158,7 @@ export class SQLitePartsTable {
         .all(key)
         .map(({ seq, hash }) => [Number(seq), String(hash)]),
     );
-    const written = this.#written;
+    const written = this.#written.map(quoteIdentifier);
     const upsert = database.prepare(
       `INSERT INTO ${table} (${written.join(', ')}) VALUES (${written.map(() => '?').join(', ')}) ON CONFLICT (${keyColumn}, "seq") DO UPDATE SET ${written
         .slice(2)
@@ -192,10 +200,8 @@ export class SQLitePartsTable {
       .run(key, parts.length);
   }
 
-  // The quoted columns that each row holds.
-  get #written(): string[] {
-    return [...this.#columns, 'committed_in', '_elt_row_hash'].map(
-      quoteIdentifier,
-    );
+  // The columns that each row holds.
+  get #written(): readonly string[] {
+    return [...this.#columns, 'committed_in', '_elt_row_hash'];
   }
 }

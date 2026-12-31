@@ -3,6 +3,19 @@ import { type DatabaseSync, constants } from 'node:sqlite';
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { SQLITE_ERROR, sqliteResultCode } from '@zukhruf/sqlite-open';
 
+import type { DerivedDataset } from '@eltjs/elt';
+
+import type { SQLiteTable } from './sqlite-table.ts';
+
+// The columns of each relation of a dataset, by its name, as the refresh of
+// the dataset makes them. Each dataset whose declaration tells them puts them
+// here when it is made; one of another package has none. They are here and not
+// in a member of the dataset, which would be public.
+export const declaredColumns = new WeakMap<
+  DerivedDataset<SQLiteTable>,
+  ReadonlyMap<string, readonly string[]>
+>();
+
 // Makes a TEMP table that stands for a relation: SQLite resolves a bare name
 // to it first, so it does not go on to what a stored view of that name reads.
 // A relation has none when it is not there, when SQLite cannot read its

@@ -22,6 +22,7 @@ import {
   Source,
   Stream,
   UniformRule,
+  UniformTableRule,
   type Upstream,
   passChannels,
 } from '@eltjs/elt';
@@ -121,6 +122,47 @@ class Keep extends UniformRule<string, typeof text, readonly ['id', 'text']> {
     this.#calls.push(this.#name);
     return inputs.map((input) => ({ value: { text: input } }));
   }
+}
+
+const at = {
+  at: { description: 'Where the part starts.', type: 'integer' },
+} as const;
+
+// Gives the text of a row back as its one part.
+class KeepParts extends UniformTableRule<
+  string,
+  typeof text,
+  typeof at,
+  readonly ['id', 'text']
+> {
+  readonly key = { name: 'id', description: 'Note id.' };
+  readonly output = text;
+  readonly place = at;
+  readonly batch = 100;
+  readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
+
+  read(row: LoadedRow<'id' | 'text'>) {
+    return { key: String(row.id), input: String(row.text) };
+  }
+
+  async madeBy() {
+    return 'keep-parts-v1';
+  }
+
+  async compute(inputs: readonly string[]) {
+    return inputs.map((input) => ({
+      parts: [{ text: input, at: 0 }] as const,
+    }));
+  }
+}
+
+// Every order of a list.
+function orders<Item>(list: readonly Item[]): Item[][] {
+  if (list.length === 0) return [[]];
+  return list.flatMap((first, index) =>
+    orders(list.toSpliced(index, 1)).map((rest) => [first, ...rest]),
+  );
 }
 
 // Some derived datasets that the pipeline refreshes as one.
@@ -453,13 +495,13 @@ test('a composite with a member that reads a dataset listed after it waits for t
   ]);
 });
 
-test('composites whose views cannot tell what they read before the first refresh keep the order of a right list then, and refresh in the order of what they read in any list after it', async () => {
+test('composites whose views read what the composite makes refresh in the order of what they read, in a right list on a new file and in any list after it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-order-');
   const { path, source, notes, calls, view, computed, pipeline } = warehouse(
     scratch.path,
   );
   // The view of the composite reads the raw table of its computed dataset,
-  // which is not there before the composite refreshed.
+  // which is not in the file before the composite refreshed.
   const composite = (name: string, from: SQLiteTable | View) =>
     new Together(`${name}_pair`, [
       computed(name, from),
@@ -485,6 +527,89 @@ test('composites whose views cannot tell what they read before the first refresh
   assert.deepEqual(rows(path, 'SELECT id, text FROM high_view'), [
     { id: 'n1', text: 'new' },
   ]);
+});
+
+void test.each(
+  [
+    [
+      'the computed dataset of the composite',
+      () => new Keep('made', []),
+      'made',
+      'TRUE',
+    ],
+    [
+      'the raw table of that dataset',
+      () => new Keep('made', []),
+      'raw_made',
+      "made.committed_in > 0 AND made._elt_row_hash <> ''",
+    ],
+    [
+      'the parts of a table rule',
+      () => new KeepParts(),
+      'made_parts',
+      'made.seq = 0',
+    ],
+    [
+      'the raw table of those parts',
+      () => new KeepParts(),
+      'raw_made_parts',
+      "made.seq = 0 AND made.committed_in > 0 AND made._elt_row_hash <> ''",
+    ],
+  ] as const,
+  ([relation, rule, name, condition]) =>
+    test(`composites, each with a view that reads ${relation}, one over the other, and a reader are made by the first run of a new file, in every order of the list`, async () => {
+      for (const order of orders([0, 1, 2, 3])) {
+        await using scratch = await new TemporaryFiles().directory(
+          'elt-order-',
+        );
+        const { path, destination, view, pipeline } = warehouse(scratch.path);
+        const composite = (prefix: string, from: View) => {
+          const over = view(
+            `${prefix}_rows`,
+            `SELECT source.id, made.text FROM ${name.replace('made', `${prefix}_made`)} AS made JOIN ${from.name} AS source ON source.id = made.id WHERE ${condition}`,
+          );
+          const both = new Together(prefix, [
+            new ComputedDataset({
+              into: destination,
+              name: `${prefix}_made`,
+              description: 'What the rule made.',
+              from: [from],
+              compute: rule(),
+            }),
+            over,
+          ]);
+          return { both, over };
+        };
+        const clean = view('clean', 'SELECT id, text FROM notes');
+        const one = composite('one', clean);
+        const two = composite('two', one.over);
+        const reader = view('reader', 'SELECT id, text FROM two_rows');
+        const right = [clean, one.both, two.both, reader];
+
+        await pipeline(order.flatMap((index) => right[index] ?? [])).run();
+
+        assert.deepEqual(rows(path, 'SELECT id, text FROM reader'), [
+          { id: 'n1', text: 'old' },
+        ]);
+      }
+    }),
+);
+
+test('a view that reads a column which the computed dataset does not declare fails the run with the error of the store', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-order-');
+  const { notes, view, computed, pipeline } = warehouse(scratch.path);
+
+  await assert.rejects(
+    pipeline([
+      view('over', 'SELECT id, title AS text FROM made'),
+      computed('made', notes),
+    ]).run(),
+    {
+      name: 'DerivedDatasetError',
+      dataset: 'over',
+      message: 'Derived dataset over failed: no such column: title',
+    },
+  );
 });
 
 test('a CTE with the name of another dataset is no read of it: a view that the other one reads refreshes', async () => {

@@ -41,6 +41,7 @@ import { identifiers, rawTable } from './sqlite-identifiers.ts';
 import { holdClaim } from './sqlite-lineage.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
+import { declaredColumns } from './sqlite-reads.ts';
 import {
   ruleColumnTypes,
   ruleValue,
@@ -205,7 +206,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             : compute.output,
       }),
     );
+    // A stored table can have the columns of an older declaration, until the
+    // refresh makes it again.
+    declaredColumns.set(
+      this,
+      new Map([
+        [this.name, this.#columns],
+        [this.#table, this.#written],
+        ...('parts' in this.#compute ? this.#compute.parts.columns : []),
+      ]),
+    );
     Object.freeze(this);
+  }
+
+  // The columns that each output row holds in the table.
+  get #written(): readonly string[] {
+    return [...this.#columns, 'committed_in', '_elt_row_hash'];
   }
 
   // The relations that a refresh makes for readers and for a View after the
@@ -499,9 +515,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       let number: number | undefined;
       return () => (number ??= load.commit());
     };
-    const written = [...this.#columns, 'committed_in', '_elt_row_hash'].map(
-      quoteIdentifier,
-    );
+    const written = this.#written.map(quoteIdentifier);
     const kept = transaction(
       database,
       () => {
