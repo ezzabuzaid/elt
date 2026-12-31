@@ -145,7 +145,7 @@ await new Pipeline({
 
 ## How to use it
 
-1. Make a `SharePointClient` from the app registration of Microsoft Entra ID: the tenant ID, the client ID and a client secret. The host reads these values, for example from its environment. The source and the SDK read no environment variable.
+1. Make a `SharePointClient` from the app registration of Microsoft Entra ID: the tenant ID and a sign-in, which is the client ID with a client secret or a token credential that the host makes. The host reads these values, for example from its environment. The source and the SDK read no environment variable.
 2. Make a `SharePointSource` with the client and the URL of each site. To load only some folders of a site, give the site as `{ url, folders }` (see [Scope](#scope)). The identity of the source is `sharepoint:<tenantId>`, the tenant of the client.
 3. Copy each stream with `syncMode: 'incremental'` and `destinationSyncMode: 'append_dedup'`. Each stream deduplicates on its primary key and sends deletions. Give each copy an ID that holds the source identity, such as `sharepoint:<tenantId>/driveItems`, so that two tenants can be in one pipeline.
 4. To get the text of documents, store the files of `driveItems` with `file.accepting(parser).store(files)`, and derive their text with a `DocumentText` computed dataset (see [elt](../../../elt/README.md#attachment-text)). A file that the parser cannot read gets a row with its error in the dataset, and fails no copy.
@@ -265,7 +265,7 @@ Graph sends change notifications (webhooks) only to a public URL, so the source 
 - `pages` asks Graph for the canvas of each page on each read: one request for each page.
 - A delta can give the same item more than once. The last one is the current one, and the copy keeps it.
 - Graph documents that a drive delta can leave out `parentReference.path` and `cTag`. Then `path` and `cTag` are `NULL`.
-- The client takes a client secret, not a certificate.
+- The client takes a client secret or a token credential; a host with a certificate gives a credential such as `ClientCertificateCredential` of `@azure/identity`.
 
 ## Live checks
 

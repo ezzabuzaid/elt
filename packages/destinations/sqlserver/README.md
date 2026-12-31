@@ -94,7 +94,7 @@ The run loads the two rows into the raw table `_warehouse.raw_tasks`, and reader
 | `SqlServerDestination`: the four destination sync modes, evolve, reload, reader views, extended properties                                                                                                                                                                       | Native `VECTOR` over TDS, when tedious has it ([tedious #1841](https://github.com/tediousjs/tedious/pull/1841))                     | A search API: the retriever of `@zukhruf/retrieval` searches the vectors ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)) |
 | Numbered commits, positions, history, readings, retention, a clear that forgets                                                                                                                                                                                                  | `float16` vector columns (`HalfVector`), for a model of more than 1,998 dimensions, such as `text-embedding-3-large` (3,072)        | System-versioned temporal tables as the history ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md))                   |
 | `View` and `ComputedDataset`, with `vector(n)` rule columns as `VECTOR(n)` and declared nonclustered indexes; `TableIndexes` with `diskAnn()` for the DiskANN index of a base table in `marts`                                                                                   | A bulk load through Azure Blob Storage and `BULK INSERT`, as the bulk mode of Airbyte, when a load is too slow through JSON batches | An ORM, or a query builder over the reader's SQL                                                                                                                       |
-| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status` and `catalog`), `grantReading`, `readPassStatus`, `readDerivedStatus`                                                                                                                               | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                                      |
+| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status` and `catalog`), `grantReading`, `readPassStatus`, `readDerivedStatus`; a login by a token credential of Microsoft Entra ID, such as a managed identity (`signIn`)                                   |                                                                                                                                     | An `mssql://` URL                                                                                                                                                      |
 | The prerequisites in other packages: the `vector` rule column of elt, `dimensions` on `Embedding`, and the extraction of the rules that the destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) | SQL Server 2022 and older, which have no `VECTOR` and no `JSON` type                                                                | A migration of stored data between versions (elt AGENTS.md: stored data is disposable)                                                                                 |
 
 ### What the first release does
@@ -666,9 +666,10 @@ type SqlServerLogin = {
   server: string;
   port?: number;
   database: string;
-  user: string;
-  password: string;
   trustServerCertificate?: boolean;
+  signIn:
+    | { kind: 'password'; user: string; password: string }
+    | { kind: 'credential'; credential: TokenCredential };
 };
 
 class SqlServerDestination extends Destination<SqlServerTable, 'sqlserver'> {

@@ -21,7 +21,7 @@ These rules are the same in both copies:
 **`retry.ts` → `graph-retry.ts`.**
 
 - The transport. google-auth gives the fields `signal`, `retry`, `retryConfig.shouldRetry` and `retryConfig.retryBackoff`; the last two read a `GaxiosError`. `signal` is one of them, so that one argument stops the request and the wait and both reject with its reason. This package gives no such field, because `Graph.get` holds the signal and passes it to `fetch` and to `delay`. It gives one function, `retryWait(response, attempt, now)`, over the `Response` of `fetch`: the wait before the next try, or `undefined` when there is none. The loop and the `delay` are in `Graph.get` (`graph.ts`).
-  Why: this package sends its requests with `fetch`. MSAL gets the token, so no gaxios client exists here.
+  Why: this package sends its requests with `fetch`. MSAL or the credential of the host gets the token, so no gaxios client exists here.
 - The count of tries. google-auth reads it from the error (`attemptsOf`: gaxios keeps `currentRetryAttempt` on the request of the error). This package gets it from the loop of `Graph.get`. `attemptsOf` is not copied.
   Why: `fetch` keeps no count.
 - The statuses. google-auth sends again on a rate limit (`isRateLimit`: 429, or 403 with a rate-limit reason, and the `rateLimitReasons` of the caller) and on 408, 500, 502, 503 and 504. This package sends again on 429, 503 and 504 only. `isRateLimit` and `rateLimitReasons` are not copied.
