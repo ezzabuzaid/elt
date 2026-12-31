@@ -43,7 +43,7 @@
   },
   "dependencies": {
     "@eltjs/codec-sitemap": "^0.12.0",
-    "@zukhruf/async": "^0.8.900",
+    "@zukhruf/async": "^0.8.901",
     "fast-xml-parser": "^5.12.1",
     "fast-xml-validator": "^1.4.2",
     "feedscout": "2.2.1",
@@ -58,14 +58,14 @@
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@testrig/clock": "^0.1.4",
-    "@testrig/msw": "^0.1.4",
-    "@testrig/parameterized": "^0.1.1",
+    "@testrig/clock": "^0.1.5",
+    "@testrig/msw": "^0.1.5",
+    "@testrig/parameterized": "^0.1.5",
     "@types/html-encoding-sniffer": "3.0.2",
     "@types/http-cache-semantics": "4.2.0",
     "@types/jsdom": "28.0.3",
-    "@zukhruf/net": "^0.8.900",
-    "@zukhruf/process": "^0.8.900",
+    "@zukhruf/net": "^0.8.901",
+    "@zukhruf/process": "^0.8.901",
     "msw": "^3.0.10"
   }
 }

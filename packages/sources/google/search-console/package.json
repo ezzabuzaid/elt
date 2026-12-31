@@ -13,17 +13,17 @@
     "@eltjs/elt": "*",
     "@eltjs/google-auth": "0.0.1",
     "@eltjs/sdk-google-search-console": "0.0.1",
-    "@zukhruf/async": "^0.8.900",
-    "@zukhruf/mutex": "^0.8.900",
-    "@zukhruf/snapshot-differential": "^0.8.900",
+    "@zukhruf/async": "^0.8.901",
+    "@zukhruf/mutex": "^0.8.901",
+    "@zukhruf/snapshot-differential": "^0.8.901",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
     "@eltjs/elt-postgresql": "*",
-    "@testrig/eventually": "^0.1.4",
-    "@testrig/msw": "^0.1.4",
-    "@testrig/parameterized": "^0.1.1",
-    "@testrig/postgres": "^0.1.4",
+    "@testrig/eventually": "^0.1.5",
+    "@testrig/msw": "^0.1.5",
+    "@testrig/parameterized": "^0.1.5",
+    "@testrig/postgres": "^0.1.5",
     "msw": "^3.0.10",
     "postgres": "^4.3.0"
   }

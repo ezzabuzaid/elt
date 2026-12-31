@@ -12,13 +12,13 @@
   "dependencies": {
     "@eltjs/codec-sitemap": "*",
     "@eltjs/google-auth": "0.0.1",
-    "@zukhruf/async": "^0.8.900",
+    "@zukhruf/async": "^0.8.901",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@testrig/msw": "^0.1.4",
-    "@testrig/parameterized": "^0.1.1",
+    "@testrig/msw": "^0.1.5",
+    "@testrig/parameterized": "^0.1.5",
     "msw": "^3.0.10"
   }
 }

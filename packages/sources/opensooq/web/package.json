@@ -27,11 +27,11 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@testrig/sqlite": "^0.1.4",
+    "@testrig/sqlite": "^0.1.5",
     "@types/jsdom": "28.0.3",
-    "@zukhruf/fs": "^0.8.900",
-    "@zukhruf/net": "^0.8.900",
-    "@zukhruf/process": "^0.8.900",
-    "@zukhruf/sqlite-open": "^0.8.900"
+    "@zukhruf/fs": "^0.8.901",
+    "@zukhruf/net": "^0.8.901",
+    "@zukhruf/process": "^0.8.901",
+    "@zukhruf/sqlite-open": "^0.8.901"
   }
 }

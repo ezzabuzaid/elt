@@ -13,7 +13,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@testrig/msw": "^0.1.4",
+    "@testrig/msw": "^0.1.5",
     "msw": "^3.0.10"
   }
 }

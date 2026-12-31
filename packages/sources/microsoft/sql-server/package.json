@@ -40,19 +40,19 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.900",
-    "@zukhruf/sql": "^0.8.900",
+    "@zukhruf/async": "^0.8.901",
+    "@zukhruf/sql": "^0.8.901",
     "mssql": "^12.8.5"
   },
   "devDependencies": {
     "@eltjs/elt-postgresql": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
-    "@testrig/chaos": "^0.1.2",
-    "@testrig/eventually": "^0.1.4",
-    "@testrig/parameterized": "^0.1.1",
-    "@testrig/postgres": "^0.1.4",
-    "@testrig/sqlserver": "^0.1.4",
-    "@zukhruf/net": "^0.8.900",
+    "@testrig/chaos": "^0.1.5",
+    "@testrig/eventually": "^0.1.5",
+    "@testrig/parameterized": "^0.1.5",
+    "@testrig/postgres": "^0.1.5",
+    "@testrig/sqlserver": "^0.1.5",
+    "@zukhruf/net": "^0.8.901",
     "postgres": "^4.3.0"
   }
 }

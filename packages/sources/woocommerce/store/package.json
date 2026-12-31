@@ -25,10 +25,10 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@testrig/sqlite": "^0.1.4",
+    "@testrig/sqlite": "^0.1.5",
     "@types/html-to-text": "9.0.4",
-    "@zukhruf/fs": "^0.8.900",
-    "@zukhruf/net": "^0.8.900",
-    "@zukhruf/sqlite-open": "^0.8.900"
+    "@zukhruf/fs": "^0.8.901",
+    "@zukhruf/net": "^0.8.901",
+    "@zukhruf/sqlite-open": "^0.8.901"
   }
 }
