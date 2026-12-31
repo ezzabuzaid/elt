@@ -13,15 +13,15 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-slack-desktop": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.902"
+    "@zukhruf/snapshot-differential": "^0.8.903"
   },
   "devDependencies": {
     "@eltjs/codec-chromium-indexeddb": "0.0.1",
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
     "@testrig/eventually": "^0.1.5",
-    "@zukhruf/fs": "^0.8.902",
-    "@zukhruf/sqlite-open": "^0.8.902",
-    "@zukhruf/tcc": "^0.8.902"
+    "@zukhruf/fs": "^0.8.903",
+    "@zukhruf/sqlite-open": "^0.8.903",
+    "@zukhruf/tcc": "^0.8.903"
   }
 }

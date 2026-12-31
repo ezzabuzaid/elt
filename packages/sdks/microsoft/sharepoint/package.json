@@ -38,13 +38,13 @@
   "dependencies": {
     "@azure/core-auth": "^1.11.0",
     "@azure/msal-node": "^7.2.2",
-    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/async": "^0.8.903",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@testrig/msw": "^0.1.5",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/fs": "^0.8.903",
     "msw": "^3.0.10"
   }
 }

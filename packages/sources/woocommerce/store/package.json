@@ -27,8 +27,8 @@
     "@eltjs/elt-sqlite": "*",
     "@testrig/sqlite": "^0.1.5",
     "@types/html-to-text": "9.0.4",
-    "@zukhruf/fs": "^0.8.902",
-    "@zukhruf/net": "^0.8.902",
-    "@zukhruf/sqlite-open": "^0.8.902"
+    "@zukhruf/fs": "^0.8.903",
+    "@zukhruf/net": "^0.8.903",
+    "@zukhruf/sqlite-open": "^0.8.903"
   }
 }

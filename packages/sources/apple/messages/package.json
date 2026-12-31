@@ -19,9 +19,9 @@
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
     "@testrig/eventually": "^0.1.5",
-    "@zukhruf/database": "^0.8.902",
-    "@zukhruf/fs": "^0.8.902",
-    "@zukhruf/pool": "^0.8.902",
-    "@zukhruf/sqlite-open": "^0.8.902"
+    "@zukhruf/database": "^0.8.903",
+    "@zukhruf/fs": "^0.8.903",
+    "@zukhruf/pool": "^0.8.903",
+    "@zukhruf/sqlite-open": "^0.8.903"
   }
 }

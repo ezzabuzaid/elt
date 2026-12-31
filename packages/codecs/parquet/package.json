@@ -43,7 +43,7 @@
   "devDependencies": {
     "@testrig/duckdb": "^0.1.5",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/fs": "^0.8.903",
     "fast-check": "^5.0.1",
     "hyparquet-writer": "^0.18.12"
   }

@@ -40,8 +40,8 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.902",
-    "@zukhruf/sql": "^0.8.902",
+    "@zukhruf/async": "^0.8.903",
+    "@zukhruf/sql": "^0.8.903",
     "mssql": "^12.8.5"
   },
   "devDependencies": {
@@ -52,7 +52,7 @@
     "@testrig/parameterized": "^0.1.5",
     "@testrig/postgres": "^0.1.5",
     "@testrig/sqlserver": "^0.1.5",
-    "@zukhruf/net": "^0.8.902",
+    "@zukhruf/net": "^0.8.903",
     "postgres": "^4.3.0"
   }
 }

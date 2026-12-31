@@ -18,9 +18,9 @@
     "@eltjs/elt-sqlite": "*",
     "@testrig/eventually": "^0.1.5",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/async": "^0.8.902",
-    "@zukhruf/database": "^0.8.902",
-    "@zukhruf/fs": "^0.8.902",
-    "@zukhruf/sqlite-open": "^0.8.902"
+    "@zukhruf/async": "^0.8.903",
+    "@zukhruf/database": "^0.8.903",
+    "@zukhruf/fs": "^0.8.903",
+    "@zukhruf/sqlite-open": "^0.8.903"
   }
 }

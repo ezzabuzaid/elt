@@ -59,7 +59,7 @@
     "@testrig/parameterized": "^0.1.5",
     "@types/html-to-text": "9.0.4",
     "@types/http-link-header": "1.0.7",
-    "@zukhruf/net": "^0.8.902",
-    "@zukhruf/process": "^0.8.902"
+    "@zukhruf/net": "^0.8.903",
+    "@zukhruf/process": "^0.8.903"
   }
 }
