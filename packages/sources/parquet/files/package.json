@@ -39,7 +39,7 @@
     "@eltjs/codec-parquet": "^0.12.0",
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-parquet-files": "^0.12.0",
-    "@zukhruf/fs": "^0.8.901"
+    "@zukhruf/fs": "^0.8.902"
   },
   "devDependencies": {
     "@eltjs/elt-parquet": "*",
@@ -48,8 +48,8 @@
     "@testrig/duckdb": "^0.1.5",
     "@testrig/eventually": "^0.1.5",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/async": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901",
+    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902",
     "hyparquet-writer": "^0.18.12"
   }
 }

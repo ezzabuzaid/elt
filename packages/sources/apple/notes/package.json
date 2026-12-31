@@ -18,8 +18,8 @@
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
     "@testrig/eventually": "^0.1.5",
-    "@zukhruf/database": "^0.8.901",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901"
+    "@zukhruf/database": "^0.8.902",
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902"
   }
 }

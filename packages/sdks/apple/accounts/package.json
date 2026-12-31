@@ -13,12 +13,12 @@
     "@eltjs/codec-apple-reference-date": "0.0.1",
     "@eltjs/codec-plist": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/sqlite-snapshot": "^0.8.901",
-    "@zukhruf/tcc": "^0.8.901"
+    "@zukhruf/sqlite-snapshot": "^0.8.902",
+    "@zukhruf/tcc": "^0.8.902"
   },
   "devDependencies": {
-    "@zukhruf/async": "^0.8.901",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901"
+    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902"
   }
 }

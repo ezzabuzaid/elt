@@ -40,12 +40,12 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.901",
-    "@zukhruf/checkpoint": "^0.8.901",
-    "@zukhruf/database": "^0.8.901",
-    "@zukhruf/schema-drift": "^0.8.901",
-    "@zukhruf/sql": "^0.8.901",
-    "@zukhruf/vectors": "^0.8.901",
+    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/checkpoint": "^0.8.902",
+    "@zukhruf/database": "^0.8.902",
+    "@zukhruf/schema-drift": "^0.8.902",
+    "@zukhruf/sql": "^0.8.902",
+    "@zukhruf/vectors": "^0.8.902",
     "mssql": "^12.8.5"
   },
   "devDependencies": {

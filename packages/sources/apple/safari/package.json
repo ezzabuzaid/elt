@@ -13,16 +13,16 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-safari": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.901"
+    "@zukhruf/snapshot-differential": "^0.8.902"
   },
   "devDependencies": {
     "@eltjs/codec-apple-reference-date": "0.0.1",
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
     "@testrig/eventually": "^0.1.5",
-    "@zukhruf/database": "^0.8.901",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901",
-    "@zukhruf/tcc": "^0.8.901"
+    "@zukhruf/database": "^0.8.902",
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902",
+    "@zukhruf/tcc": "^0.8.902"
   }
 }

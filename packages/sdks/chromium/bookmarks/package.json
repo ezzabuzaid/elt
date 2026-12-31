@@ -12,9 +12,9 @@
   "dependencies": {
     "@eltjs/codec-chromium-time": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/sqlite-data-version": "^0.8.901"
+    "@zukhruf/sqlite-data-version": "^0.8.902"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.901"
+    "@zukhruf/fs": "^0.8.902"
   }
 }

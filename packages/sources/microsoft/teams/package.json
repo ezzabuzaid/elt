@@ -13,7 +13,7 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-microsoft-teams": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.901"
+    "@zukhruf/snapshot-differential": "^0.8.902"
   },
   "devDependencies": {
     "@eltjs/codec-chromium-indexeddb": "0.0.1",
@@ -21,8 +21,8 @@
     "@sinonjs/fake-timers": "15.4.0",
     "@testrig/eventually": "^0.1.5",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901",
-    "@zukhruf/tcc": "^0.8.901"
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902",
+    "@zukhruf/tcc": "^0.8.902"
   }
 }

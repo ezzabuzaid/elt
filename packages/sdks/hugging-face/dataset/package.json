@@ -37,9 +37,9 @@
   },
   "dependencies": {
     "@eltjs/sdk-parquet-files": "^0.12.0",
-    "@zukhruf/async": "^0.8.901",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/hugging-face": "^0.8.901",
+    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/hugging-face": "^0.8.902",
     "zod": "4.6.7"
   },
   "devDependencies": {

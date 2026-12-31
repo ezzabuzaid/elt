@@ -13,13 +13,13 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-whatsapp-desktop": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.901"
+    "@zukhruf/snapshot-differential": "^0.8.902"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@testrig/parameterized": "^0.1.5",
-    "@zukhruf/database": "^0.8.901",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901"
+    "@zukhruf/database": "^0.8.902",
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902"
   }
 }

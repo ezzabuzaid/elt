@@ -12,8 +12,8 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/async": "^0.8.901",
-    "@zukhruf/snapshot-differential": "^0.8.901",
+    "@zukhruf/async": "^0.8.902",
+    "@zukhruf/snapshot-differential": "^0.8.902",
     "@eltjs/sdk-chromium-browser": "0.0.1",
     "@eltjs/sdk-chromium-history": "0.0.1",
     "@eltjs/sdk-chromium-bookmarks": "0.0.1"
@@ -21,7 +21,7 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@testrig/eventually": "^0.1.5",
-    "@zukhruf/fs": "^0.8.901",
-    "@zukhruf/sqlite-open": "^0.8.901"
+    "@zukhruf/fs": "^0.8.902",
+    "@zukhruf/sqlite-open": "^0.8.902"
   }
 }
