@@ -1,5 +1,7 @@
 # The destination works through SqlServerDataSource of @zukhruf/sql
 
+Superseded in part on 2026-12-31 for how `sameDatabase` compares two logins. It compares the address, and the user or the credential object ([ADR 0005 of the SDK](../../../../sdks/microsoft/sql-server/docs/adr/0005-a-login-signs-in-with-a-password-or-a-credential.md)). Two logins of two users still count as two databases.
+
 Status: accepted by Ezz (2026-12-11, elt #7826 part C).
 
 ## Context and Problem Statement

@@ -28,6 +28,7 @@ import {
   warehouse,
 } from './index.ts';
 import { holding } from './testing/holding.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -38,10 +39,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // A database of its own for one test, which keeps row versions for readers.
 async function scratch() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
@@ -1309,8 +1307,11 @@ test(
     assert.equal(refused.refusal, 'type');
     await using reading = new SqlServerDatabase({
       ...login,
-      user: reader.user,
-      password: reader.password,
+      signIn: {
+        kind: 'password',
+        user: reader.user,
+        password: reader.password,
+      },
     }).dataSource();
     assert.deepEqual(
       await reading.query(
@@ -1529,8 +1530,11 @@ test(
     const first = await run(
       {
         ...database.login,
-        user: restricted.user,
-        password: restricted.password,
+        signIn: {
+          kind: 'password',
+          user: restricted.user,
+          password: restricted.password,
+        },
       },
       {
         properties: { amount: { type: 'string' }, note: { type: 'string' } },

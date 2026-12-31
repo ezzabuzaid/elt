@@ -596,8 +596,11 @@ function microsoft(world: World) {
       new SharePointSource({
         client: new SharePointClient({
           tenantId: tenant,
-          clientId: 'client-id',
-          clientSecret: 'client-secret',
+          signIn: {
+            kind: 'clientSecret',
+            clientId: 'client-id',
+            clientSecret: 'client-secret',
+          },
           clock: globalThis,
         }),
         sites,
@@ -1664,7 +1667,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
       http.post('https://login.microsoftonline.com/' + tenant + '/oauth2/v2.0/token', () => Response.json({ token_type: 'Bearer', access_token: 'app-token', expires_in: 3599, ext_expires_in: 3599 })),
       http.get('https://graph.microsoft.com/*', ({ request }) => graph(new URL(request.url))),
     );
-    const client = new SharePointClient({ tenantId: tenant, clientId: 'client-id', clientSecret: 'client-secret', clock: globalThis });
+    const client = new SharePointClient({ tenantId: tenant, signIn: { kind: 'clientSecret', clientId: 'client-id', clientSecret: 'client-secret' }, clock: globalThis });
     const source = new SharePointSource({ client, sites: ['${SALES}'] });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
     { using database = open(destination.path); fileWarehouse.apply(database, { rows: 'keep' }); }

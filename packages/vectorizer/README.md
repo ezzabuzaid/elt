@@ -697,6 +697,7 @@ import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
@@ -705,12 +706,11 @@ import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
 
 // The LetterModel class and the tasks array of "Search the rows of a table".
 const model = new LetterModel();
-const login = {
+const login: SqlServerLogin = {
   server: 'localhost',
   port: 1433,
   database: 'tasks',
-  user: 'elt_writer',
-  password: '…',
+  signIn: { kind: 'password', user: 'elt_writer', password: '…' },
   trustServerCertificate: true,
 };
 const source = new IterableSource({

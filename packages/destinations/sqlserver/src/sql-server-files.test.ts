@@ -40,6 +40,7 @@ import {
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -50,10 +51,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // A database of its own for one test, which keeps row versions for readers.
 async function scratchDatabase() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,

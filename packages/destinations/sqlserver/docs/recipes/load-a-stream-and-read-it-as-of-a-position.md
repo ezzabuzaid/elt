@@ -29,6 +29,7 @@ import {
 } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
@@ -82,11 +83,14 @@ class TodoApp extends Source {
 }
 
 // SQL Server in Docker signs its own certificate.
-const login = {
+const login: SqlServerLogin = {
   server: 'localhost',
   database: 'warehouse',
-  user: 'sa',
-  password: process.env.SQLSERVER_PASSWORD!,
+  signIn: {
+    kind: 'password',
+    user: 'sa',
+    password: process.env.SQLSERVER_PASSWORD!,
+  },
   trustServerCertificate: true,
 };
 const app = new TodoApp();

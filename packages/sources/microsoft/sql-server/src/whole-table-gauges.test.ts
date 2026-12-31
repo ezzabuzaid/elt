@@ -52,8 +52,7 @@ test('a login that Azure SQL Database refuses VIEW DATABASE PERFORMANCE STATE, e
     new SqlServerDatabase({
       server: 'localhost',
       database: 'refused',
-      user: 'refused',
-      password: 'refused',
+      signIn: { kind: 'password', user: 'refused', password: 'refused' },
     }),
     globalThis,
   );

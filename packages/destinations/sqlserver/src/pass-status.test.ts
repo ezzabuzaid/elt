@@ -29,6 +29,7 @@ import {
   warehouse,
 } from './index.ts';
 import { heldStep } from './testing/held-step.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -41,10 +42,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // before the first pass, unless the test says the host applied nothing.
 async function scratch({ rowVersions = true, applied = true } = {}) {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   // @zukhruf/testing makes each database keep row versions (its ADR 0052),
   // so a test without them turns them off.

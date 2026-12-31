@@ -6,7 +6,8 @@ import { Latch } from '@zukhruf/async';
 
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { SqlServerDestination, type SqlServerLogin } from './index.ts';
+import { SqlServerDestination } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -20,10 +21,7 @@ const rejection = (attempt: Promise<unknown>) =>
 
 test('the SQL Server destination calls a server it cannot reach and a deadlock transient, and a lock it could not get and an object that is not there system', async () => {
   await using database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const destination = new SqlServerDestination({ login });
   await using first = new SqlServerDatabase(login).dataSource();
   await using second = new SqlServerDatabase(login).dataSource();

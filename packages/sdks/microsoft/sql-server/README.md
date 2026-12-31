@@ -9,8 +9,7 @@ const database = new SqlServerDatabase({
   server: 'localhost',
   port: 1433,
   database: 'sales',
-  user: 'reader',
-  password: 'secret',
+  signIn: { kind: 'password', user: 'reader', password: 'secret' },
 });
 
 await using session = await database.open();
@@ -19,7 +18,9 @@ for (const table of await session.tables()) {
 }
 ```
 
-- `SqlServerDatabase` takes the address of the database, the parts of a login: `server`, `port` (1433 unless set), `database`, `user`, `password` and `trustServerCertificate`. It takes no ADO.NET connection string ([ADR 0004](./docs/adr/0004-an-address-is-the-parts-of-a-login.md)). The connection is always encrypted: set `trustServerCertificate` for a server whose certificate no authority signed, such as SQL Server in Docker. The SDK builds on `SqlServerDataSource` of `@zukhruf/sql/sqlserver` ([ADR 0003](./docs/adr/0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md)). A data source keeps an idle connection for 5 minutes ([ADR 0001](./docs/adr/0001-the-pool-keeps-an-idle-connection-for-five-minutes.md)).
+- `SqlServerDatabase` takes a `SqlServerLogin`: the address of the database (`server`, `port`, 1433 unless set, `database` and `trustServerCertificate`) and `signIn`. It takes no ADO.NET connection string ([ADR 0004](./docs/adr/0004-an-address-is-the-parts-of-a-login.md)).
+- `signIn` is `{ kind: 'password', user, password }`, or `{ kind: 'credential', credential }` with a `TokenCredential` of `@azure/core-auth`, such as `new ManagedIdentityCredential({ clientId })` of `@azure/identity`. The host installs `@azure/identity` and makes the credential ([ADR 0005](./docs/adr/0005-a-login-signs-in-with-a-password-or-a-credential.md)).
+- The connection is always encrypted: set `trustServerCertificate` for a server whose certificate no authority signed, such as SQL Server in Docker. The SDK builds on `SqlServerDataSource` of `@zukhruf/sql/sqlserver` ([ADR 0003](./docs/adr/0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md)). A data source keeps an idle connection for 5 minutes ([ADR 0001](./docs/adr/0001-the-pool-keeps-an-idle-connection-for-five-minutes.md)).
 - `name` of a `SqlServerDatabase` is the `database` of its address, with no I/O. The server can spell the name in another letter case; `name` of the session gives its own spelling.
 - `open({ signal })` gives a `SqlServerSession`. Dispose the session to close its connections. When the signal aborts, `open` fails at once with the reason of the signal and closes what it opened. `name` of the session is the name of the database, as the server spells it.
 - `dataSource()` gives a new `SqlServerDataSource` of the database, for work that writes it. Its owner disposes it. Work that needs one session runs in its `transaction()`.

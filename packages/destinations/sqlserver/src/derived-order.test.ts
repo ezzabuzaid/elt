@@ -30,6 +30,7 @@ import {
   warehouse as declaration,
   readDerivedStatus,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({ environment: process.env });
 
@@ -40,10 +41,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratch() {
   await using stack = new AsyncDisposableStack();
   const database = stack.use(await sqlServer.database());
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = stack.use(new SqlServerDatabase(login).dataSource());
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
@@ -672,7 +670,10 @@ test(
       `GRANT CREATE VIEW TO [${user}]; GRANT ALTER, SELECT ON SCHEMA::marts TO [${user}]; GRANT SELECT ON SCHEMA::of_host TO [${user}]`,
       {},
     );
-    const loader = warehouse({ ...database.login, user, password });
+    const loader = warehouse({
+      ...database.login,
+      signIn: { kind: 'password', user, password },
+    });
     const among = [loader.computed('base', loader.notes)];
 
     assert.deepEqual(
@@ -697,10 +698,14 @@ test(
 
     await assert.rejects(
       pipeline([
-        warehouse({ ...database.login, password: 'not the password' }).view(
-          'refused',
-          'SELECT 1 AS id, 2 AS text',
-        ),
+        warehouse({
+          ...database.login,
+          signIn: {
+            kind: 'password',
+            user: 'sa',
+            password: 'not the password',
+          },
+        }).view('refused', 'SELECT 1 AS id, 2 AS text'),
         computed('beside', notes),
       ]).run(),
       { name: 'DerivedDatasetError', dataset: 'refused' },

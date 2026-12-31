@@ -44,6 +44,10 @@ _Avoid_: Cursor, skip token
 The link on the last page of a delta query. A later delta query starts at it and gives the changes after it. Graph can stop serving a delta link; it then answers 410.
 _Avoid_: Cursor, token, watermark
 
+**Sign-in**:
+How the app gets its token for Graph: with the client secret of its app registration, or with a credential that the host makes.
+_Avoid_: Login, authentication
+
 **Sites.Selected**:
 The Graph permission that lets an app read only the sites that an administrator granted to it, one grant for each site. With it, an app cannot list its sites ([ADR 0002](./docs/adr/0002-a-sites-selected-app-cannot-list-its-sites-so-callers-name-site-urls.md)).
 _Avoid_: Sites.Read.All, site permission

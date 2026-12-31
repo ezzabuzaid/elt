@@ -237,11 +237,25 @@ export function sameDatabase(
   destination: Destinations<SqlServerTable>[Engine],
   into: SqlServerDestination,
 ): boolean {
+  if (!(destination instanceof SqlServerDestination)) return false;
+  const one = bridge.login(destination);
+  const other = bridge.login(into);
   return (
-    destination instanceof SqlServerDestination &&
-    JSON.stringify(bridge.login(destination)) ===
-      JSON.stringify(bridge.login(into))
+    one.server === other.server &&
+    one.port === other.port &&
+    one.database === other.database &&
+    one.trustServerCertificate === other.trustServerCertificate &&
+    sameSignIn(one.signIn, other.signIn)
   );
+}
+
+function sameSignIn(
+  one: SqlServerLogin['signIn'],
+  other: SqlServerLogin['signIn'],
+): boolean {
+  if (one.kind === 'password')
+    return other.kind === 'password' && one.user === other.user;
+  return other.kind === 'credential' && one.credential === other.credential;
 }
 
 // Opens the load of a computed dataset into the database of destination. The

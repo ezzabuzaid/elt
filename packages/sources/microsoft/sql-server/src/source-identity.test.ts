@@ -20,8 +20,7 @@ void test.each([0, -1, 1.5, Number.NaN, Infinity], (pollIntervalMs) =>
           new SqlServerDatabase({
             server: 'localhost',
             database: 'shop',
-            user: 'sa',
-            password: 'p',
+            signIn: { kind: 'password', user: 'sa', password: 'p' },
           }),
           { pollIntervalMs },
         ),
@@ -42,8 +41,14 @@ test('a source whose address names its database in another letter case than DB_N
   assert.notEqual(shouted, server.database);
   const source = new SqlServerSource(
     new SqlServerDatabase({
-      ...server.config,
+      server: server.config.server,
+      port: server.config.port,
       database: shouted,
+      signIn: {
+        kind: 'password',
+        user: server.config.user,
+        password: server.config.password,
+      },
       trustServerCertificate: true,
     }),
   );

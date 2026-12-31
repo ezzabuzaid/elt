@@ -36,6 +36,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
@@ -43,12 +44,11 @@ import {
 
 const password = process.env['SQLSERVER_PASSWORD'];
 if (password === undefined) throw new Error('Set SQLSERVER_PASSWORD');
-const login = {
+const login: SqlServerLogin = {
   server: '127.0.0.1',
   port: 14339,
   database: 'warehouse',
-  user: 'sa',
-  password,
+  signIn: { kind: 'password', user: 'sa', password },
   // SQL Server in Docker signs its own certificate.
   trustServerCertificate: true,
 };

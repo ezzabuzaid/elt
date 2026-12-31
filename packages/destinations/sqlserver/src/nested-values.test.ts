@@ -30,6 +30,7 @@ import {
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({ environment: process.env });
 
@@ -40,10 +41,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratch() {
   await using made = new AsyncDisposableStack();
   const database = made.use(await sqlServer.database());
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = made.use(new SqlServerDatabase(login).dataSource());
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
@@ -1023,8 +1021,7 @@ void test.each(
       const unreached: SqlServerLogin = {
         server: 'never.invalid',
         database: 'none',
-        user: 'nobody',
-        password: 'never-sent',
+        signIn: { kind: 'password', user: 'nobody', password: 'never-sent' },
       };
       const [connection] = orders(unreached, {
         properties: { part },

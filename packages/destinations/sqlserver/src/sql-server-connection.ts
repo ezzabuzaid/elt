@@ -1,9 +1,6 @@
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
-import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
-
-// The parts of a SQL Server login, the address that SqlServerDatabase takes.
-export type SqlServerLogin = ConstructorParameters<typeof SqlServerDatabase>[0];
+export type { SqlServerLogin } from '@eltjs/sdk-microsoft-sql-server';
 
 // Holds the application lock elt:<name> until the transaction ends, so the
 // transactions that take the lock of one name run one at a time (ADR 0009).

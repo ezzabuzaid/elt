@@ -64,7 +64,14 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratch() {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    ...database.config,
+    server: database.config.server,
+    port: database.config.port,
+    database: database.config.database,
+    signIn: {
+      kind: 'password',
+      user: database.config.user,
+      password: database.config.password,
+    },
     trustServerCertificate: true,
   };
   // ROLLBACK IMMEDIATE ends every other session of the database, so the
@@ -1182,8 +1189,7 @@ void test.each(['ID', 'Source', 'seq', 'start', 'END', 'text'], (named) =>
       login: {
         server: 'localhost',
         database: 'none',
-        user: 'none',
-        password: 'none',
+        signIn: { kind: 'password', user: 'none', password: 'none' },
       },
     });
     const declare = (metadata: readonly string[]) =>
@@ -1214,8 +1220,7 @@ test('the vectorizer takes a metadata column named rowid, which SQL Server passa
     login: {
       server: 'localhost',
       database: 'none',
-      user: 'none',
-      password: 'none',
+      signIn: { kind: 'password', user: 'none', password: 'none' },
     },
   });
   const declare = (metadata: readonly string[]) =>
@@ -1243,8 +1248,7 @@ void test.each([1033.5, -1, Number.NaN], (language) =>
       login: {
         server: 'localhost',
         database: 'none',
-        user: 'none',
-        password: 'none',
+        signIn: { kind: 'password', user: 'none', password: 'none' },
       },
     });
     const declare = (language: number) =>
@@ -1275,8 +1279,7 @@ test('the vectorizer takes the LCID of a language as the language of the keyword
     login: {
       server: 'localhost',
       database: 'none',
-      user: 'none',
-      password: 'none',
+      signIn: { kind: 'password', user: 'none', password: 'none' },
     },
   });
   const declare = (language: number) =>
@@ -1303,8 +1306,7 @@ test('the declaration of the vectors index takes a DiskANN index of elt-sqlserve
     login: {
       server: 'localhost',
       database: 'none',
-      user: 'none',
-      password: 'none',
+      signIn: { kind: 'password', user: 'none', password: 'none' },
     },
   });
   const options = {

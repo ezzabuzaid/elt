@@ -39,6 +39,7 @@ import {
 } from './index.ts';
 import { heldStep } from './testing/held-step.ts';
 import { holding } from './testing/holding.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
 const sqlServer = new SqlServer({
@@ -55,10 +56,7 @@ async function scratch({
   applied = rowVersions,
 }: { rowVersions?: boolean; applied?: boolean } = {}) {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   // @zukhruf/testing makes each database keep row versions (its ADR 0052),
   // so a test without them turns them off.
@@ -1028,7 +1026,10 @@ test(
     const source = new Notes();
     source.held = [{ n: 1, text: 'first' }];
     const warehouse = new SqlServerDestination({
-      login: { ...database.login, password: 'not the password' },
+      login: {
+        ...database.login,
+        signIn: { kind: 'password', user: 'sa', password: 'not the password' },
+      },
     });
 
     await assert.rejects(
@@ -1735,8 +1736,7 @@ test('the destination refuses, with no connection, a declaration that it cannot 
     login: {
       server: 'never.invalid',
       database: 'none',
-      user: 'nobody',
-      password: 'never-sent',
+      signIn: { kind: 'password', user: 'nobody', password: 'never-sent' },
     },
   });
   const declared = (description: string) =>

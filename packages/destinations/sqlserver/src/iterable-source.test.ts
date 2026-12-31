@@ -9,10 +9,10 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
-  type SqlServerLogin,
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -25,10 +25,7 @@ test(
   { skip: emulation },
   async () => {
     await using database = await sqlServer.database();
-    const login: SqlServerLogin = {
-      ...database.config,
-      trustServerCertificate: true,
-    };
+    const login = passwordLogin(database.config);
     await using admin = new SqlServerDatabase(login).dataSource();
     // The destination reads row versions (elt-sqlserver ADR 0010).
     await admin.query(

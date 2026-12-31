@@ -27,8 +27,7 @@ await sql.end();
 const database = new SqlServerDatabase({
   server: 'sql.example.com',
   database: 'shop',
-  user: 'reader',
-  password: '...',
+  signIn: { kind: 'password', user: 'reader', password: '...' },
 });
 const source = new SqlServerSource(database);
 const destination = new PostgresDestination({ url });
@@ -61,7 +60,7 @@ await new Pipeline({
 
 ## How to use it
 
-1. Make a `SqlServerDatabase` from the parts of a login: `server`, `port`, `database`, `user`, `password` and `trustServerCertificate` (see the [SDK](../../../sdks/microsoft/sql-server/README.md)).
+1. Make a `SqlServerDatabase` from the parts of a login: `server`, `port`, `database`, `trustServerCertificate` and `signIn`, a password or a credential (see the [SDK](../../../sdks/microsoft/sql-server/README.md)).
    The identity of the source is `sql-server:` and the `database` of the address.
 2. Make the source with `new SqlServerSource(database)`, or `new SqlServerSource(database, { pollIntervalMs })` to set how long a watch waits between two checks (see [Watching](#watching)). It does no I/O. The streams are the tables of the database, so the pipeline asks the source to `discover({ signal })` at the start of each run and each watch, within 10 minutes ([elt ADR 0048](../../../elt/docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md)). Discovery checks that `DB_NAME()` gives the name of the address, letter case included, and fails with `SqlServerDatabaseNameError`, a `config` failure, when it does not ([ADR 0009](./docs/adr/0009-the-identity-comes-from-the-address-and-discovery-checks-it-against-db-name.md)). An open `TRUNCATE` or `ALTER` of any table blocks the queries of discovery, and a server that stops sending stops them, until the limit aborts the signal. When it aborts, discovery cancels its queries on the server, closes its connections and fails with the reason of the signal. When the server sends nothing, discovery can fail some seconds after the signal: the driver has 5 seconds to cancel a query and 15 seconds to connect. SQL Server can miss a cancel that reaches it in the first millisecond of a query: then discovery fails 5 seconds after the signal, when the driver closes the connection, and the query stays on the server until it ends (backlog #8000). `SqlServerDataSource` checks only the socket of a connection before it lends it, and the signal ends each wait for a connection.
 3. Declare one `Copy` for each table that you load, by its name `<schema>.<table>`:

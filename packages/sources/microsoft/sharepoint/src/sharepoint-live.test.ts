@@ -66,8 +66,7 @@ test(
     const source = new SharePointSource({
       client: new SharePointClient({
         tenantId,
-        clientId,
-        clientSecret,
+        signIn: { kind: 'clientSecret', clientId, clientSecret },
         clock: globalThis,
       }),
       sites: [siteUrl],

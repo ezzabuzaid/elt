@@ -1,5 +1,7 @@
 # An address is the parts of a login
 
+Superseded in part on 2026-12-31 for the sign-in. `user` and `password` are no longer parts of the address: `signIn` holds them, or a token credential ([ADR 0005](./0005-a-login-signs-in-with-a-password-or-a-credential.md)). A connection string is still refused.
+
 Status: Accepted 2026-12-24 (backlog #9891).
 
 Decision-makers: Ezz chose, on 2026-12-24, that the connection string form goes ("Remove it").

@@ -1,55 +1,39 @@
-import { ConfidentialClientApplication, ServerError } from '@azure/msal-node';
-import { type WallClock, delay, untilAborted } from '@zukhruf/async';
+import { type WallClock, delay } from '@zukhruf/async';
 import { z } from 'zod';
 
 import type { CollectionPage } from './collection-page.ts';
-import {
-  GraphError,
-  SharePointAccessError,
-  SharePointCredentialsError,
-} from './errors.ts';
+import { GraphError, SharePointAccessError } from './errors.ts';
 import { retryWait } from './graph-retry.ts';
+import {
+  ClientSecretTokens,
+  CredentialTokens,
+  type GraphTokens,
+  type SharePointSignIn,
+} from './sign-in.ts';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
-const refusedCredentials: ReadonlySet<string> = new Set([
-  'invalid_client',
-  'unauthorized_client',
-]);
-
 /**
- * An app registration of Microsoft Entra ID and its client secret, and the
- * clock that the retries wait on: `globalThis` in production, a fake clock in
- * a test.
+ * The Microsoft Entra tenant that owns the sites, how the app signs in to it,
+ * and the clock that the retries wait on: `globalThis` in production, a fake
+ * clock in a test.
  */
 export type SharePointClientOptions = {
   readonly tenantId: string;
-  readonly clientId: string;
-  readonly clientSecret: string;
+  readonly signIn: SharePointSignIn;
   readonly clock: WallClock;
 };
 
-/**
- * The GET requests of one app to Microsoft Graph. MSAL gets the app-only
- * token with the client credentials and keeps it until it expires.
- */
+/** The GET requests of one app to Microsoft Graph, with its app-only token. */
 export class Graph {
-  readonly #app: ConfidentialClientApplication;
+  readonly #tokens: GraphTokens;
   readonly #clock: WallClock;
 
-  constructor({
-    tenantId,
-    clientId,
-    clientSecret,
-    clock,
-  }: SharePointClientOptions) {
-    this.#app = new ConfidentialClientApplication({
-      auth: {
-        clientId,
-        clientSecret,
-        authority: `https://login.microsoftonline.com/${tenantId}`,
-      },
-    });
+  constructor({ tenantId, signIn, clock }: SharePointClientOptions) {
+    this.#tokens =
+      signIn.kind === 'clientSecret'
+        ? new ClientSecretTokens(tenantId, signIn.clientId, signIn.clientSecret)
+        : new CredentialTokens(signIn.credential, clock);
     this.#clock = clock;
   }
 
@@ -66,7 +50,9 @@ export class Graph {
     const url = graphUrl(target);
     for (let attempt = 1; ; attempt += 1) {
       const response = await fetch(url, {
-        headers: { authorization: `Bearer ${await this.#token(signal)}` },
+        headers: {
+          authorization: `Bearer ${await this.#tokens.token(signal)}`,
+        },
         signal,
       });
       if (response.ok) return response;
@@ -132,29 +118,6 @@ export class Graph {
     for await (const page of this.pages(path, item, resource, signal))
       items.push(...page.items);
     return items;
-  }
-
-  async #token(signal: AbortSignal): Promise<string> {
-    const result = await untilAborted(
-      this.#app
-        .acquireTokenByClientCredential({
-          scopes: ['https://graph.microsoft.com/.default'],
-        })
-        .catch((error: unknown) => {
-          // A wrong secret answers invalid_client (AADSTS7000215, live
-          // 2026-11-17); an app the tenant lacks, unauthorized_client.
-          if (
-            error instanceof ServerError &&
-            refusedCredentials.has(error.errorCode)
-          )
-            throw new SharePointCredentialsError({ cause: error });
-          throw error;
-        }),
-      signal,
-    );
-    if (result === null)
-      throw new Error('MSAL gave no token for the client credentials');
-    return result.accessToken;
   }
 }
 

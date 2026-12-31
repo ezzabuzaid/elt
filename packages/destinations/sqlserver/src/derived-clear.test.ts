@@ -27,6 +27,7 @@ import {
   View,
   warehouse,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({ environment: process.env });
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -35,10 +36,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // with the warehouse that a host applies before the first load.
 async function scratch() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   await using admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,

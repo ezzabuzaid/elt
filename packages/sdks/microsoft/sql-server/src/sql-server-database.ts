@@ -1,3 +1,4 @@
+import type { TokenCredential } from '@azure/core-auth';
 import {
   MssqlDataSource,
   type SqlServerDataSourceOptions,
@@ -7,6 +8,18 @@ import { cellNumber, cellText } from './cells.ts';
 import { SqlServerVersionError } from './errors.ts';
 import { SqlServerSession } from './sql-server-session.ts';
 
+export type SqlServerLogin = {
+  server: string;
+  port?: number;
+  database: string;
+  // For a server whose certificate no authority signed, such as SQL Server
+  // in Docker.
+  trustServerCertificate?: boolean;
+  signIn:
+    | { kind: 'password'; user: string; password: string }
+    | { kind: 'credential'; credential: TokenCredential };
+};
+
 // One database on a SQL Server, at the address that the parts of a login give.
 export class SqlServerDatabase {
   // The database that the address names, with no I/O. The server can spell it
@@ -14,24 +27,27 @@ export class SqlServerDatabase {
   readonly name: string;
   readonly #connection: SqlServerDataSourceOptions;
 
-  constructor(address: {
-    server: string;
-    port?: number;
-    database: string;
-    user: string;
-    password: string;
-    // For a server whose certificate no authority signed, such as SQL Server
-    // in Docker.
-    trustServerCertificate?: boolean;
-  }) {
-    this.name = address.database;
+  constructor({
+    server,
+    port,
+    database,
+    trustServerCertificate,
+    signIn,
+  }: SqlServerLogin) {
+    this.name = database;
     this.#connection = {
-      server: address.server,
-      port: address.port,
-      database: address.database,
-      user: address.user,
-      password: address.password,
-      options: { trustServerCertificate: address.trustServerCertificate },
+      server,
+      port,
+      database,
+      ...(signIn.kind === 'password'
+        ? { user: signIn.user, password: signIn.password }
+        : {
+            authentication: {
+              type: 'token-credential',
+              options: { credential: signIn.credential },
+            },
+          }),
+      options: { trustServerCertificate },
       // The pool keeps an idle connection for 5 minutes, so a session that runs
       // a query every 30 seconds, as a watch checks, logs in only once. A probe
       // saw Azure SQL's gateway keep a session idle for 10 minutes and end one

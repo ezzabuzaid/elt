@@ -25,10 +25,10 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
-  type SqlServerLogin,
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -190,10 +190,7 @@ async function valuesOf(
 // whose id is the stream's name.
 async function pagesDatabase() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   // The destination reads row versions (elt-sqlserver ADR 0010).
   await admin.query(

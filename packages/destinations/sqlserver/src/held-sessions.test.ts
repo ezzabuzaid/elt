@@ -29,6 +29,7 @@ import {
 } from './index.ts';
 import { heldStep } from './testing/held-step.ts';
 import { holding } from './testing/holding.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -40,10 +41,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // destination needs. The admin reads the sessions of the pass and kills them.
 async function scratch() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,

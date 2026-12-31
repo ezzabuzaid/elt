@@ -35,6 +35,7 @@
     "access": "public"
   },
   "dependencies": {
+    "@azure/core-auth": "^1.11.0",
     "@types/mssql": "^12.3.2",
     "@zukhruf/sql": "^0.8.902",
     "mssql": "^12.8.5"

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { AccessToken, TokenCredential } from '@azure/core-auth';
 import { Msw } from '@testrig/msw';
 import { test } from '@testrig/parameterized';
 import { ChangeWatcher, type Outcome } from '@zukhruf/async';
@@ -18,6 +19,7 @@ import {
   SiteVersion,
 } from './index.ts';
 
+const NOW = Date.parse('2026-11-17T12:00:00Z');
 const TENANT = '0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SITE_URL = 'https://contoso.sharepoint.com/sites/Sales';
@@ -46,7 +48,7 @@ function fakeClock() {
     },
     clearTimeout() {},
     performance: { now: () => 0 },
-    Date: { now: () => Date.parse('2026-11-17T12:00:00Z') },
+    Date: { now: () => NOW },
   };
   return { waits, clock };
 }
@@ -88,8 +90,11 @@ function microsoft(
     graphRequests,
     client: new SharePointClient({
       tenantId: TENANT,
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
+      signIn: {
+        kind: 'clientSecret',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      },
       clock,
     }),
     [Symbol.asyncDispose]: () => server.cleanup(),
@@ -377,8 +382,11 @@ test('a client secret that Entra ID refuses fails with a SharePointCredentialsEr
   );
   const client = new SharePointClient({
     tenantId: TENANT,
-    clientId: 'client-id',
-    clientSecret: 'wrong-secret',
+    signIn: {
+      kind: 'clientSecret',
+      clientId: 'client-id',
+      clientSecret: 'wrong-secret',
+    },
     clock,
   });
 
@@ -393,6 +401,87 @@ test('a client secret that Entra ID refuses fails with a SharePointCredentialsEr
     [],
   );
 });
+
+// A credential that the host makes. It gives `tokens` in turn, and keeps the
+// scopes that it was asked for.
+function hostCredential(...tokens: readonly AccessToken[]) {
+  const scopes: (string | string[])[] = [];
+  const credential: TokenCredential = {
+    getToken(scope) {
+      scopes.push(scope);
+      return Promise.resolve(tokens[scopes.length - 1] ?? null);
+    },
+  };
+  return { scopes, credential };
+}
+
+test('a credential is asked for the scope of Graph, and its token is the bearer of each Graph call', async (t) => {
+  await using server = new Msw().intercept(
+    http.get('https://graph.microsoft.com/*', () => Response.json(sales)),
+  );
+  const { clock } = fakeClock();
+  const { scopes, credential } = hostCredential({
+    token: 'identity-token',
+    expiresOnTimestamp: NOW + 60 * 60_000,
+  });
+  const client = new SharePointClient({
+    tenantId: TENANT,
+    signIn: { kind: 'credential', credential },
+    clock,
+  });
+
+  await client.site(SITE_URL, t.signal);
+  await client.site(SITE_URL, t.signal);
+
+  assert.deepEqual(scopes, ['https://graph.microsoft.com/.default']);
+  assert.deepEqual(
+    server.requests.map((request) => [
+      new URL(request.url).host,
+      request.headers.get('authorization'),
+    ]),
+    [
+      ['graph.microsoft.com', 'Bearer identity-token'],
+      ['graph.microsoft.com', 'Bearer identity-token'],
+    ],
+  );
+});
+
+void test.each(
+  [
+    [
+      'ends in less than five minutes',
+      { expiresOnTimestamp: NOW + 4 * 60_000 },
+    ],
+    [
+      'is past the time to refresh it',
+      { expiresOnTimestamp: NOW + 60 * 60_000, refreshAfterTimestamp: NOW },
+    ],
+  ] as const,
+  ([state, times]) =>
+    test(`a credential is asked again when its token ${state}`, async (t) => {
+      await using server = new Msw().intercept(
+        http.get('https://graph.microsoft.com/*', () => Response.json(sales)),
+      );
+      const { clock } = fakeClock();
+      const { credential } = hostCredential(
+        { token: 'first-token', ...times },
+        { token: 'second-token', expiresOnTimestamp: NOW + 60 * 60_000 },
+      );
+      const client = new SharePointClient({
+        tenantId: TENANT,
+        signIn: { kind: 'credential', credential },
+        clock,
+      });
+
+      await client.site(SITE_URL, t.signal);
+      await client.site(SITE_URL, t.signal);
+
+      assert.deepEqual(
+        server.requests.map((request) => request.headers.get('authorization')),
+        ['Bearer first-token', 'Bearer second-token'],
+      );
+    }),
+);
 
 test('a 429 waits the Retry-After on the clock, then the request is sent again', async (t) => {
   let served = 0;

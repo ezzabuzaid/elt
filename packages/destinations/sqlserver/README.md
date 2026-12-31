@@ -22,17 +22,17 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
-const login = {
+const login: SqlServerLogin = {
   server: '127.0.0.1',
   port: 1433,
   database: 'warehouse',
-  user: 'sa',
-  password: '…',
+  signIn: { kind: 'password', user: 'sa', password: '…' },
   trustServerCertificate: true, // for SQL Server in Docker
 };
 const destination = new SqlServerDestination({ login });
@@ -118,16 +118,16 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
-const login = {
+const login: SqlServerLogin = {
   server: 'datahub.database.windows.net',
   database: 'semantic',
-  user: 'elt_writer',
-  password: '…',
+  signIn: { kind: 'password', user: 'elt_writer', password: '…' },
 };
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
@@ -159,7 +159,7 @@ await new Pipeline({
 
 - `SqlServerDestination({ login })` loads into the database of the login. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`, as in Postgres ([elt-postgresql ADR 0010](../postgresql/docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)). The host's apply of `warehouse` makes the two schemas (see [The warehouse](#the-warehouse)).
 - `destination.table('drive_items')` names the reader view `marts.drive_items`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_drive_items`.
-- `login` is the parts of a login (`server`, `port`, `database`, `user`, `password`, `trustServerCertificate`), the address that `@eltjs/sdk-microsoft-sql-server` takes. The destination opens its sessions through the `SqlServerDatabase` of the SDK, which gets write sessions for it.
+- `login` is the `SqlServerLogin` of `@eltjs/sdk-microsoft-sql-server`: the address (`server`, `port`, `database`, `trustServerCertificate`) and `signIn`, a user with a password or a token credential of Microsoft Entra ID ([ADR 0005 of the SDK](../../sdks/microsoft/sql-server/docs/adr/0005-a-login-signs-in-with-a-password-or-a-credential.md)). The destination opens its sessions through the `SqlServerDatabase` of the SDK, which gets write sessions for it.
 - The login holds credentials, so `location()`, which checkpoints keep, names only the raw table. A getter gives the login to the views and computed datasets of the destination, so JSON and `util.inspect` do not show it.
 - The destination checks the declarations with no connection to the database.
 - A reader name follows the [naming rule](../../elt/README.md#names), with the 128 characters of a SQL Server name. `table(name)` refuses a reader name that the sync history publishes in `marts`, such as `catalog`.
@@ -559,7 +559,7 @@ A `TableRule` gives many parts for one input, as in [elt-postgresql](../postgres
 A package can declare its own kind of derived dataset for a SQL Server database, for example the passages of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlserver gives it the parts that its own kinds use, as [elt-sqlite](../sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) does:
 
 - `connectDestination(destination)` gives a `SqlServerDataSource` of the database of the destination, with `XACT_ABORT ON`, as each writer of the destination uses. The caller disposes it (`await using`). The login stays private.
-- `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same login, part for part. Two logins of one database, such as those of two users, count as two databases. `View` and `ComputedDataset` use it to find the copies that make their relations, and it is `sameStore` of `knownReads`.
+- `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same address, and the same user or the same credential object. Two logins of one database, such as those of two users, count as two databases. `View` and `ComputedDataset` use it to find the copies that make their relations, and it is `sameStore` of `knownReads`.
 - `holdClaim(transaction, claim, dataset)` rejects with a `TakenError` once a run with another definition took the dataset. `claim` is the one of the `trigger` of `refresh`, and `dataset` is the relation with its schema, for example `marts.docs_passages`. Call it first in each transaction that changes a relation of the dataset: no other run can take the dataset until that transaction ends. A kind that holds a session lock for its whole refresh, as the passages of `@eltjs/vectorizer` do, calls it once, after it gets that lock.
 - `new SqlServerDerivedStatus(session, dataset, kind, clock, claim)` writes the row of the dataset in `_warehouse.derived_status`. `dataset` is the relation with its schema, for example `marts.docs_passages`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`, outside a transaction of the session. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
 - `recordSkipped(into, { dataset, kind, by, claim, clock })` writes the row of a dataset that the pipeline skipped, on a session of its own. It is all that the `skip` of a kind does.

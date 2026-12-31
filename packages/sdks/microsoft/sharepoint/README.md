@@ -7,8 +7,11 @@ import { SharePointClient } from '@eltjs/sdk-microsoft-sharepoint';
 
 const client = new SharePointClient({
   tenantId: '0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b',
-  clientId: 'c3a1f0e2-5b6d-4e7f-8a9b-0c1d2e3f4a5b',
-  clientSecret: 'the client secret of the app',
+  signIn: {
+    kind: 'clientSecret',
+    clientId: 'c3a1f0e2-5b6d-4e7f-8a9b-0c1d2e3f4a5b',
+    clientSecret: 'the client secret of the app',
+  },
   clock: globalThis,
 });
 const signal = AbortSignal.timeout(10 * 60_000);
@@ -25,7 +28,10 @@ for (const drive of await client.drives(site.id, signal)) {
 }
 ```
 
-- `SharePointClient` takes the app registration of Microsoft Entra ID (`tenantId`, `clientId`, `clientSecret`) and a `clock`, which an app gives as `globalThis`. It gets the app-only token for `https://graph.microsoft.com/.default` with `@azure/msal-node`, which keeps the token in memory until it expires. The client reads no environment variable: the host gives each value.
+- `SharePointClient` takes the `tenantId` of the Microsoft Entra tenant that owns the sites, a `signIn`, and a `clock`, which an app gives as `globalThis`. The client reads no environment variable: the host gives each value.
+- `signIn` says how the app gets its token for `https://graph.microsoft.com/.default`. The client keeps the token in memory and gets a new one five minutes before the token expires, or at the refresh time that came with the token.
+  - `{ kind: 'clientSecret', clientId, clientSecret }` is an app registration of Microsoft Entra ID. `@azure/msal-node` gets the token.
+  - `{ kind: 'credential', credential }` is a `TokenCredential` of `@azure/core-auth` that the host makes, such as `new ManagedIdentityCredential({ clientId })` of `@azure/identity`. The credential must be of the tenant that `tenantId` names: the client does not check it.
 - Each call is a GET to `https://graph.microsoft.com/v1.0` and takes a `signal`, which stops the request and each wait between tries.
 - `site(url, signal)` gives the site at a URL such as `https://contoso.sharepoint.com/sites/Sales`. Every other call takes the `id` of this site, not its URL ([ADR 0002](./docs/adr/0002-a-sites-selected-app-cannot-list-its-sites-so-callers-name-site-urls.md)).
 - `drives(siteId, signal)` gives the document libraries of the site.
@@ -54,6 +60,8 @@ A request that Graph answers with 429, 503 or 504 is sent again, five times in a
 
 Each error of the first three kinds keeps the `GraphError` as its `cause`.
 
+With a client secret, `SharePointCredentialsError` says that Microsoft Entra ID refused the client ID or the secret; its `cause` is the error of MSAL. With a credential, the call fails with the error that the credential threw, unchanged.
+
 ## Live checks
 
 On 2026-11-17, with the app-only token of an app that holds only `Sites.Selected`, against a tenant of SharePoint Online:
@@ -80,4 +88,4 @@ Not checked live: that the `lastModifiedDateTime` of a list moves when one of it
 - `textWebParts` reads only the text web parts. Other web parts, such as images and embedded documents, give no text. It is one request for each page.
 - The client reads no versions of files and no permissions of items.
 - A download is one request with no resume. Graph redirects it to a pre-signed URL on the SharePoint host. `fetch` follows the redirect and does not send the `Authorization` header to the other origin (checked on Node.js 26.13).
-- The client takes a client secret, not a certificate.
+- `signIn` has no kind for a certificate. A host that has one gives a credential, such as the `ClientCertificateCredential` of `@azure/identity`.

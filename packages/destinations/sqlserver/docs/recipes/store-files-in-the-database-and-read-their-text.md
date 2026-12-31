@@ -35,17 +35,21 @@ import {
 import {
   ComputedDataset,
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 // SQL Server in Docker signs its own certificate.
-const login = {
+const login: SqlServerLogin = {
   server: 'localhost',
   database: 'library',
-  user: 'sa',
-  password: process.env.SQLSERVER_PASSWORD!,
+  signIn: {
+    kind: 'password',
+    user: 'sa',
+    password: process.env.SQLSERVER_PASSWORD!,
+  },
   trustServerCertificate: true,
 };
 

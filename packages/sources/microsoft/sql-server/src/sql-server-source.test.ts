@@ -61,6 +61,21 @@ const postgresServer = new Postgres({ environment: process.env }).template({
   },
 });
 
+// The login of a test database, whose server signs its own certificate.
+const passwordLogin = ({
+  server,
+  port,
+  database,
+  user,
+  password,
+}: TestDatabase['config']) => ({
+  server,
+  port,
+  database,
+  signIn: { kind: 'password' as const, user, password },
+  trustServerCertificate: true,
+});
+
 // A real db_datareader identity, with the additional grants this test needs.
 async function readOnlyLogin(
   database: TestDatabase,
@@ -77,7 +92,7 @@ async function readOnlyLogin(
   return {
     login: user,
     user: `[${user}]`,
-    address: { ...config, trustServerCertificate: true },
+    address: passwordLogin(config),
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
@@ -428,7 +443,7 @@ test("a source's identity is sql-server: and the name of the database that DB_NA
   const [row] = await admin.query('SELECT DB_NAME() AS name', {});
 
   const source = new SqlServerSource(
-    new SqlServerDatabase({ ...server.config, trustServerCertificate: true }),
+    new SqlServerDatabase(passwordLogin(server.config)),
   );
 
   assert.equal(source.identity, `sql-server:${String(row?.name)}`);
@@ -1624,7 +1639,7 @@ test('two databases that each hold a table of one name load side by side in one 
   // Each connection names its reader views after its database.
   const connection = async (name: string, server: TestDatabase) => {
     const source = new SqlServerSource(
-      new SqlServerDatabase({ ...server.config, trustServerCertificate: true }),
+      new SqlServerDatabase(passwordLogin(server.config)),
     );
     const catalog = await source.discover({ signal: t.signal });
     const destination = new PostgresDestination({

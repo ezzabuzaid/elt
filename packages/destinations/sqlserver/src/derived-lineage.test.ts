@@ -40,6 +40,7 @@ import {
 import { takeLock } from './sql-server-connection.ts';
 import { SqlServerLineage } from './sql-server-lineage.ts';
 import { marts } from './sql-server-schemas.ts';
+import { passwordLogin } from './testing/password-login.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -51,10 +52,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 // with a session of an administrator.
 async function scratch() {
   const database = await sqlServer.database();
-  const login: SqlServerLogin = {
-    ...database.config,
-    trustServerCertificate: true,
-  };
+  const login = passwordLogin(database.config);
   const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,

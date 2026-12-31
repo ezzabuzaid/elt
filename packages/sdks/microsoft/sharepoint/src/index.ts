@@ -15,5 +15,6 @@ export type { List } from './list.ts';
 export type { ListItem, PresentListItem } from './list-item.ts';
 export type { SitePage, TextWebPart } from './page.ts';
 export { SharePointClient } from './sharepoint-client.ts';
+export type { SharePointSignIn } from './sign-in.ts';
 export type { Site } from './site.ts';
 export { SiteVersion } from './site-version.ts';

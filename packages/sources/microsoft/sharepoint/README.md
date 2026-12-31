@@ -33,8 +33,11 @@ const tenantId = '0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b';
 const source = new SharePointSource({
   client: new SharePointClient({
     tenantId,
-    clientId: 'c3a1f0e2-5b6d-4e7f-8a9b-0c1d2e3f4a5b',
-    clientSecret: 'the client secret of the app',
+    signIn: {
+      kind: 'clientSecret',
+      clientId: 'c3a1f0e2-5b6d-4e7f-8a9b-0c1d2e3f4a5b',
+      clientSecret: 'the client secret of the app',
+    },
     clock: globalThis,
   }),
   sites: ['https://contoso.sharepoint.com/sites/Sales'],

@@ -66,6 +66,7 @@ import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
+  type SqlServerLogin,
   SqlServerSyncHistory,
   connectDestination,
   warehouse,
@@ -121,11 +122,14 @@ const tasks = [
 ];
 
 // SQL Server in Docker signs its own certificate.
-const login = {
+const login: SqlServerLogin = {
   server: 'localhost',
   database: 'tasks',
-  user: 'sa',
-  password: process.env.SQLSERVER_PASSWORD!,
+  signIn: {
+    kind: 'password',
+    user: 'sa',
+    password: process.env.SQLSERVER_PASSWORD!,
+  },
   trustServerCertificate: true,
 };
 const model = new LetterModel();

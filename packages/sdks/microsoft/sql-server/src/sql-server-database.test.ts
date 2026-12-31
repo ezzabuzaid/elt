@@ -24,6 +24,7 @@ import {
   OffsetTimestamp,
   type SqlServerChange,
   SqlServerDatabase,
+  type SqlServerLogin,
   type SqlServerSession,
   type SqlServerTable,
   VariantValue,
@@ -33,6 +34,21 @@ import {
 const reading = { clock: globalThis, signal: undefined };
 
 const sqlServer = new SqlServer({ environment: process.env });
+
+// The login of a test database, whose server signs its own certificate.
+const passwordLogin = ({
+  server,
+  port,
+  database,
+  user,
+  password,
+}: TestDatabase['config']): SqlServerLogin => ({
+  server,
+  port,
+  database,
+  signIn: { kind: 'password', user, password },
+  trustServerCertificate: true,
+});
 
 // A real db_datareader identity, with the additional grants this test needs. Its
 // password holds a semicolon and braces, which an address carries whole.
@@ -51,7 +67,7 @@ async function readOnlyLogin(
   const owned = resources.move();
   return {
     user: `[${user}]`,
-    login: { ...config, password, trustServerCertificate: true },
+    login: passwordLogin({ ...config, password }),
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
@@ -109,15 +125,15 @@ test('a server that cannot be reached is not reachable, and a login it refuses f
     server: 'localhost',
     port: 1,
     database: 'shop',
-    user: 'sa',
-    password: 'never-printed',
+    signIn: { kind: 'password', user: 'sa', password: 'never-printed' },
   });
-  const refusing = new SqlServerDatabase({
-    ...scratch.config,
-    user: `nobody_${randomUUID().slice(0, 8)}`,
-    password: 'never-printed',
-    trustServerCertificate: true,
-  });
+  const refusing = new SqlServerDatabase(
+    passwordLogin({
+      ...scratch.config,
+      user: `nobody_${randomUUID().slice(0, 8)}`,
+      password: 'never-printed',
+    }),
+  );
 
   const down = await unreachable.open().then(
     () => assert.fail('nothing listens on port 1'),
@@ -147,14 +163,13 @@ test('an address gives the server a password that holds a semicolon and braces w
     new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await using reader = await readOnlyLogin(scratch, admin, '');
-  const { server, port, database, user, password } = reader.login;
+  const { server, port, database, signIn } = reader.login;
 
   const untrusted = await new SqlServerDatabase({
     server,
     port,
     database,
-    user,
-    password,
+    signIn,
   })
     .open()
     .then(
@@ -168,6 +183,39 @@ test('an address gives the server a password that holds a semicolon and braces w
     untrusted instanceof SqlServerDatabaseNotReachableError,
     String(untrusted),
   );
+});
+
+// A server with no Microsoft Entra ID refuses the login before the driver asks
+// for a token. The driver reads getToken only for a sign-in by credential, so
+// that read tells which sign-in it got.
+test('a credential reaches the driver as the sign-in, and a server without Microsoft Entra ID refuses it', async () => {
+  await using scratch = await sqlServer.database();
+  const { server, port, database } = scratch.config;
+  const looks: string[] = [];
+  const credential = {
+    get getToken() {
+      looks.push('getToken');
+      return async () => null;
+    },
+  };
+  const signsIn = new SqlServerDatabase({
+    server,
+    port,
+    database,
+    signIn: { kind: 'credential', credential },
+    trustServerCertificate: true,
+  });
+
+  const refused = await signsIn.open().then(
+    () => assert.fail('the server has no Microsoft Entra ID'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(
+    refused instanceof SqlServerAuthenticationFailedError,
+    String(refused),
+  );
+  assert.ok(looks.length > 0, 'the driver looks for getToken');
 });
 
 test('discovery shows only what the login may read, and a read refused later names the permission it needs', async () => {
@@ -707,10 +755,9 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
 
 test('two queries of a data source, one after the other, run on the server session that the first logged in to', async () => {
   await using scratch = await sqlServer.database();
-  await using dataSource = new SqlServerDatabase({
-    ...scratch.config,
-    trustServerCertificate: true,
-  }).dataSource();
+  await using dataSource = new SqlServerDatabase(
+    passwordLogin(scratch.config),
+  ).dataSource();
   const serverSession = () =>
     dataSource.query(
       `SELECT CONCAT(session_id, ' ', CONVERT(varchar(27), login_time, 126)) AS session FROM sys.dm_exec_sessions WHERE session_id = @@SPID`,
@@ -1049,20 +1096,15 @@ test('a database that is offline fails its login as no refused login, and a wron
     {},
   );
   try {
-    const offline = await new SqlServerDatabase({
-      ...scratch.config,
-      trustServerCertificate: true,
-    })
+    const offline = await new SqlServerDatabase(passwordLogin(scratch.config))
       .open()
       .then(
         () => assert.fail('the database is offline'),
         (error: unknown) => error,
       );
-    const refused = await new SqlServerDatabase({
-      ...scratch.config,
-      password: 'wrong-one',
-      trustServerCertificate: true,
-    })
+    const refused = await new SqlServerDatabase(
+      passwordLogin({ ...scratch.config, password: 'wrong-one' }),
+    )
       .open()
       .then(
         () => assert.fail('the password is wrong'),
