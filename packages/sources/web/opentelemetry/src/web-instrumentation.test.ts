@@ -85,7 +85,8 @@ const logged = new InMemoryLogRecordExporter();
 context.setGlobalContextManager(new AsyncLocalStorageContextManager());
 registerInstrumentations({
   instrumentations: [
-    new EltInstrumentation(globalThis),
+    // Its monotonic clock stands still, so a pass takes no time.
+    new EltInstrumentation({ Date, performance: { now: () => 0 } }),
     new WebInstrumentation(globalThis),
   ],
   tracerProvider: new TracerProvider({
@@ -865,7 +866,20 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
       ],
       [
         'INFO',
-        { 'elt.connection': 'web', 'elt.pass.status': 'succeeded' },
+        {
+          'elt.connection': 'web',
+          'elt.pass.status': 'succeeded',
+          'elt.pass.duration': 0,
+          'elt.pass.records.committed': 1,
+          'elt.pass.copies': [
+            {
+              stream: 'articles',
+              status: 'complete',
+              committed: 1,
+              deleted: 0,
+            },
+          ],
+        },
         ...ids(pass),
       ],
     ],

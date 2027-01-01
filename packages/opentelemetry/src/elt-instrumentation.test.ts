@@ -60,7 +60,8 @@ import { EltInstrumentation } from './elt-instrumentation.ts';
 // time, so the instrumentation of each test hears the passes of every test.
 // A test reads the traces and the points of its own connection, which no other
 // test names, as a backend's query filters them.
-function install() {
+// Its monotonic clock stands still, so a pass takes no time unless a test moves it.
+function install(performance = { now: () => 0 }) {
   const exported = new InMemorySpanExporter();
   const tracerProvider = new TracerProvider({
     spanProcessors: [new SimpleSpanProcessor({ exporter: exported })],
@@ -83,7 +84,7 @@ function install() {
         .filter(mine)
         .map((span) => span.spanContext().traceId),
     );
-  const instrumentation = new EltInstrumentation(globalThis);
+  const instrumentation = new EltInstrumentation({ Date, performance });
   const unregister = registerInstrumentations({
     instrumentations: [instrumentation],
     tracerProvider,
@@ -320,13 +321,22 @@ test('disabling exports the span of the pass that is open, and a later run recor
   assert.deepEqual(values(await telemetry.metrics()), points);
 });
 
-test("a pass's start and end are records in the trace of its span", async () => {
-  await using telemetry = install();
+test("a pass's start and end are records in the trace of its span, and the end gives its duration and what each copy committed", async () => {
+  let now = 0;
+  await using telemetry = install({ now: () => now });
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
-    connections: [connection('told', new Rows(async () => {}), data.path)],
+    connections: [
+      connection(
+        'told',
+        new Rows(async () => {
+          now += 1500;
+        }),
+        data.path,
+      ),
+    ],
     admission: new SemaphoreSlim(1),
   });
 
@@ -334,7 +344,15 @@ test("a pass's start and end are records in the trace of its span", async () => 
 
   const [pass] = named(telemetry.spans(of('told')), 'elt.pass');
   const ids = [pass?.spanContext().traceId, pass?.spanContext().spanId];
-  const ended = { 'elt.connection': 'told', 'elt.pass.status': 'succeeded' };
+  const ended = {
+    'elt.connection': 'told',
+    'elt.pass.status': 'succeeded',
+    'elt.pass.duration': 1.5,
+    'elt.pass.records.committed': 1,
+    'elt.pass.copies': [
+      { stream: 'rows', status: 'complete', committed: 1, deleted: 0 },
+    ],
+  };
   assert.deepEqual(
     telemetry
       .records(of('told'))
@@ -411,6 +429,11 @@ test('a pass whose copy failed for a config or a system reason ends with an ERRO
     const attributes = {
       'elt.connection': name,
       'elt.pass.status': 'failed',
+      'elt.pass.duration': 0,
+      'elt.pass.records.committed': 0,
+      'elt.pass.copies': [
+        { stream: 'rows', status: 'incomplete', committed: 0, deleted: 0 },
+      ],
       'elt.failure_type': type,
     };
     return {
@@ -501,6 +524,11 @@ test('a pass that is stopped on request ends with an INFO record, and its span i
   const ended = {
     'elt.connection': 'cancelled',
     'elt.pass.status': 'cancelled',
+    'elt.pass.duration': 0,
+    'elt.pass.records.committed': 0,
+    'elt.pass.copies': [
+      { stream: 'rows', status: 'incomplete', committed: 0, deleted: 0 },
+    ],
   };
   assert.deepEqual(
     telemetry

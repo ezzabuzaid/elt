@@ -41,11 +41,21 @@ await pipeline.run();
 
 The span of a pass is the active context of its pass, so a span that another instrumentation of the host starts in the pass, such as a SQL client's, is its child. That needs a context manager with `attach`, such as the one of `NodeSDK`; with another one the API warns once, and such spans stay roots.
 
-| Span       | From → to                        | Attributes                                                                                                                                                                                                  |
-| ---------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `elt.pass` | `PassStarted` → `PassFinished`   | `elt.connection`, `elt.pass.status` (`succeeded`, `partial`, `failed` or `cancelled`), and `elt.failure_type` when the pass is `partial` or `failed`. It is an error then, with the copies and the reasons. |
-| `elt.pass` | `PassStarted` → `PassUnrecorded` | `elt.connection`, and `elt.failure_type` unless the pass itself threw. An error with the reason: the sync history has no record of how the pass ended.                                                      |
-| `elt.pass` | `PassFailed`, no length          | `elt.connection`, `elt.failure_type`. An error with the reason.                                                                                                                                             |
+| Span       | From → to                        | Attributes                                                                                                                                                                                                                                         |
+| ---------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `elt.pass` | `PassStarted` → `PassFinished`   | `elt.connection`, `elt.pass.status` (`succeeded`, `partial`, `failed` or `cancelled`), [the summary](#the-summary-of-a-pass), and `elt.failure_type` when the pass is `partial` or `failed`. It is an error then, with the copies and the reasons. |
+| `elt.pass` | `PassStarted` → `PassUnrecorded` | `elt.connection`, and `elt.failure_type` unless the pass itself threw. An error with the reason: the sync history has no record of how the pass ended.                                                                                             |
+| `elt.pass` | `PassFailed`, no length          | `elt.connection`, `elt.failure_type`. An error with the reason.                                                                                                                                                                                    |
+
+### The summary of a pass
+
+The record `elt.pass.finish` and the span hold what the pass did, so a host that samples its traces or sends no metrics still has it for every pass. These are the facts of Airbyte's sync summary that elt knows: it counts no bytes.
+
+| Attribute                    | Value                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `elt.pass.duration`          | How long the pass took, in seconds                                                                                                               |
+| `elt.pass.records.committed` | The records that all its copies committed                                                                                                        |
+| `elt.pass.copies`            | A list with one object for each copy: its `stream`, its `status` (`complete` or `incomplete`), and the records that it `committed` and `deleted` |
 
 ## Metrics
 

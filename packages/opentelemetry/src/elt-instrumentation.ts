@@ -63,17 +63,27 @@ export class EltInstrumentation extends InstrumentationBase {
   declare private listener: (message: unknown) => void;
   readonly #passes = new Map<
     PassStarted,
-    { readonly span: Span; readonly attached: ContextManagementToken }
+    {
+      readonly span: Span;
+      readonly attached: ContextManagementToken;
+      readonly startedAt: number;
+    }
   >();
   // What each running copy had committed at its last progress, so the
   // counter adds what is new; a copy that ends starts from none again.
   readonly #committed = new WeakMap<CopyProgress['copy'], number>();
-  // The clock that dates the spans which no message times: a host gives
-  // globalThis, the clock of its SDK's spans.
-  readonly #clock: { readonly Date: { now(): number } };
+  // The clock that times a pass, and dates the spans which no message times: a
+  // host gives globalThis, the clock of its SDK's spans.
+  readonly #clock: {
+    readonly Date: { now(): number };
+    readonly performance: { now(): number };
+  };
 
   constructor(
-    clock: { readonly Date: { now(): number } },
+    clock: {
+      readonly Date: { now(): number };
+      readonly performance: { now(): number };
+    },
     config: InstrumentationConfig = {},
   ) {
     super(manifest.name, manifest.version, config);
@@ -135,7 +145,11 @@ export class EltInstrumentation extends InstrumentationBase {
       context.active(),
     );
     const attached = context.attach(trace.setSpan(context.active(), span));
-    this.#passes.set(message, { span, attached });
+    this.#passes.set(message, {
+      span,
+      attached,
+      startedAt: this.#clock.performance.now(),
+    });
     this.#log({
       eventName: 'elt.pass.start',
       severity: 'INFO',
@@ -162,15 +176,28 @@ export class EltInstrumentation extends InstrumentationBase {
     const started = this.pass.getStore();
     if (started === undefined) return;
     const pass = this.#passes.get(started);
+    if (pass === undefined) return;
     this.#passes.delete(started);
-    pass?.attached.dispose();
-    const span = pass?.span;
+    pass.attached.dispose();
+    const { span } = pass;
     const status = passStatus(outcomes);
     const failureType = passFailureType(outcomes);
     const error = passError(outcomes);
     const attributes = {
       'elt.connection': connection.name,
       'elt.pass.status': status,
+      'elt.pass.duration':
+        (this.#clock.performance.now() - pass.startedAt) / 1000,
+      'elt.pass.records.committed': outcomes.reduce(
+        (sum, { count }) => sum + count,
+        0,
+      ),
+      'elt.pass.copies': outcomes.map(({ copy, count, deleted, failures }) => ({
+        stream: copy.from.name,
+        status: failures.length === 0 ? 'complete' : 'incomplete',
+        committed: count,
+        deleted,
+      })),
       ...(failureType === null ? {} : { 'elt.failure_type': failureType }),
     };
     this.#log({
@@ -180,11 +207,11 @@ export class EltInstrumentation extends InstrumentationBase {
       attributes,
       span,
     });
-    span?.setAttributes(attributes);
+    span.setAttributes(attributes);
     // A cancelled pass can hold failures too, and it is no error.
     if (failureType !== null && error !== null)
-      span?.setStatus({ code: SpanStatusCode.ERROR, message: error });
-    span?.end();
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error });
+    span.end();
   }
 
   // A pass that ended with no record in its sync history: its span ends as an
